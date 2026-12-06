@@ -23,7 +23,7 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '三爪弧拱自锁环面', '错位叠鳞桦木拱门', '错层波浪穿榫亚克力双曲面', '莫比乌斯蜂巢切折',
+  '三爪弧拱自锁环面', '鳞片斜插桦木拱门', '波浪编织穿榫亚克力双曲面', '莫比乌斯蜂巢切折',
   '对比3种结构方案', '换成1.5mm桦木板并加固',
 ].map(prompt => ({ label: prompt, prompt }));
 
@@ -165,8 +165,8 @@ const materialWords: [RegExp, MaterialId][] = [
   [/胡桃|薄木|木皮|walnut|veneer/i, 'walnut'], [/桦木|birch|plywood/i, 'birch'],
   [/卡纸|纸板|cardboard|cardstock/i, 'cardboard'], [/亚克力|acrylic|pmma/i, 'acrylic'],
 ];
-const baffleWords = /错位|叠鳞|人字插接|staggered|baffle/i;
-const waveTenonWords = /波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
+const baffleWords = /错位|叠鳞|人字插接|鳞片|鱼鳞|瓦片|斜插|shingle|scale|staggered|baffle/i;
+const waveTenonWords = /波浪编织|编织穿榫|龙骨穿榫|wave[\s-]*weave|波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
 const moduleWords: [RegExp, ModuleType][] = [
   [waveTenonWords, 'interlocking'], [baffleWords, 'interlocking'],
   [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],

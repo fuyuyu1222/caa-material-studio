@@ -293,9 +293,10 @@ function buildRib(
   lighten: boolean,
   to3D: (p: Vector2) => Vector3,
   stockPiece?: Pick<Stock, 'circles'>,
+  shingleOutline?: Vector2[][],
 ) {
   const step = rib.group === 'A' ? 1 : 2, part = newLaserPart(id, rib.group, step);
-  const loops = contours([...rib.cells, ...rib.cuts]);
+  const loops = shingleOutline ?? contours([...rib.cells, ...rib.cuts]);
   const regions = loops.filter(loop => signedArea(loop) > 0).sort((a, b) => signedArea(a) - signedArea(b))
     .map(outer => ({ outer, holes: [] as Vector2[][] }));
   for (const hole of loops.filter(loop => signedArea(loop) < 0)) {
@@ -345,7 +346,7 @@ function buildRib(
   }
   if (!faces.length) return;
   part.scoreLines.push(...rib.ticks);
-  return { flat: normalizePart(part), mesh: meshPart(id, rib.group, step, thickenSheet(points, faces, thickness)) };
+  return { flat: normalizePart(part), mesh: meshPart(id, rib.group, step, thickenSheet(points, faces, thickness, !!shingleOutline)) };
 }
 
 function rotateY(v: Vector3, angle: number): Vector3 {
@@ -365,7 +366,6 @@ function sampleSurfaceTriangles(evaluator: SurfaceEvaluator, nu = 76, nv = 52): 
   return triangles;
 }
 
-type Section = { x: number; low: number; high: number };
 type Stock = {
   id: string; rib: Rib; mates: Set<Stock>; circles: LaserPart2D['cutCircles'];
 };
@@ -379,314 +379,509 @@ function connect(a: Stock, b: Stock) {
   b.mates.add(a);
 }
 
-function band(rib: Rib, sections: Section[]) {
-  for (let i = 1; i < sections.length; i++) {
-    const a = sections[i - 1], b = sections[i];
-    if (b.x - a.x < EPS) continue;
-    const points = [new Vector2(a.x, a.low), new Vector2(b.x, b.low)];
-    if (b.high - b.low > EPS) points.push(new Vector2(b.x, b.high));
-    if (a.high - a.low > EPS) points.push(new Vector2(a.x, a.high));
-    if (points.length < 3) continue;
-    rib.cells.push(cell(points));
-    rib.samples.push(new Vector2((a.x + b.x) / 2, (a.low + a.high + b.low + b.high) / 4));
+type Scale = Stock & {
+  origin: Vector3; ex: Vector3; ey: Vector3; normal: Vector3; outline: Vector2[][];
+};
+
+function makeScale(evaluator: SurfaceEvaluator, u: number, v: number, duStep: number, dvStep: number,
+  row: number, column: number, pitch: number, thickness: number, rollDegrees: number): Scale {
+  const { pos, du, dv, normal } = evaluator.samplePoint(u, v);
+  const n = normal.clone().normalize();
+  const tu = du.clone().normalize();
+  if (tu.clone().cross(n).lengthSq() < EPS) {
+    tu.copy(dv).cross(n);
+    if (tu.lengthSq() < EPS) tu.set(Math.abs(n.x) < 0.9 ? 1 : 0, Math.abs(n.x) < 0.9 ? 0 : 1, 0);
   }
+  const tv = n.clone().cross(tu).normalize();
+  tu.crossVectors(tv, n).normalize();
+  const roll = (row % 2 ? -1 : 1) * rollDegrees * Math.PI / 180;
+  const ex = tu.clone().applyAxisAngle(tv, roll);
+  const ey = tv.clone().applyAxisAngle(tu, pitch).applyAxisAngle(tv, roll);
+  const stepU = du.length() * duStep, stepV = dv.length() * dvStep;
+  // The crossing shifts sideways with pitch. Allow enough shoulder even on tall, narrow UV cells.
+  const w = Math.max(3 * thickness, stepU * 0.79, (stepU * 0.28 + stepV * Math.tan(pitch) / (2 * Math.tan(Math.abs(roll)))) / 0.66);
+  const h = Math.max(3 * thickness, stepV * 0.99);
+  const points = [[0.96,-0.16],[1,-0.03],[0.98,0.10],[0.60,0.70],[0.08,0.98],
+    [0,1],[-0.08,0.98],[-0.60,0.70],[-0.98,0.10],[-1,-0.03],[-0.96,-0.16],
+    [-0.55,-0.68],[-0.05,-0.98],[0,-1],[0.05,-0.98],[0.55,-0.68]].map(([x, y]) => new Vector2(x * w, y * h));
+  const piece = stock(`SC${row + 1}-${column + 1}`, row % 2 ? 'B' : 'A', 0);
+  piece.rib.cells.push(cell(points));
+  for (const x of [0, -0.35, 0.35]) for (const y of [0, -0.4, 0.4]) piece.rib.samples.push(new Vector2(x * w, y * h));
+  return { ...piece, origin: pos, ex, ey, normal: ex.clone().cross(ey).normalize(), outline: [points] };
 }
 
-function rectangle(left: number, right: number, low: number, high: number, cut = false) {
-  return cell([new Vector2(left, low), new Vector2(right, low), new Vector2(right, high), new Vector2(left, high)], cut);
+// Clip in the shared world-distance parameter so intervals on the two sheets are directly comparable.
+function scaleInterval(scale: Scale, point: Vector3, direction: Vector3) {
+  const delta = point.clone().sub(scale.origin);
+  const base = new Vector2(delta.dot(scale.ex), delta.dot(scale.ey));
+  const axis = new Vector2(direction.dot(scale.ex), direction.dot(scale.ey));
+  const hull = scale.rib.cells[0];
+  let low = -Infinity, high = Infinity;
+  for (let i = 0; i < hull.points.length; i++) {
+    const normal = hull.normals[i], speed = axis.dot(normal);
+    const distance = base.clone().sub(hull.points[i]).dot(normal);
+    if (Math.abs(speed) < EPS) {
+      if (distance < -EPS) return;
+    } else if (speed > 0) low = Math.max(low, -distance / speed);
+    else high = Math.min(high, -distance / speed);
+  }
+  if (high > low) return { base, axis, low, high };
 }
 
-function spacedAxis(min: number, max: number, requested: number, minPitch: number) {
-  const count = Math.max(1, Math.min(requested, Math.floor((max - min) / minPitch)));
-  const pitch = (max - min) / count;
-  return { pitch, positions: Array.from({ length: count }, (_, i) => min + (i + 0.5) * pitch) };
+function scaleSlot(piece: Scale, line: NonNullable<ReturnType<typeof scaleInterval>>,
+  mouth: number, seat: number, width: number, tickLength: number) {
+  const at = (s: number) => line.base.clone().addScaledVector(line.axis, s);
+  const end = at(seat), start = at(mouth);
+  const along = end.clone().sub(start).normalize();
+  const side = new Vector2(-along.y, along.x).multiplyScalar(width / 2);
+  const cut = cell([start.clone().sub(side), end.clone().sub(side), end.clone().add(side), start.clone().add(side)], true);
+  // A crossing slot must not remove the seat of a joint already accepted.
+  for (const existing of piece.rib.cuts) {
+    if (cut.points.some((p, i) => clipEdge(p, cut.points[(i + 1) % 4], existing)) ||
+      contains(cut.points, existing.points[0])) return;
+  }
+  const outline = contours([...piece.rib.cells, ...piece.rib.cuts, cut]);
+  if (outline.length !== 1 || !(signedArea(outline[0]) > EPS) ||
+    outline[0].some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return;
+  const tip = end.clone().addScaledVector(along, tickLength);
+  if (!contains(outline[0], tip)) return;
+  return { cut, outline, tick: { x1: end.x, y1: end.y, x2: tip.x, y2: tip.y } };
 }
-type Axis = ReturnType<typeof spacedAxis>;
 
-/** Cast vertical rays onto the deformed skin. At a silhouette, the nearest edge within
- * half a grid diagonal can carry the edge joint. Larger voids stay open, including the Möbius eye. */
-function skinStations(triangles: Triangle[], xs: number[], zs: number[], pitchX: number, pitchZ: number) {
-  const grid = xs.map(() => zs.map(() => ({ distance: Infinity, y: -Infinity })));
-  const reach = Math.SQRT1_2;
-  for (const tri of triangles) {
-    const [a, b, c] = tri;
-    const ux = (b.x - a.x) / pitchX, uz = (b.z - a.z) / pitchZ;
-    const vx = (c.x - a.x) / pitchX, vz = (c.z - a.z) / pitchZ;
-    const det = ux * vz - uz * vx;
-    const left = Math.min(a.x, b.x, c.x) - reach * pitchX, right = Math.max(a.x, b.x, c.x) + reach * pitchX;
-    const near = Math.min(a.z, b.z, c.z) - reach * pitchZ, far = Math.max(a.z, b.z, c.z) + reach * pitchZ;
-    for (let i = 0; i < xs.length; i++) {
-      if (xs[i] < left || xs[i] > right) continue;
-      for (let j = 0; j < zs.length; j++) {
-        if (zs[j] < near || zs[j] > far) continue;
-        const hit = grid[i][j], dx = (xs[i] - a.x) / pitchX, dz = (zs[j] - a.z) / pitchZ;
-        const invDet = Math.abs(det) > 1e-14 ? 1 / det : 0;
-        const u = (dx * vz - dz * vx) * invDet, v = (ux * dz - uz * dx) * invDet;
-        if (invDet && u >= -EPS && v >= -EPS && u + v <= 1 + EPS) {
-          const y = a.y + u * (b.y - a.y) + v * (c.y - a.y);
-          hit.y = hit.distance === 0 ? Math.max(y, hit.y) : y;
-          hit.distance = 0;
-        } else if (hit.distance > 0) {
-          for (let k = 0; k < 3; k++) {
-            const p = tri[k], q = tri[(k + 1) % 3];
-            const ex = (q.x - p.x) / pitchX, ez = (q.z - p.z) / pitchZ;
-            const px = (xs[i] - p.x) / pitchX, pz = (zs[j] - p.z) / pitchZ;
-            const t = Math.max(0, Math.min(1, (px * ex + pz * ez) / (ex * ex + ez * ez || 1)));
-            const distance = (px - t * ex) ** 2 + (pz - t * ez) ** 2, y = p.y + t * (q.y - p.y);
-            if (distance <= 0.5 && (distance < hit.distance - 1e-12 || (Math.abs(distance - hit.distance) <= 1e-12 && y > hit.y))) {
-              hit.distance = distance;
-              hit.y = y;
-            }
-          }
-        }
-      }
+function joinScales(a: Scale, b: Scale, slot: number, thickness: number) {
+  const theta = Math.acos(Math.min(1, Math.abs(a.normal.dot(b.normal))));
+  if (theta < 8 * Math.PI / 180 || theta > 72 * Math.PI / 180 || Math.sin(theta) <= 0.14) return;
+  const cross = a.normal.clone().cross(b.normal), sin2 = cross.lengthSq();
+  // Start in plane A and correct along B's normal projected into A.
+  const point = a.origin.clone().addScaledVector(cross.clone().cross(a.normal),
+    b.normal.dot(b.origin.clone().sub(a.origin)) / sin2);
+  const direction = cross.normalize();
+  const la = scaleInterval(a, point, direction), lb = scaleInterval(b, point, direction);
+  if (!la || !lb) return;
+  const low = Math.max(la.low, lb.low), high = Math.min(la.high, lb.high);
+  if (high - low < Math.max(2.2, thickness * 1.4)) return;
+  const mid = (low + high) / 2, tick = Math.min(1.5, (high - low) / 4);
+  const width = Math.min(thickness / Math.sin(theta), 3.2 * thickness) + Math.max(0, slot - thickness);
+  // Prefer the two nearer mouths. Reversing both slots gives the same complementary half-lap.
+  const shortFirst = lb.high - la.low <= la.high - lb.low;
+  for (const forward of [shortFirst, !shortFirst]) {
+    const ca = scaleSlot(a, la, forward ? la.low - 1.5 : la.high + 1.5, mid, width, tick);
+    if (!ca) continue;
+    const cb = scaleSlot(b, lb, forward ? lb.high + 1.5 : lb.low - 1.5, mid, width, tick);
+    if (!cb) continue;
+    for (const [piece, joint] of [[a, ca], [b, cb]] as const) {
+      piece.rib.cuts.push(joint.cut);
+      piece.rib.ticks.push(joint.tick);
+      piece.outline = joint.outline;
     }
+    connect(a, b);
+    return true;
   }
-  return grid.map(row => row.map(hit => hit.y));
 }
 
-function connectedStock(pieces: Stock[], thickness: number, depth: number, lighten: boolean, angle: number) {
-  const seen = new Set<Stock>();
-  let largest: Stock[] = [];
-  for (const piece of pieces) {
-    if (seen.has(piece) || !piece.mates.size) continue;
-    const connected = [piece];
-    seen.add(piece);
-    for (let i = 0; i < connected.length; i++) for (const other of connected[i].mates) {
-      if (!seen.has(other)) { seen.add(other); connected.push(other); }
-    }
-    if (connected.length > largest.length) largest = connected;
-  }
-  const keep = new Set(largest), parts2D: LaserPart2D[] = [], parts3D: Part3DMeshData[] = [];
-  for (const piece of pieces) {
-    if (!keep.has(piece)) continue;
-    const { rib, id } = piece;
-    const to3D = (p: Vector2) => rotateY(rib.group === 'A'
-      ? new Vector3(rib.at, p.y, p.x) : new Vector3(p.x, p.y, rib.at), -angle);
-    const result = buildRib(rib, id, thickness, depth, lighten && !id.startsWith('W'), to3D, piece);
-    if (result) { parts2D.push(result.flat); parts3D.push(result.mesh); }
-  }
-  return { parts2D, parts3D };
-}
-
-function runs(count: number, occupied: (i: number) => boolean) {
-  const result: { first: number; last: number }[] = [];
-  for (let i = 0; i < count; i++) {
-    if (!occupied(i)) continue;
-    const first = i;
-    while (i + 1 < count && occupied(i + 1)) i++;
-    result.push({ first, last: i });
-  }
-  return result;
-}
-
-function bondCenters(first: number, last: number, row: number) {
-  if (first === last) return [first];
-  const centers: number[] = [];
-  for (let i = first + ((first + row) % 2); i <= last; i += 2) centers.push(i);
-  return centers;
-}
-
-function baffleCenters(count: number, row: number) {
-  // With just two crossing planes, keep the supported half-brick at the perimeter
-  // so the two rows still have alternating seams and projecting ears.
-  if (count === 2) return row % 2 ? [-1, 1] : [0, 2];
-  return bondCenters(0, count - 1, row);
-}
-
-function staggeredBaffles(triangles: Triangle[], x: Axis, z: Axis, width: number, thickness: number, depth: number, lighten: boolean) {
-  // Overlapping ears occupy alternate parallel planes. The solid web between their
-  // two slots is preserved on the crossing piece, even at a four-ear intersection.
-  const gauge = Math.max(width, thickness), offset = (gauge + Math.max(1.2, thickness * 0.65)) / 2;
-  const lanes = (axis: Axis) => axis.positions.flatMap(at => [at - offset, at + offset]);
-  const laneOf = (center: number, row: number) => (Math.floor(center / 2) + row) & 1;
-  const xs = lanes(x), zs = lanes(z), heights = skinStations(triangles, xs, zs, x.pitch, z.pitch);
-  const a: Stock[] = [], b: Stock[] = [];
-  for (const group of ['A', 'B'] as const) {
-    const primary = group === 'A' ? x : z, cross = group === 'A' ? z : x;
-    const crossPlanes = group === 'A' ? zs : xs, parts = group === 'A' ? a : b;
-    primary.positions.forEach((_, row) => {
-      let serial = 0;
-      for (const center of baffleCenters(cross.positions.length, row)) {
-        const lane = laneOf(center, row), index = 2 * row + lane;
-        const at = (group === 'A' ? xs : zs)[index];
-        const first = Math.max(0, center - 1), last = Math.min(cross.positions.length - 1, center + 1);
-        const seats = Array.from({ length: last - first + 1 }, (_, k) => {
-          const crossingRow = first + k;
-          return baffleCenters(primary.positions.length, crossingRow)
-            .filter(c => Math.abs(c - row) <= 1)
-            .map(c => 2 * crossingRow + laneOf(c, crossingRow))
-            .sort((l, r) => l - r)
-            .map(n => ({ x: crossPlanes[n], y: group === 'A' ? heights[index][n] : heights[n][index] }))
-            .filter(s => Number.isFinite(s.y));
-        });
-        for (const run of runs(seats.length, i => seats[i].length > 0)) {
-          const joints = seats.slice(run.first, run.last + 1).flat(), left = joints[0], right = joints[joints.length - 1];
-          const piece = stock('F' + group + (row + 1) + '-' + (++serial), group, at);
-          const ear = Math.max(gauge / 2 + 1.8, cross.pitch * 0.24);
-          const bevel = (ear - gauge / 2) * 0.85, h = depth / 2;
-          const sections: Section[] = [];
-          const full = (x: number, y: number) => sections.push({ x, low: y - h, high: y + h });
-          const tip = (x: number, y: number, top: boolean) => sections.push({
-            x, low: y + (top ? 0.4 : -1) * h, high: y + (top ? 1 : -0.4) * h,
-          });
-          tip(left.x - ear, left.y, lane === 1);
-          full(left.x - ear + bevel, left.y);
-          for (const joint of joints) {
-            full(joint.x - gauge / 2, joint.y);
-            full(joint.x + gauge / 2, joint.y);
-          }
-          full(right.x + ear - bevel, right.y);
-          tip(right.x + ear, right.y, lane === 0);
-          band(piece.rib, sections);
-          parts.push(piece);
-        }
+function shingleScales(evaluator: SurfaceEvaluator, surfaceType: DesignState['surface']['type'],
+  columns: number, rows: number, slot: number, thickness: number, depth: number, lighten: boolean) {
+  const periodicU = surfaceType === 'mobius', periodicV = surfaceType === 'torus';
+  const du = periodicU ? 1 / columns : 0.88 / (columns - 1);
+  const dv = periodicV ? 1 / rows : 0.88 / (rows - 1);
+  const pitch = bounded(14 + (depth - 10) * 0.25, 14, 28, 20) * Math.PI / 180;
+  // On coarse circular sections the surface itself turns by 360 / rows degrees.
+  // Varying pitch within the shingle range gives neighboring rows shallower seating options.
+  const coarseRing = periodicV && rows <= 8;
+  const localPitch = (r: number) => coarseRing
+    ? bounded(pitch * 180 / Math.PI + (r % 2 ? 11 : -9), 14, 28, 20) * Math.PI / 180 : pitch;
+  const grid = Array.from({ length: rows }, (_, r) =>
+    Array.from({ length: columns - (periodicU ? 0 : r % 2) }, (_, c) =>
+      makeScale(evaluator, (periodicU ? 0 : 0.06) + (c + 0.5 * (r % 2)) * du,
+        (periodicV ? 0 : 0.06) + r * dv, du, dv, r, c, localPitch(r), thickness, coarseRing ? 13 : 15)));
+  // An odd half-twist identifies (1,v) with (0,1-v). Even half-twists close directly.
+  const reflected = periodicU && evaluator.pointAt(1, 0).distanceToSquared(evaluator.pointAt(0, 1)) <
+    evaluator.pointAt(1, 0).distanceToSquared(evaluator.pointAt(0, 0));
+  const pairs: { a: Scale; b: Scale; angle: number }[] = [];
+  for (let r = 0; r < (periodicV ? rows : rows - 1); r++) {
+    const next = (r + 1) % rows;
+    grid[r].forEach((a, c) => {
+      const shift = ((r % 2) - (next % 2)) / 2;
+      for (const col of new Set([Math.floor(c + shift), Math.ceil(c + shift)])) {
+        const wrap = periodicU && (col < 0 || col >= columns);
+        const b = grid[wrap && reflected ? rows - 1 - next : next][wrap ? (col + columns) % columns : col];
+        if (b && b !== a) pairs.push({ a, b, angle: Math.acos(Math.min(1, Math.abs(a.normal.dot(b.normal)))) });
       }
     });
   }
-  for (const first of a) for (const second of b) {
-    const before = first.rib.ticks.length;
-    mate(first.rib, second.rib, width, thickness);
-    if (first.rib.ticks.length > before) connect(first, second);
+  // Prefer shallow joints before scarce shoulder space is consumed by wider crossings.
+  if (coarseRing) pairs.sort((p, q) => p.angle - q.angle);
+  const roots = new Map<Scale, Scale>();
+  function root(s: Scale) {
+    let current = s;
+    while (roots.has(current)) current = roots.get(current)!;
+    if (current !== s) roots.set(s, current);
+    return current;
   }
-  return connectedStock([...a, ...b], thickness, depth, lighten, Math.PI / 4);
-}
-
-function waveFit(thickness: number, width: number, depth: number) {
-  const gauge = Math.max(thickness, width), nose = bounded(depth * 0.13, 2, 4, 3);
-  const post = Math.max(1.6, thickness * 0.8), drop = Math.min(1.5, depth * 0.06);
-  const relief = bounded(depth * 0.058, 1.2, 1.6, 1.4);
-  // A whole panel must fit between this nose and the following post before it slides home.
-  const runway = thickness * 1.5 + nose + 0.45;
-  return { thickness, width, gauge, depth, nose, post, drop, relief, runway,
-    tongue: depth * 0.32, minX: gauge + 4 * relief + 2.4, minZ: runway + gauge / 2 + post + 0.5 };
-}
-type WaveFit = ReturnType<typeof waveFit>;
-type WaveJoint = { x: number; y: number; z: number; tenon: boolean; spine: Stock };
-
-function waveSpine(piece: Stock, joints: WaveJoint[], fit: WaveFit) {
-  const { gauge, thickness, width, post, drop, depth, nose, tongue, runway } = fit;
-  const rail: Section[] = [];
-  joints.forEach(({ z, y, tenon }, j) => {
-    const back = z - (tenon ? thickness : width) / 2, front = z + width / 2;
-    const top = y - depth * 0.59 - Math.max(1.2, gauge * 0.5);
-    const low = top - Math.max(depth * 0.28, gauge * 1.4)
-      + Math.min(0, (joints[j - 1]?.y ?? y) - y, (joints[j + 1]?.y ?? y) - y);
-    rail.push({ x: z - gauge / 2 - post, low, high: top }, { x: z + runway, low, high: top });
-    // The uninterrupted lower rail bypasses the closed mortise. Only the free finger
-    // crosses the panel there; both shoulders stop at the back face.
-    const root = back - post;
-    piece.rib.cells.push(rectangle(root, back, top - 0.5, y + depth * 0.30));
-    if (tenon) {
-      const cy = y + drop / 2, tip = z + thickness / 2 + nose;
-      const radius = Math.min(nose * 0.7, tongue * 0.34);
-      const finger = [{ x: back - post / 2, low: cy - tongue / 2, high: cy + tongue / 2 }];
-      for (let k = 0; k <= 10; k++) {
-        const t = k * Math.PI / 20, half = tongue / 2 - radius * (1 - Math.cos(t));
-        finger.push({ x: tip - radius + radius * Math.sin(t), low: cy - half, high: cy + half });
-      }
-      band(piece.rib, finger);
-    } else {
-      // The front lip captures the edge after the panel drops. Its throat is the
-      // same nominal width as the mating half-lap on the panel.
-      piece.rib.cells.push(rectangle(root, front + Math.min(nose, post), top - 0.5, y + drop));
-      notch(piece.rib, z, width, y, y + depth, -Math.min(2, depth * 0.1));
+  let angularMargin = 0;
+  let hasShallowJoint = false;
+  for (const { a, b, angle } of pairs) {
+    const excess = angle - 50 * Math.PI / 180;
+    if (coarseRing && excess > 0 && (root(a) === root(b) || (hasShallowJoint && excess > angularMargin))) continue;
+    if (!a.mates.has(b) && joinScales(a, b, slot, thickness) && coarseRing) {
+      if (excess <= 0) hasShallowJoint = true;
+      angularMargin -= excess;
+      const first = root(a), second = root(b);
+      if (first !== second) roots.set(first, second);
     }
-  });
-  band(piece.rib, rail);
-}
-
-function obround(x: number, y: number, width: number, straight: number) {
-  const points: Vector2[] = [];
-  for (let end = 0; end < 2; end++) for (let k = 0; k <= 16; k++) {
-    const angle = Math.PI * (end + k / 16);
-    points.push(new Vector2(x + width * 0.5 * Math.cos(angle),
-      y + (end ? -1 : 1) * straight / 2 + width * 0.5 * Math.sin(angle)));
   }
-  return cell(points, true);
+  const pieces = grid.flat(), seen = new Set<Stock>();
+  let largest: Stock[] = [];
+  for (const piece of pieces) {
+    if (seen.has(piece) || !piece.mates.size) continue;
+    const component: Stock[] = [piece];
+    seen.add(piece);
+    for (const current of component) for (const other of current.mates) {
+      if (!seen.has(other)) { seen.add(other); component.push(other); }
+    }
+    if (component.length > largest.length) largest = component;
+  }
+  const keep = new Set(largest.length ? largest : pieces);
+  const parts2D: LaserPart2D[] = [], parts3D: Part3DMeshData[] = [];
+  for (const piece of pieces) {
+    if (!keep.has(piece)) continue;
+    const to3D = (p: Vector2) => piece.origin.clone().addScaledVector(piece.ex, p.x).addScaledVector(piece.ey, p.y);
+    const result = buildRib(piece.rib, piece.id, thickness, depth, lighten, to3D, piece, piece.outline);
+    if (result) { parts2D.push(result.flat); parts3D.push(result.mesh); }
+  }
+  return { parts2D, parts3D, interlockingGrid: { xRows: columns, zRows: rows } };
 }
 
-function wavePanel(id: string, center: WaveJoint, left: WaveJoint | undefined, right: WaveJoint | undefined,
-  outerLeft: boolean, outerRight: boolean, pitch: number, fit: WaveFit) {
-  const { width, depth, gauge, relief, tongue, drop } = fit;
-  const piece = stock(id, 'B', center.z), rib = piece.rib;
-  const sections: Section[] = [];
-  for (const direction of [-1, 1]) {
-    const end = direction < 0 ? left : right, outer = direction < 0 ? outerLeft : outerRight;
-    const endY = end?.y ?? center.y, span = end ? Math.abs(end.x - center.x) : pitch * 0.46;
-    const seam = center.x + direction * span;
-    const radius = outer ? Math.min(depth * 0.34, pitch * 0.36) : depth * 0.34;
-    const plateau = Math.min(span * 0.44, gauge / 2 + 2 * relief + 0.8);
-    const middle = (d: number) => {
-      const t = Math.max(0, Math.min(1, (d - plateau) / (span - 2 * plateau)));
-      return center.y + (endY - center.y) * t * t * (3 - 2 * t);
+type WeaveAnchor = {
+  q: Vector2; n: Vector2; along: Vector2;
+  point: Vector3; normal: Vector3; across: Vector3; travel: Vector3;
+  pitch: number; height: number; over: boolean;
+};
+
+function weaveSpine(evaluator: SurfaceEvaluator, i: number, u: number, rows: number[], ring: boolean,
+  amp: number, nose: number, depth: number, thickness: number, slot: number, lighten: boolean) {
+  const samples = Array.from({ length: ring ? 48 : 49 }, (_, k) => evaluator.samplePoint(u, k / 48));
+  const sum = (field: 'pos' | 'du' | 'normal') => samples.reduce((v, s) => v.add(s[field]), new Vector3());
+  const origin = sum('pos').divideScalar(samples.length);
+  const plane = sum('du').normalize();
+  if (plane.lengthSq() < EPS) plane.copy(samples[0].du).normalize();
+  const x = sum('normal').projectOnPlane(plane);
+  if (x.lengthSq() < EPS) x.copy(samples[0].normal).projectOnPlane(plane);
+  x.normalize();
+  const y = plane.clone().cross(x).normalize();
+  const project = (v: Vector3) => new Vector2(v.dot(x), v.dot(y));
+  const lift = (p: Vector2) => x.clone().multiplyScalar(p.x).addScaledVector(y, p.y);
+  const world = (p: Vector2) => lift(p).add(origin);
+  const anchors: WeaveAnchor[] = rows.map((v, j) => {
+    const sample = evaluator.samplePoint(u, v);
+    const q = project(sample.pos.clone().sub(origin)), n = project(sample.normal).normalize();
+    const along = new Vector2(-n.y, n.x);
+    if (along.dot(project(sample.dv)) < 0) along.negate();
+    return {
+      q, n, along, point: world(q), normal: lift(n), across: lift(along), travel: plane,
+      pitch: 0, height: 0, over: (i + j) % 2 === 0
     };
-    const side: Section[] = [];
-    // Leave a small butt clearance between neighboring coplanar panels.
-    const length = outer ? span : span - 0.10;
-    for (let k = 0; k <= 20; k++) {
-      const d = length * k / 20, y = middle(d);
-      const half = radius + (depth * 0.59 - radius) * (1 + Math.cos(Math.PI * d / span)) / 2;
-      side.push({ x: center.x + direction * d, low: y - half, high: y + half });
+  });
+  // An open section can fold back in the cutting plane after a handle move.
+  // Span the two ends with a straight spine in that case, keeping successive
+  // seats distinct and their shoulders on the same side of the stock.
+  if (!ring) {
+    const first = anchors[0], last = anchors[anchors.length - 1];
+    const axis = last.q.clone().sub(first.q).normalize();
+    if (axis.lengthSq() > EPS && anchors.some(a => a.along.dot(axis) < 0.2)) {
+      const n = new Vector2(-axis.y, axis.x);
+      if (n.dot(first.n) < 0) n.negate();
+      anchors.forEach((a, j) => {
+        a.q.lerpVectors(first.q, last.q, j / (anchors.length - 1));
+        a.along.copy(axis); a.n.copy(n);
+        a.point.copy(world(a.q)); a.across.copy(lift(axis)); a.normal.copy(lift(n));
+      });
     }
-    if (outer) {
-      const root = seam + direction * (end ? gauge / 2 + 0.8 : 0);
-      for (let k = end ? 0 : 1; k <= 16; k++) {
-        const t = k * Math.PI / 32, half = radius * Math.cos(t);
-        side.push({ x: root + direction * radius * Math.sin(t), low: endY - half, high: endY + half });
-      }
-    }
-    if (end) {
-      rib.cuts.push(rectangle(end.x - width / 2, end.x + width / 2, endY - depth, endY, true));
-      const tickX = end.x - direction * (gauge / 2 + 0.3);
-      rib.ticks.push({ x1: tickX, y1: endY, x2: tickX, y2: endY + 1.6 });
-      connect(piece, end.spine);
-    }
-    const d = end ? span - gauge / 2 - relief - 0.7 : span;
-    piece.circles.push({ cx: center.x + direction * d, cy: middle(d), r: relief });
-    if (direction < 0) sections.push(...side.reverse());
-    else sections.push(...side.slice(1));
   }
-  band(rib, sections);
-  // A laser-cut tab has square edges across the stock thickness. The straight part
-  // clears all four corners through the entire lift/drop stroke; the caps add end relief.
-  rib.cuts.push(obround(center.x, center.y, width, tongue + drop + 0.3));
-  const markY = center.y + (tongue + drop + 0.3 + width) / 2 + 0.3;
-  rib.ticks.push({ x1: center.x, y1: markY, x2: center.x, y2: Math.min(center.y + depth * 0.55, markY + 1.5) });
-  connect(piece, center.spine);
-  return piece;
+  const piece = stock('S' + (i + 1), 'A', u);
+  const back = Math.max(depth, amp + thickness + 4);
+  // Union convex patches in the cutting plane, including where deep inner offsets overlap.
+  function patch(points: Vector2[]) {
+    const area = signedArea(points);
+    if (Math.abs(area) > EPS) piece.rib.cells.push(cell(area > 0 ? points : points.reverse()));
+  }
+  const seats = anchors.map((a, j) => {
+    const distances = [-1, 1].map(d => ring ? anchors[(j + d + rows.length) % rows.length] : anchors[j + d])
+      .filter(Boolean).map(b => a.q.distanceTo(b.q));
+    a.pitch = distances.reduce((s, d) => s + d, 0) / distances.length;
+    const maxHeight = a.pitch * 0.44;
+    a.height = bounded(a.pitch * 0.34, Math.min(maxHeight, Math.max(thickness * 2.2, 5)), maxHeight, 10);
+    const at = (h: number, d: number) => a.q.clone().addScaledVector(a.along, h).addScaledVector(a.n, d);
+    const shoulder = (a.over ? amp : -amp) - thickness / 2;
+    const width = Math.min(...distances) * (a.over ? 0.35 : 0.32);
+    const section = (h: number) => [at(h, -back), at(h, shoulder)];
+    const first = section(-width), last = section(width);
+    patch([first[0], first[1], last[1], last[0]]);
+    piece.rib.samples.push(at(0, (shoulder - back) / 2));
+    if (a.over) {
+      // A constant-thickness laser-cut tongue must clear the rounded caps at BOTH stock faces.
+      const straight = mortiseStraight(a.height, slot, thickness);
+      const h = Math.min(a.height, straight + Math.sqrt(Math.max(0, slot ** 2 - thickness ** 2)) * 0.97) / 2;
+      const tip = amp + thickness / 2 + nose, r = Math.min(nose * 0.65, h * 0.7);
+      const tongue = [at(-h, shoulder - 0.2)];
+      for (const sign of [-1, 1]) for (let k = 0; k <= 8; k++) {
+        const t = (sign < 0 ? k : 8 - k) * Math.PI / 16;
+        tongue.push(at(sign * (h - r + r * Math.cos(t)), tip - r + r * Math.sin(t)));
+      }
+      tongue.push(at(h, shoulder - 0.2));
+      patch(tongue);
+    }
+    return { first, last };
+  });
+  seats.forEach(({ last }, j) => {
+    const next = (j + 1) % rows.length;
+    if (!ring && next === 0) return;
+    const end = seats[next].first;
+    const handles = last.map((p, k) => p.distanceTo(end[k]) / 3);
+    let prev = last;
+    for (let k = 1; k <= 8; k++) {
+      const t = k / 8, b = 1 - t;
+      const curr = last.map((p, side) => p.clone().lerp(end[side], t * t * (3 - 2 * t))
+        .addScaledVector(anchors[j].along, 3 * b * b * t * handles[side])
+        .addScaledVector(anchors[next].along, -3 * b * t * t * handles[side]));
+      patch([prev[0], prev[1], curr[1]]);
+      patch([prev[0], curr[1], curr[0]]);
+      prev = curr;
+    }
+  });
+  const built = buildRib(piece.rib, piece.id, thickness, depth, lighten, world, piece);
+  return { anchors, built };
 }
 
-function waveTenons(triangles: Triangle[], x: Axis, z: Axis, fit: WaveFit, lighten: boolean) {
-  const heights = skinStations(triangles, x.positions, z.positions, x.pitch, z.pitch);
-  const joints: (WaveJoint | undefined)[][] = x.positions.map(() => []);
-  const pieces: Stock[] = [];
-  let serial = 0;
-  x.positions.forEach((at, i) => {
-    // A plane through the Möbius eye has two separate stock lengths.
-    for (const { first, last } of runs(z.positions.length, j => Number.isFinite(heights[i][j]))) {
-      const spine = stock('S' + (++serial), 'A', at), chain: WaveJoint[] = [];
-      for (let j = first; j <= last; j++) {
-        const isolated = !Number.isFinite(heights[i - 1]?.[j]) && !Number.isFinite(heights[i + 1]?.[j]);
-        const joint = { x: at, y: heights[i][j], z: z.positions[j], tenon: (i + j) % 2 === 0 || isolated, spine };
-        joints[i][j] = joint;
-        chain.push(joint);
-      }
-      waveSpine(spine, chain, fit);
-      pieces.push(spine);
+function mortiseStraight(height: number, slot: number, thickness: number) {
+  return Math.max(1.5, height + Math.max(0.2, slot - thickness) - slot);
+}
+
+type WeaveFrame = { s: number; point: Vector3; across: Vector3 };
+type WeaveEnd = { u: number; v: number; anchor?: WeaveAnchor; seam?: Vector3; beyond?: boolean; reverseNormal?: boolean; ear: boolean };
+
+// Sample outward from the shared tenon axis. Ease into a locally planar seat at
+// each joint so the whole mortise (including its walls) shares the spine frame.
+function weaveHalf(evaluator: SurfaceEvaluator, u: number, v: number, a: WeaveAnchor, end: WeaveEnd,
+  sign: number, amp: number, slot: number, thickness: number): WeaveFrame[] {
+  const seat = a.point.clone().addScaledVector(a.normal, amp);
+  const finish = end.anchor;
+  const target = finish?.point.clone().addScaledVector(finish.normal, -amp) ?? end.seam;
+  const raw = (t: number) => {
+    const param = u + (end.u - u) * t;
+    const wrapped = param < 0 || param > 1;
+    const sample = evaluator.samplePoint(wrapped ? (param + 1) % 1 : param, wrapped ? end.v : v);
+    // A reflected Möbius chart reverses its normal across the seam.
+    const n = sample.normal.clone();
+    if (wrapped && end.reverseNormal) n.negate();
+    return { point: sample.pos.clone().addScaledVector(n, amp * Math.cos(Math.PI * t)), n, dv: sample.dv };
+  };
+  const startFix = seat.clone().sub(raw(0).point);
+  const endFix = target ? target.clone().sub(raw(1).point) : new Vector3();
+  const samples = Array.from({ length: 17 }, (_, k) => {
+    const t = k / 16, blend = t * t * (3 - 2 * t);
+    const p = raw(t);
+    p.point.addScaledVector(startFix, 1 - blend).addScaledVector(endFix, blend);
+    return p;
+  });
+  const collar = Math.min(slot / 2 + 2.1, seat.distanceTo(samples[16].point) * 0.42);
+  const align = (p: Vector3, anchor: Vector3, axis: Vector3, radius: number) => {
+    const delta = p.clone().sub(anchor), d = delta.length();
+    const t = Math.max(0, Math.min(1, (2 * radius - d) / radius));
+    return p.lerp(anchor.clone().addScaledVector(axis, delta.dot(axis)), t * t * (3 - 2 * t));
+  };
+  for (const p of samples) {
+    align(p.point, seat, a.travel, collar);
+    if (finish && target) align(p.point, target, finish.travel, thickness * 0.65);
+  }
+  const frames: WeaveFrame[] = [];
+  let distance = 0;
+  for (let k = 0; k < samples.length; k++) {
+    const p = samples[k];
+    if (k) distance += p.point.distanceTo(samples[k - 1].point);
+    const tangent = samples[Math.min(16, k + 1)].point.clone().sub(samples[Math.max(0, k - 1)].point).normalize();
+    const across = p.n.clone().cross(tangent).normalize();
+    if (across.dot(frames[k - 1]?.across ?? a.across) < 0) across.negate();
+    if (k === 16 && finish) {
+      const orientation = across.dot(finish.across) < 0 ? -1 : 1;
+      across.copy(finish.across).multiplyScalar(orientation);
+    }
+    frames.push({ s: sign * distance, point: p.point, across });
+  }
+  // Explicit collar boundary prevents long sampling chords from tilting the hole on coarse grids.
+  const outside = frames.findIndex(f => Math.abs(f.s) > collar * 1.05);
+  if (outside > 0) {
+    // Keep opposite halves on opposite sides even when the next sample folds back.
+    const flat = { s: sign * collar, point: seat.clone().addScaledVector(a.travel, sign * collar), across: a.across };
+    const tail = frames.slice(outside);
+    const result = [{ s: 0, point: seat, across: a.across }, flat, ...tail];
+    for (let k = 2; k < result.length; k++)
+      result[k].s = result[k - 1].s + sign * result[k].point.distanceTo(result[k - 1].point);
+    return result;
+  }
+  return frames;
+}
+
+function weavePanel(id: string, frames: WeaveFrame[], a: WeaveAnchor, ends: WeaveEnd[], slot: number, thickness: number) {
+  const part = newLaserPart(id, 'B', 2);
+  const limits = [frames[0].s, frames[frames.length - 1].s];
+  const waist = a.pitch * 0.30, belly = a.pitch * 0.58;
+  const half = (s: number) => {
+    const limit = limits[s < 0 ? 0 : 1], d = Math.abs(s) - Math.abs(limit);
+    return d > 0 ? Math.sqrt(Math.max(0, waist * waist - d * d))
+      : waist + (belly - waist) * (1 + Math.cos(Math.PI * s / limit)) / 2;
+  };
+  const straight = mortiseStraight(a.height, slot, thickness);
+  const hole: Vector2[] = [];
+  for (const side of [1, -1]) for (let k = 0; k <= 16; k++) {
+    const t = Math.PI * k / 16;
+    hole.push(new Vector2(side * slot / 2 * Math.cos(t), side * (straight / 2 + slot / 2 * Math.sin(t))));
+  }
+  part.cutHoles.push(hole);
+  const collar = Math.min(slot / 2 + 2, -limits[0] * 0.42, limits[1] * 0.42);
+  const cuts = new Set<number>([-collar, collar, 0]);
+  for (const f of frames) if (Math.abs(f.s) > collar) cuts.add(f.s);
+  const relief = bounded(a.pitch * 0.055, 1.2, 1.6, 1.35);
+  ends.forEach((end, side) => {
+    const sign = side ? 1 : -1, limit = limits[side];
+    if (end.ear) {
+      for (let k = 1; k <= 12; k++) cuts.add(limit + sign * waist * Math.sin(Math.PI * k / 24));
+    } else {
+      cuts.delete(limit);
+      cuts.add(limit - sign * 0.075);
+    }
+    if (!end.ear || (ends.every(e => e.ear) && side === 0)) {
+      const cx = limit - sign * (relief + 0.9);
+      part.cutCircles.push({ cx, cy: 0, r: relief });
+    }
+    if (end.anchor) {
+      const x = limit - sign * 0.6;
+      part.scoreLines.push({ x1: x, x2: x, y1: waist * 0.45, y2: waist * 0.77 });
     }
   });
-  z.positions.forEach((_, j) => {
-    let n = 0;
-    for (const { first, last } of runs(x.positions.length, i => !!joints[i][j])) {
-      for (const i of bondCenters(first, last, j)) {
-        pieces.push(wavePanel('W' + (j + 1) + '-' + (++n), joints[i][j]!,
-          i > first ? joints[i - 1][j] : undefined, i < last ? joints[i + 1][j] : undefined,
-          i - 1 <= first, i + 1 >= last, x.pitch, fit));
-      }
-    }
+  for (const sign of [-1, 1]) {
+    const y = (straight + slot) / 2 + 0.4;
+    part.scoreLines.push({ x1: 0, x2: 0, y1: sign * y, y2: sign * Math.min(belly - 0.3, y + 1.6) });
+  }
+  const labelX = limits[1] * 0.42;
+  const size = Math.min(2.8, half(labelX) * 0.32, (limits[1] - labelX) / (id.length * 0.8));
+  part.engraveTexts.push({ x: labelX, y: half(labelX) * 0.25, size, text: id });
+
+  const circles = part.cutCircles.map(c => {
+    const lo = c.cx - c.r - 0.35, hi = c.cx + c.r + 0.35;
+    return { lo, hi, loop: circleLoop(c.cx, c.cy, c.r) };
   });
-  return connectedStock(pieces, fit.thickness, fit.depth, lighten, 0);
+  for (const c of circles) { cuts.add(c.lo); cuts.add(c.hi); }
+  const xs = [...cuts].sort((p, q) => p - q).filter((s, k, all) => !k || s - all[k - 1] > EPS);
+  const column = (s: number) => {
+    const h = half(s);
+    return h < 1e-5 ? [new Vector2(s, 0)] : Array.from({ length: 7 }, (_, k) => new Vector2(s, h * (k / 3 - 1)));
+  };
+  function perimeter(columns: Vector2[][]) {
+    const last = columns.length - 1;
+    return [...columns.map(c => c[0]), ...columns[last].slice(1),
+    ...columns.slice(0, last).reverse().flatMap(c => c.length > 1 ? [c[c.length - 1]] : []),
+    ...columns[0].slice(1, -1).reverse()];
+  }
+  const columns = xs.map(column);
+  part.cutPolygons.push(perimeter(columns));
+  const vertices: Vector2[] = [], index = new Map<string, number>(), triangles: number[] = [];
+  function vertex(p: Vector2) {
+    const k = key(p), existing = index.get(k);
+    if (existing !== undefined) return existing;
+    const i = vertices.push(p) - 1;
+    index.set(k, i);
+    return i;
+  }
+  for (let i = 0; i < xs.length - 1;) {
+    const s = xs[i];
+    const cut = Math.abs(s + collar) < EPS ? { hi: collar, loop: hole } : circles.find(c => Math.abs(c.lo - s) < EPS);
+    if (cut) {
+      const end = xs.findIndex(x => Math.abs(x - cut.hi) < EPS);
+      const outer = perimeter(columns.slice(i, end + 1)), rings = [outer, cut.loop], pts = rings.flat();
+      const faces = conformSkin(pts, rings, ShapeUtils.triangulateShape(outer, [cut.loop]));
+      for (const face of faces) for (const k of face) triangles.push(vertex(pts[k]));
+      i = end;
+    } else {
+      const l = columns[i], r = columns[i + 1];
+      for (let k = 0; k < 6; k++) {
+        const p = l[k] ?? l[0], q = r[k] ?? r[0];
+        if (r.length > 1) triangles.push(vertex(p), vertex(q), vertex(r[k + 1]));
+        if (l.length > 1) triangles.push(vertex(p), vertex(r[k + 1] ?? r[0]), vertex(l[k + 1]));
+      }
+      i++;
+    }
+  }
+  const points = vertices.map(({ x: s, y: v }) => {
+    let k = 1;
+    while (k < frames.length - 1 && s > frames[k].s) k++;
+    const l = frames[k - 1], r = frames[k], t = (s - l.s) / (r.s - l.s);
+    return l.point.clone().lerp(r.point, t).addScaledVector(l.across.clone().lerp(r.across, Math.max(0, Math.min(1, t))).normalize(), v);
+  });
+  if (a.travel.clone().cross(a.across).dot(a.normal) < 0)
+    for (let k = 0; k < triangles.length; k += 3) [triangles[k + 1], triangles[k + 2]] = [triangles[k + 2], triangles[k + 1]];
+  return { flat: normalizePart(part), mesh: meshPart(id, 'B', 2, thickenSheet(points, triangles, thickness, true)) };
+}
+
+function waveWeaveTenons(evaluator: SurfaceEvaluator, surfaceType: DesignState['surface']['type'],
+  numSpines: number, numRows: number, slot: number, thickness: number, depth: number, lighten: boolean) {
+  const periodicU = surfaceType === 'mobius', periodicV = surfaceType === 'torus';
+  const reflected = periodicU && evaluator.pointAt(1, 0).distanceToSquared(evaluator.pointAt(0, 1)) <
+    evaluator.pointAt(1, 0).distanceToSquared(evaluator.pointAt(0, 0));
+  const us = Array.from({ length: numSpines }, (_, i) => periodicU ? i / numSpines : 0.08 + 0.84 * i / (numSpines - 1));
+  const vs = Array.from({ length: numRows }, (_, j) => periodicV ? (j + 0.5) / numRows : 0.10 + 0.80 * j / (numRows - 1));
+  const amp = bounded(Math.max(thickness * 1.4, depth * 0.18), 2.5, 9, 4.5);
+  const nose = bounded(depth * 0.14, 2.5, 4, 3.2);
+  const spines = us.map((u, i) => weaveSpine(evaluator, i, u, vs, periodicV, amp, nose, depth, thickness, slot, lighten));
+  const parts2D: LaserPart2D[] = [], parts3D: Part3DMeshData[] = [];
+  for (const { built } of spines) if (built) { parts2D.push(built.flat); parts3D.push(built.mesh); }
+  vs.forEach((v, j) => {
+    let serial = 0;
+    us.forEach((u, i) => {
+      const a = spines[i].anchors[j];
+      if (!a.over) return;
+      const ends: WeaveEnd[] = [-1, 1].map(sign => {
+        const next = i + sign, wrap = next < 0 || next >= numSpines;
+        if (wrap && !periodicU) return { u: sign < 0 ? 0 : 1, v, ear: true };
+        const n = (next + numSpines) % numSpines, row = wrap && reflected ? numRows - 1 - j : j;
+        const anchor = spines[n].anchors[row];
+        // Odd checkerboards need one phase break. Both sides use the same
+        // physical butt joint, including the reflected row on a half twist.
+        const boundary = periodicU && (wrap || (sign < 0 ? n === 0 : n === numSpines - 1));
+        const opposite = (wrap ? n : n === 0 ? numSpines - 1 : 0);
+        const otherRow = reflected ? numRows - 1 - j : j;
+        if (boundary && spines[opposite].anchors[otherRow].over === wrap) {
+          const seamV = (sign > 0) ? v : vs[otherRow];
+          const seam = evaluator.pointAt(1 - 0.5 / numSpines, seamV);
+          if (wrap) return { u: u + sign * 0.5 / numSpines, v: vs[row], seam, ear: false, reverseNormal: reflected };
+          return { u: us[n], v, anchor, seam, beyond: true, ear: false };
+        }
+        return {
+          u: us[n] + (wrap ? sign : 0), v: vs[row], anchor, reverseNormal: wrap && reflected,
+          ear: !periodicU && (n === 0 || n === numSpines - 1)
+        };
+      });
+      const halves = ends.map((end, k) => {
+        const sign = k ? 1 : -1;
+        const half = weaveHalf(evaluator, u, v, a, end, sign, amp, slot, thickness);
+        if (end.beyond && end.seam && end.anchor) {
+          const last = half[half.length - 1], delta = end.seam.clone().sub(last.point);
+          const tangent = end.anchor.travel.clone().multiplyScalar(delta.dot(end.anchor.travel));
+          for (let h = 1; h <= 8; h++) {
+            const t = h / 8;
+            const point = last.point.clone().addScaledVector(tangent, t * (1 - t)).addScaledVector(delta, t * t);
+            const prev = half[half.length - 1];
+            half.push({ s: prev.s + sign * point.distanceTo(prev.point), point, across: last.across });
+          }
+        }
+        return half;
+      });
+      const frames = [...halves[0].reverse(), ...halves[1].slice(1)];
+      const panel = weavePanel('W' + (j + 1) + '-' + (++serial), frames, a, ends, slot, thickness);
+      parts2D.push(panel.flat); parts3D.push(panel.mesh);
+    });
+  });
+  return { parts2D, parts3D, interlockingGrid: { xRows: numSpines, zRows: numRows } };
 }
 
 export function generateInterlocking(state: DesignState, evaluator = createSurfaceEvaluator(state.surface)) {
@@ -695,10 +890,21 @@ export function generateInterlocking(state: DesignState, evaluator = createSurfa
   const depth = bounded(config.ribDepth, 0.1, 200, 24);
   const thickness = bounded(state.material.thickness, 0.05, 20, 1);
   const width = Math.max(0.4, thickness + (Number.isFinite(config.kerfTolerance) ? config.kerfTolerance : 0.15));
+  const countA = Math.round(bounded(config.xSlices, 2, 32, 10));
+  const countB = Math.round(bounded(config.zSlices, 2, 32, 7));
+  const slot = Math.max(0.05, thickness + (Number.isFinite(config.kerfTolerance) ? config.kerfTolerance : 0.15));
+  if (pattern === 'staggeredBaffle') {
+    return shingleScales(evaluator, state.surface.type, bounded(countA, 3, 24, 10), bounded(countB, 3, 24, 7),
+      slot, thickness, depth, config.lighteningHoles);
+  }
+  if (pattern === 'waveTenon') {
+    return waveWeaveTenons(evaluator, state.surface.type, bounded(countA, 3, 20, 10), bounded(countB, 3, 20, 7),
+      slot, thickness, depth, config.lighteningHoles);
+  }
   const triangles = sampleSurfaceTriangles(evaluator);
 
   // Diagrid Waffle (斜交华夫格): slice in a 45-degree rotated XZ frame with rhombic-bay depth modulation
-  const rotAngle = pattern === 'diagrid' || pattern === 'staggeredBaffle' ? Math.PI / 4 : 0;
+  const rotAngle = pattern === 'diagrid' ? Math.PI / 4 : 0;
   const workingTris = rotAngle
     ? triangles.map(([a, b, c]) => [rotateY(a, rotAngle), rotateY(b, rotAngle), rotateY(c, rotAngle)] as Triangle)
     : triangles;
@@ -712,18 +918,6 @@ export function generateInterlocking(state: DesignState, evaluator = createSurfa
     if (v.z > maxZ) maxZ = v.z;
   }
 
-  const countA = Math.round(bounded(config.xSlices, 2, 32, 10));
-  const countB = Math.round(bounded(config.zSlices, 2, 32, 7));
-  if (pattern === 'staggeredBaffle' || pattern === 'waveTenon') {
-    const slot = Math.max(0.05, thickness + (Number.isFinite(config.kerfTolerance) ? config.kerfTolerance : 0.15));
-    const fit = pattern === 'waveTenon' ? waveFit(thickness, slot, depth) : undefined;
-    const bafflePitch = 2 * (Math.max(thickness, slot) + Math.max(1.2, thickness * 0.65)) + 1;
-    const x = spacedAxis(minX, maxX, countA, fit?.minX ?? bafflePitch);
-    const z = spacedAxis(minZ, maxZ, countB, fit?.minZ ?? bafflePitch);
-    const assembly = fit ? waveTenons(workingTris, x, z, fit, config.lighteningHoles)
-      : staggeredBaffles(workingTris, x, z, slot, thickness, depth, config.lighteningHoles);
-    return { ...assembly, interlockingGrid: { xRows: x.positions.length, zRows: z.positions.length } };
-  }
   const spacingA = (maxX - minX) / (countA + 1);
   const spacingB = (maxZ - minZ) / (countB + 1);
 

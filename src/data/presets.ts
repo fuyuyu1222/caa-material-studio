@@ -142,8 +142,8 @@ export const KIRIGAMI_CUTOUT_PRESETS: Array<{ id: KirigamiCutoutPattern; nameZh:
 export const INTERLOCKING_PATTERN_PRESETS: Array<{ id: InterlockingPattern; nameZh: string; nameEn: string }> = [
   { id: 'waffle', nameZh: '正交华夫格', nameEn: 'Orthogonal Waffle' },
   { id: 'diagrid', nameZh: '斜交华夫格', nameEn: 'Diagrid Waffle' },
-  { id: 'staggeredBaffle', nameZh: '错位叠鳞插接', nameEn: 'Staggered Baffle' },
-  { id: 'waveTenon', nameZh: '错层波浪穿榫', nameEn: 'Wave Tenon' },
+  { id: 'staggeredBaffle', nameZh: '鳞片斜插', nameEn: 'Shingle Scales' },
+  { id: 'waveTenon', nameZh: '波浪编织穿榫', nameEn: 'Wave Weave Tenon' },
 ];
 
 export const SELFLOCK_PATTERN_PRESETS: Array<{ id: SelfLockPattern; nameZh: string; nameEn: string }> = [
@@ -217,8 +217,8 @@ function recipe(
 
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪弧拱 · 自锁模块原型', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
-  recipe('错位叠鳞 · 桦木光影拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'staggeredBaffle', lighteningHoles: false }),
-  recipe('错层波浪穿榫 · 亚克力双曲屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveTenon', lighteningHoles: false }),
+  recipe('鳞片斜插 · 桦木光影拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'staggeredBaffle', lighteningHoles: false }),
+  recipe('波浪编织穿榫 · 亚克力双曲屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveTenon', lighteningHoles: false }),
   recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell' }),
   recipe('交织鞍脊 · 胡桃木斜编曲面', 'saddle', 'weaving', 'walnut'),
   recipe('十字星环 · 莫比乌斯自锁壳体', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'crossLattice', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),

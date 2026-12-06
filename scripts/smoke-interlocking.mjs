@@ -1,76 +1,139 @@
 // Run from material-studio: node scripts/smoke-interlocking.mjs
 import assert from 'node:assert/strict';
+import { DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { createServer } from 'vite';
 
 const vite = await createServer({ server: { middlewareMode: true, hmr: { port: 0 }, watch: null }, appType: 'custom' });
 
-// Recover the assembly coordinates independently from the two exported skins.
-function sheetFrame(part, mesh, angle) {
-  const geo = mesh.geometry, pos = geo.attributes.position, n = geo.userData.sheetTopology.skinVertices;
-  let start = Infinity, floor = Infinity, plane = 0;
-  for (let i = 0; i < n; i++) {
-    const x = (pos.getX(i) + pos.getX(i + n)) / 2, z = (pos.getZ(i) + pos.getZ(i + n)) / 2;
-    const u = x * Math.cos(angle) + z * Math.sin(angle), v = -x * Math.sin(angle) + z * Math.cos(angle);
-    start = Math.min(start, part.group === 'A' ? v : u);
-    floor = Math.min(floor, (pos.getY(i) + pos.getY(i + n)) / 2);
-    plane += (part.group === 'A' ? u : v) / n;
+const mmTolerance = 0.002;
+const mean = xs => xs.reduce((sum, x) => sum + x, 0) / xs.length;
+const angle = (a, b) => Math.acos(Math.min(1, Math.abs(a.dot(b)))) * 180 / Math.PI;
+const delta = (a, b) => new Vector3().subVectors(a, b);
+
+function readSheet(geometry) {
+  const pos = geometry.attributes.position;
+  const { skinVertices, faceIndices } = geometry.userData.sheetTopology;
+  const vertex = i => new Vector3().fromBufferAttribute(pos, i);
+  const neutral = i => vertex(i).lerp(vertex(i + skinVertices), 0.5);
+  const normal = new Vector3();
+  for (let i = 0; i < faceIndices; i += 3) {
+    const [a, b, c] = [0, 1, 2].map(k => neutral(geometry.index.getX(i + k)));
+    normal.add(delta(b, a).cross(delta(c, a)));
   }
-  return { part, start, floor, plane };
+  // A sidewall quad exposes a neutral boundary segment even on a bent sheet.
+  const edges = new Map();
+  const add = (a, b, front) => {
+    const key = a.toArray().join(',');
+    if (!edges.has(key)) edges.set(key, { point: a, front, neighbors: [] });
+    edges.get(key).neighbors.push(b);
+  };
+  for (let i = 2 * faceIndices; i < geometry.index.count; i += 6) {
+    const at = k => vertex(geometry.index.getX(i + k));
+    const a = at(0).lerp(at(1), 0.5), b = at(2).lerp(at(5), 0.5);
+    add(a, b, delta(at(0), a));
+    add(b, a, delta(at(5), b));
+  }
+  return { normal: normal.normalize(), edges };
 }
 
-function materialAt(sheet, along) {
-  const x = along - sheet.start, hits = [];
-  for (const loop of [...sheet.part.cutPolygons, ...sheet.part.cutHoles]) for (let i = 1; i < loop.length; i++) {
-    const a = loop[i - 1], b = loop[i];
-    if ((a.x <= x) !== (b.x <= x)) hits.push(sheet.floor + a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x));
-  }
-  for (const { cx, cy, r } of sheet.part.cutCircles) {
-    const dy = Math.sqrt(r * r - (cx - x) ** 2);
-    if (dy > 0) hits.push(sheet.floor + cy - dy, sheet.floor + cy + dy);
-  }
-  hits.sort((a, b) => a - b);
-  return hits.filter((_, i) => i % 2 === 0).map((low, i) => [low, hits[2 * i + 1]]);
-}
-
-function checkMating(state, out, baffle) {
-  const frames = out.parts2D.map((p, i) => sheetFrame(p, out.parts3D[i], baffle ? Math.PI / 4 : 0));
-  const primary = frames.filter(f => f.part.group === 'A'), cross = frames.filter(f => f.part.group === 'B');
-  const t = state.material.thickness, depth = state.interlocking.ribDepth;
-  const nose = Math.max(2, Math.min(4, depth * 0.13)), drop = Math.min(1.5, depth * 0.06);
-  for (const b of cross) {
-    if (baffle) {
-      for (const tick of b.part.scoreLines) assert(primary.some(a =>
-        Math.abs(a.plane - b.start - tick.x1) < 0.001 && a.part.scoreLines.some(other =>
-          Math.abs(b.plane - a.start - other.x1) < 0.001 &&
-          Math.abs(a.floor + other.y1 - b.floor - tick.y1) < 0.001)), b.part.id + ' unmatched seat');
-    } else {
-      const hole = b.part.cutHoles[0];
-      const mid = key => (Math.min(...hole.map(p => p[key])) + Math.max(...hole.map(p => p[key]))) / 2;
-      const cx = mid('x') + b.start, cy = mid('y') + b.floor;
-      const sticksOut = (a, distance) => materialAt(a, b.plane + t / 2 + distance).some(([lo, hi]) => lo < cy && cy < hi);
-      assert(primary.some(a => Math.abs(a.plane - cx) < 0.001 && sticksOut(a, nose - 0.02) && !sticksOut(a, nose + 0.02)),
-        b.part.id + ' missing free-ended tongue');
-    }
-    // Check assembled stock and the push/drop stroke against each crossing spine.
-    // Positive fit clearance is used in these checks; negative allowance specifies a press fit.
-    const stroke = baffle ? [[0, 0]] : [[t + nose + 0.1, drop + 0.05], [nose, drop + 0.05], [0, drop + 0.05], [0, drop / 2], [0, 0]];
-    for (const a of primary) {
-      if (a.plane + t / 2 < b.start || a.plane - t / 2 > b.start + b.part.width) continue;
-      const panel = [-0.499, 0, 0.499].flatMap(f => materialAt(b, a.plane + t * f));
-      for (const [advance, lift] of stroke) {
-        const spine = [-0.499, 0, 0.499].flatMap(f => materialAt(a, b.plane + advance + t * f));
-        for (const [lo, hi] of panel) for (const [bottom, top] of spine) {
-          assert(Math.min(hi + lift, top) - Math.max(lo + lift, bottom) < 0.001,
-            b.part.id + ' intersects ' + a.part.id + ' at travel ' + advance + ', lift ' + lift);
-        }
+// Register the complete laser loop to a closed chain of actual sidewall edges.
+function matchRim(edges, closed, id) {
+  const lengths = closed.slice(1).map((p, i) => Math.hypot(p.x - closed[i].x, p.y - closed[i].y));
+  function follow(path, i) {
+    const point = path.at(-1);
+    for (const next of edges.get(point.toArray().join(',')).neighbors) {
+      if (Math.abs(point.distanceTo(next) - lengths[i]) >= mmTolerance) continue;
+      if (i === lengths.length - 1) {
+        if (next.equals(path[0])) return path;
+      } else if (!path.some(p => p.equals(next))) {
+        const result = follow([...path, next], i + 1);
+        if (result) return result;
       }
     }
+  }
+  for (const { point } of edges.values()) {
+    const rim = follow([point], 0);
+    if (rim) return rim;
+  }
+  assert.fail(id + ' missing matching 3D rim');
+}
+
+function readScale(part, sheet, joints) {
+  const flat = part.cutPolygons[0], rim = matchRim(sheet.edges, flat, part.id);
+  for (const { x1, y1 } of part.scoreLines) {
+    let seat;
+    for (let i = 0; i < rim.length; i++) {
+      const a = flat[i], dx = flat[i + 1].x - a.x, dy = flat[i + 1].y - a.y;
+      const t = ((x1 - a.x) * dx + (y1 - a.y) * dy) / (dx * dx + dy * dy);
+      if (t >= 0 && t <= 1 && Math.hypot(a.x + t * dx - x1, a.y + t * dy - y1) < mmTolerance) {
+        seat = rim[i].clone().lerp(rim[(i + 1) % rim.length], t);
+        break;
+      }
+    }
+    assert(seat, part.id + ' alignment mark misses slot bottom');
+    joints.push({ id: part.id, seat, normal: sheet.normal });
+  }
+}
+
+function checkScaleJoints(joints) {
+  const angles = [];
+  for (const joint of joints) {
+    const mates = joints.filter(other => other.id !== joint.id && other.seat.distanceTo(joint.seat) < mmTolerance);
+    assert.equal(mates.length, 1, joint.id + ' unmatched slot bottom');
+    if (joint.id < mates[0].id) angles.push(angle(joint.normal, mates[0].normal));
+  }
+  const average = mean(angles);
+  assert(average >= 12 && average <= 55, 'mean shingle dihedral ' + average);
+  return average;
+}
+
+const doubleSided = new MeshBasicMaterial({ side: DoubleSide });
+function checkTongue(part, sheet, spine, thickness, slot) {
+  const hole = part.cutHoles[0], rim = matchRim(sheet.edges, hole, part.id);
+  const xs = hole.map(p => p.x), ys = hole.map(p => p.y);
+  const width = Math.max(...xs) - Math.min(...xs), height = Math.max(...ys) - Math.min(...ys);
+  assert(Math.abs(width - slot) < mmTolerance && height > width, part.id + ' mortise dimensions');
+  const cx = Math.min(...xs) + width / 2, cy = Math.min(...ys) + height / 2;
+  for (const p of hole) {
+    const capY = Math.max(0, Math.abs(p.y - cy) - (height - width) / 2);
+    assert(Math.abs(Math.hypot(p.x - cx, capY) - width / 2) < mmTolerance, part.id + ' capsule profile');
+  }
+  const center = rim.reduce((sum, p) => sum.add(p), new Vector3()).divideScalar(rim.length);
+  const front = new Vector3();
+  rim.forEach((p, i) => front.add(delta(p, center).cross(delta(rim[(i + 1) % rim.length], center))));
+  front.normalize();
+  if (front.dot(sheet.edges.get(rim[0].toArray().join(',')).front) < 0) front.negate();
+  // From inside the stock at the hole center, find the first exit through
+  // the tip and the first exit through the back of the same numbered spine.
+  const mesh = new Mesh(spine.geometry, doubleSided);
+  const exit = (direction, origin = center) => {
+    const hit = new Raycaster(origin, direction).intersectObject(mesh, false)[0];
+    assert(hit && hit.face.normal.dot(direction) > 0, part.id + ' hole center outside ' + spine.id);
+    return hit.distance;
+  };
+  const exposure = exit(front) - thickness / 2;
+  assert(exposure >= 2.5 - mmTolerance && exposure <= 4 + mmTolerance, part.id + ' tongue exposure ' + exposure);
+  assert(exit(front.clone().negate()) > thickness / 2, part.id + ' tongue lacks backing');
+  // Sample both rounded ends inside the hole, including the transition from
+  // the flat tip to the shoulders. A rectangular peg has no such profile.
+  const apex = ys.indexOf(Math.max(...ys));
+  const along = delta(rim[apex], center).normalize();
+  for (const sign of [-1, 1]) {
+    const heights = new Set();
+    for (let k = 1; k < 40; k++) {
+      const origin = center.clone().addScaledVector(along, sign * height * k / 80);
+      const hit = new Raycaster(origin, front).intersectObject(mesh, false)[0];
+      if (hit && hit.face.normal.dot(front) > 0 && hit.distance > thickness / 2 &&
+          hit.distance < thickness / 2 + exposure - 0.02) heights.add(hit.distance.toFixed(2));
+    }
+    assert(heights.size >= 2, part.id + ' missing rounded tongue shoulder');
   }
 }
 try {
   const { DEFAULT_DESIGN_STATE, SURFACE_PRESETS, WORKSHOP_RECIPES, INTERLOCKING_PATTERN_PRESETS } =
     await vite.ssrLoadModule('/src/data/presets.ts');
   const { runDesignPipeline } = await vite.ssrLoadModule('/src/engine/pipeline.ts');
+  const { createSurfaceEvaluator } = await vite.ssrLoadModule('/src/engine/surfaces.ts');
   const { sheetMoments, signedArea } = await vite.ssrLoadModule('/src/engine/geometry.ts');
   const { exportLayoutToDXF } = await vite.ssrLoadModule('/src/exporters/dxf.ts');
   const { exportLayoutToSVG } = await vite.ssrLoadModule('/src/exporters/svg.ts');
@@ -103,30 +166,60 @@ try {
 
   function checkNewParts(state, out) {
     const baffle = state.interlocking.pattern === 'staggeredBaffle';
-    const waves = out.parts2D.filter(p => /^W\d+-\d+$/.test(p.id));
-    if (baffle) assert(out.parts2D.length > state.interlocking.xSlices + state.interlocking.zSlices);
-    else assert(waves.length && out.parts2D.some(p => /^S\d+$/.test(p.id)));
+    const { xRows: columns, zRows: rows } = out.interlockingGrid;
+    const surface = createSurfaceEvaluator(state.surface);
+    const { thickness } = state.material;
+    const { type } = state.surface;
+    const tilts = [], joints = [];
+    const spines = new Map(out.parts3D.filter(p => /^S\d+$/.test(p.id)).map(p => [p.id, p]));
+    if (!baffle) assert.equal(spines.size, columns);
     for (const [i, p] of out.parts2D.entries()) {
-      assert.equal(p.id, out.parts3D[i].id);
+      const mesh = out.parts3D[i];
+      assert.equal(p.id, mesh.id);
+      assert.equal(p.group, mesh.group);
       assert.equal(p.cutPolygons.length, 1, p.id);
-      assert.equal(p.engraveTexts.length, 1, p.id);
-      assert.equal(p.engraveTexts[0].text, p.id);
-      if (baffle) assert(/^F[AB]\d+-\d+$/.test(p.id) && p.scoreLines.length > 0, p.id);
-      if (waves.includes(p)) {
+      assert.deepEqual(p.engraveTexts.map(t => t.text), [p.id]);
+      if (baffle) {
+        const match = /^SC(\d+)-(\d+)$/.exec(p.id);
+        assert(match, p.id);
+        const row = Number(match[1]) - 1, col = Number(match[2]) - 1;
+        assert.equal(p.group, row % 2 ? 'B' : 'A', p.id);
+        assert(p.scoreLines.length > 0, p.id);
+        const uIndex = col + 0.5 * (row % 2);
+        const u = type === 'mobius' ? uIndex / columns : 0.06 + 0.88 * uIndex / (columns - 1);
+        const v = type === 'torus' ? row / rows : 0.06 + 0.88 * row / (rows - 1);
+        const sheet = readSheet(mesh.geometry);
+        tilts.push(angle(sheet.normal, surface.samplePoint(u, v).normal));
+        readScale(p, sheet, joints);
+      } else if (spines.has(p.id)) {
+        assert.equal(p.group, 'A', p.id);
+      } else {
+        const match = /^W(\d+)-(\d+)$/.exec(p.id);
+        assert(match, p.id);
+        assert.equal(p.group, 'B', p.id);
         assert.equal(p.cutHoles.length, 1, p.id);
-        assert.equal(p.cutCircles.length, 2, p.id);
-        const xs = p.cutHoles[0].map(v => v.x);
-        assert(Math.abs(Math.max(...xs) - Math.min(...xs) - state.material.thickness - state.interlocking.kerfTolerance) < 1e-5, p.id);
-        assert(p.cutCircles.every(c => c.r >= 1.2 && c.r <= 1.6), p.id);
+        assert(p.cutCircles.length >= 1 && p.cutCircles.every(c => c.r >= 1 && c.r <= 1.8), p.id);
+        const row = Number(match[1]) - 1, col = 2 * (Number(match[2]) - 1) + row % 2;
+        const u = type === 'mobius' ? col / columns : 0.08 + 0.84 * col / (columns - 1);
+        const v = type === 'torus' ? (row + 0.5) / rows : 0.1 + 0.8 * row / (rows - 1);
+        const surfaceNormal = surface.samplePoint(u, v).normal, sheet = readSheet(mesh.geometry);
+        const tilt = angle(sheet.normal, surfaceNormal);
+        assert(tilt < 50, p.id + ' weave tilt ' + tilt);
+        tilts.push(tilt);
+        checkTongue(p, sheet, spines.get('S' + (col + 1)), thickness, thickness + state.interlocking.kerfTolerance);
       }
       // Compare the actual neutral mesh against the laser outline, including the
       // 32-sided tessellation of DXF circles, to detect filled holes or missing skins.
-      const area = signedArea(p.cutPolygons[0]) + p.cutHoles.reduce((s, h) => s + signedArea(h), 0)
-        - p.cutCircles.reduce((s, c) => s + 16 * Math.sin(Math.PI / 16) * c.r ** 2, 0);
-      assert(Math.abs(sheetMoments(out.parts3D[i].geometry).area - area) < Math.max(0.002, area * 1e-5), p.id);
+      if (baffle || p.group === 'A') {
+        const area = signedArea(p.cutPolygons[0]) + p.cutHoles.reduce((s, h) => s + signedArea(h), 0)
+          - p.cutCircles.reduce((s, c) => s + 16 * Math.sin(Math.PI / 16) * c.r ** 2, 0);
+        assert(Math.abs(sheetMoments(mesh.geometry).area - area) < Math.max(0.002, area * 1e-5), p.id);
+      }
     }
-    assert.deepEqual(out.assemblySteps.flatMap(s => s.partIds), out.parts2D.map(p => p.id));
-    checkMating(state, out, baffle);
+    assert.deepEqual(out.assemblySteps.map(s => s.partIds), ['A', 'B'].map(group =>
+      out.parts2D.filter(p => p.group === group).map(p => p.id)));
+    assert(mean(tilts) < 50, 'mean surface tilt ' + mean(tilts));
+    if (baffle) console.log(type, 'mean scale tilt', mean(tilts).toFixed(1), 'deg, mean joint dihedral', checkScaleJoints(joints).toFixed(1), 'deg');
   }
 
   async function checkExports(state, out) {
@@ -135,6 +228,9 @@ try {
       const dxf = exportLayoutToDXF(out.nestedLayout, i), svg = exportLayoutToSVG(out.nestedLayout, i);
       assert(dxf.includes('$INSUNITS\r\n70\r\n4') && svg.includes('width="' + out.nestedLayout.bedWidth + 'mm"'));
       assert(!/NaN|Infinity/.test(dxf + svg));
+      const scoreLayer = svg.match(/<g id="SCORE" stroke="#2563EB">([\s\S]*?)<\/g>/);
+      assert(scoreLayer);
+      assert.equal((scoreLayer[1].match(/<line /g) ?? []).length, sheet.reduce((s, { part }) => s + part.scoreLines.length, 0));
       assert.equal((svg.match(/<polygon /g) ?? []).length, sheet.reduce((s, { part }) => s + part.cutPolygons.length + part.cutHoles.length, 0));
       assert.equal((dxf.match(/\r\nCIRCLE\r\n/g) ?? []).length, sheet.reduce((s, { part }) => s + part.cutCircles.length, 0));
     }
@@ -147,6 +243,18 @@ try {
     assert.deepEqual(gltf.nodes.find(n => n.name === 'Assembly').scale, [0.001, 0.001, 0.001]);
   }
 
+  const { askMaterialAgent, DEFAULT_DEEPSEEK_SETTINGS } = await vite.ssrLoadModule('/src/ai/deepseek.ts');
+  const stability = runDesignPipeline(DEFAULT_DESIGN_STATE).stability;
+  for (const [pattern, prompts] of [
+    ['staggeredBaffle', ['鳞片', '鱼鳞', '瓦片', '斜插', 'Shingle Scales', 'scale']],
+    ['waveTenon', ['波浪编织', '编织穿榫', '龙骨穿榫', 'Wave Weave Tenon', 'wave-weave']],
+  ]) {
+    for (const prompt of prompts) {
+      const result = await askMaterialAgent(prompt, DEFAULT_DESIGN_STATE, stability, [], DEFAULT_DEEPSEEK_SETTINGS);
+      assert.equal(result.patch?.module, 'interlocking', prompt);
+      assert.equal(result.patch?.interlocking?.pattern, pattern, prompt);
+    }
+  }
   assert.equal(SURFACE_PRESETS.length, 3);
   assert.deepEqual(INTERLOCKING_PATTERN_PRESETS.map(p => p.id), ['waffle', 'diagrid', 'staggeredBaffle', 'waveTenon']);
   for (const { type, config } of SURFACE_PRESETS) for (const { id: pattern } of INTERLOCKING_PATTERN_PRESETS) {
@@ -157,9 +265,9 @@ try {
     const out = runDesignPipeline(state);
     checkOutput(out);
     assert.equal(out.parts2D.length, out.parts3D.length);
+    await checkExports(state, out);
     if (pattern === 'waveTenon' || pattern === 'staggeredBaffle') {
       checkNewParts(state, out);
-      await checkExports(state, out);
       state.surface.controlPoints[0].dy = 0.22;
       state.surface.controlPoints[1].dx = -0.14;
       state.surface.controlPoints[2].dz = 0.16;
@@ -167,6 +275,7 @@ try {
       const deformed = runDesignPipeline(state);
       checkOutput(deformed);
       checkNewParts(state, deformed);
+      await checkExports(state, deformed);
       assert.notDeepEqual(deformed.parts3D[0].centroid, out.parts3D[0].centroid);
     }
     console.log(type, pattern, out.parts2D.length, 'parts,', out.nestedLayout.sheetCount, 'sheets');
@@ -175,6 +284,7 @@ try {
   for (const recipe of WORKSHOP_RECIPES) {
     const out = runDesignPipeline(recipe);
     checkOutput(out);
+    await checkExports(recipe, out);
     if (recipe.module === 'interlocking') checkNewParts(recipe, out);
     console.log(recipe.title, out.parts2D.length, 'parts,', out.nestedLayout.overflowParts.length, 'overflow');
   }

@@ -136,10 +136,10 @@ const idle = 'border-swiss-line bg-white hover:border-swiss-cobalt';
 const selected = 'border-swiss-cobalt bg-swiss-cobaltSoft text-swiss-cobalt';
 const pill = 'rounded border px-2 py-1 text-[10px] font-medium transition-colors ';
 const ribLabels = {
-  waffle: ['主向肋片数', '交叉肋片数'],
-  diagrid: ['主向肋片数', '交叉肋片数'],
-  staggeredBaffle: ['主向叠鳞排数', '错位交叉排数'],
-  waveTenon: ['竖向龙骨数', '波浪错层数'],
+  waffle: ['主向肋片数', '交叉肋片数', '肋片深度'],
+  diagrid: ['主向肋片数', '交叉肋片数', '肋片深度'],
+  staggeredBaffle: ['鳞片列数', '鳞片排数', '鳞片叠深'],
+  waveTenon: ['竖向龙骨数', '波浪编织排数', '龙骨深度'],
 };
 
 export function LeftControlRack(props: LeftControlRackProps) {
@@ -154,7 +154,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
   );
   const foldSlider = slidersFor(kirigami, update => onPatchState({ kirigami: update }));
   const ribSlider = slidersFor(interlocking, update => onPatchState({ interlocking: update }));
-  const [primaryRows, crossRows] = ribLabels[interlocking.pattern] ?? ribLabels.waffle;
+  const [primaryRows, crossRows, depthLabel] = ribLabels[interlocking.pattern] ?? ribLabels.waffle;
   const weaveSlider = slidersFor(weaving, update => onPatchState({ weaving: update }));
   const selfLockSlider = slidersFor(selfLock, update => onPatchState({ selfLock: update }));
 
@@ -291,7 +291,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
             当前板厚与装配间距可排主向 {props.output.interlockingGrid.xRows} 排、交叉向 {props.output.interlockingGrid.zRows} 排。
           </p>
         )}
-        {ribSlider('ribDepth', '肋深 Rib Depth', 16, 55, .1, ' mm')}
+        {ribSlider('ribDepth', depthLabel, 16, 55, .1, ' mm')}
         {ribSlider('kerfTolerance', '切缝公差 Kerf', -.2, .6, .01, ' mm')}
         <Toggle label="减重孔" value={interlocking.lighteningHoles} change={lighteningHoles => onPatchState({ interlocking: { lighteningHoles } })}/>
       </>}
