@@ -6,7 +6,7 @@ export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock';
 
 export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'chevron';
 
-export type InterlockingPattern = 'waffle' | 'diagrid';
+export type InterlockingPattern = 'waffle' | 'diagrid' | 'staggeredBaffle' | 'waveTenon';
 
 export type SelfLockPattern = 'tripodShell' | 'crossLattice';
 
@@ -294,6 +294,7 @@ export interface ModuleTierSummary {
 }
 
 export interface PipelineOutput {
+  interlockingGrid?: { xRows: number; zRows: number };
   baseSurfaceGeometry: THREE.BufferGeometry;
   parts3D: Part3DMeshData[];
   parts2D: LaserPart2D[];

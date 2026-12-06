@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
   InterlockingPattern, KirigamiCutoutPattern, MaterialId, ModuleType,
@@ -23,7 +23,7 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '三爪弧拱自锁环面', '斜交华夫格桦木拱门', '正交华夫格双曲面', '莫比乌斯蜂巢切折',
+  '三爪弧拱自锁环面', '错位叠鳞桦木拱门', '错层波浪穿榫亚克力双曲面', '莫比乌斯蜂巢切折',
   '对比3种结构方案', '换成1.5mm桦木板并加固',
 ].map(prompt => ({ label: prompt, prompt }));
 
@@ -44,7 +44,7 @@ const rules: Record<string, Rule> = {
   type: SURFACE_PRESETS.map(p => p.type),
   id: Object.keys(MATERIAL_PRESETS),
   'weaving.pattern': ['plain', 'twill', 'bias'],
-  'interlocking.pattern': ['waffle', 'diagrid'],
+  'interlocking.pattern': ['waffle', 'diagrid', 'staggeredBaffle', 'waveTenon'],
   'selfLock.pattern': ['tripodShell', 'crossLattice'],
   'selfLock.viewMode': ['unit', 'surface'],
   cutoutPattern: ['diamond', 'slitLattice', 'hexCell', 'chevron'],
@@ -165,7 +165,10 @@ const materialWords: [RegExp, MaterialId][] = [
   [/胡桃|薄木|木皮|walnut|veneer/i, 'walnut'], [/桦木|birch|plywood/i, 'birch'],
   [/卡纸|纸板|cardboard|cardstock/i, 'cardboard'], [/亚克力|acrylic|pmma/i, 'acrylic'],
 ];
+const baffleWords = /错位|叠鳞|人字插接|staggered|baffle/i;
+const waveTenonWords = /波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
 const moduleWords: [RegExp, ModuleType][] = [
+  [waveTenonWords, 'interlocking'], [baffleWords, 'interlocking'],
   [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
   [/互锁|肋片|华夫|斜交|菱格|interlock|waffle|diagrid/i, 'interlocking'],
   [/编织|斜纹|平纹|weav|twill|bias/i, 'weaving'],
@@ -238,7 +241,8 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   }
   if (Object.keys(surface).length) patch.surface = surface;
 
-  const module = moduleWords.find(([re]) => re.test(prompt))?.[1];
+  const structurePrompt = prompt.replace(/加大波浪/g, '');
+  const module = moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
   if (module) { patch.module = module; edits.push(moduleNames[module]); }
   const active = module ?? state.module;
 
@@ -260,11 +264,14 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   }
 
   const interPattern: InterlockingPattern | undefined =
-    /斜交|菱格|diagrid/i.test(prompt) ? 'diagrid'
+    waveTenonWords.test(structurePrompt) ? 'waveTenon'
+      : baffleWords.test(structurePrompt) ? 'staggeredBaffle'
+      : /斜交|菱格|diagrid/i.test(prompt) ? 'diagrid'
       : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
   if (interPattern) {
     patch.module = 'interlocking';
     patch.interlocking = { ...patch.interlocking, pattern: interPattern };
+    edits.push(INTERLOCKING_PATTERN_PRESETS.find(p => p.id === interPattern)!.nameZh);
   }
 
   const kiriPattern: KirigamiCutoutPattern | undefined =

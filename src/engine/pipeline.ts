@@ -127,6 +127,24 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
     if (state.module === 'interlocking') {
       const isA = groupParts.every((p) => p.group === 'A');
       const pattern = state.interlocking.pattern;
+      if (pattern === 'staggeredBaffle') {
+        return {
+          step: index + 1, partIds,
+          title: isA ? '错位叠鳞 · 按排立起 FA 短片' : '错位叠鳞 · 从上方插入 FB 短片',
+          description: isA
+            ? '沿第一组 45° 排线临时支住 FA 短片，槽口向上。同排相邻短片的斜切端耳前后错开一个板位，按编号保留两条平行槽之间的木桥。'
+            : '将 FB 短片槽口朝下，对准 FA 的槽口和蓝色刻线逐片压至槽底。隔排接缝错开一个跨距，检查每片端耳均伸过对应交叉板，再撤去临时支撑。',
+        };
+      }
+      if (pattern === 'waveTenon') {
+        return {
+          step: index + 1, partIds,
+          title: isA ? '错层波浪穿榫 · 定位 S 龙骨' : '错层波浪穿榫 · 套榫后落座',
+          description: isA
+            ? '沿 X 向按编号平行立起 S 龙骨，圆头榫舌统一朝前（+Z）。先固定龙骨间距，辨认交替出现的凸榫与带前唇的半搭接槽。'
+            : '按 W 排号由后向前装。把横板略抬高放到榫尖前，对准中央腰圆孔，向后平推至榫肩，再下落使两端缺口坐入龙骨槽。检查端部圆孔、圆弧边耳和正面露出的榫头。',
+        };
+      }
       if (pattern === 'diagrid') {
         return {
           step: index + 1,
@@ -174,7 +192,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   const baseSurfaceGeometry = buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator);
 
   let moduleTiers: PipelineOutput['moduleTiers'];
-  let generated: { parts2D: PipelineOutput['parts2D']; parts3D: PipelineOutput['parts3D'] };
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
@@ -207,6 +225,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   return {
     baseSurfaceGeometry,
+    ...(generated.interlockingGrid && { interlockingGrid: generated.interlockingGrid }),
     parts3D: generated.parts3D,
     parts2D: generated.parts2D,
     nestedLayout,

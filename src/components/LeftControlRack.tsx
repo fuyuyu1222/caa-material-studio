@@ -135,6 +135,12 @@ const card = 'rounded border px-1 py-1.5 text-center leading-tight transition-co
 const idle = 'border-swiss-line bg-white hover:border-swiss-cobalt';
 const selected = 'border-swiss-cobalt bg-swiss-cobaltSoft text-swiss-cobalt';
 const pill = 'rounded border px-2 py-1 text-[10px] font-medium transition-colors ';
+const ribLabels = {
+  waffle: ['主向肋片数', '交叉肋片数'],
+  diagrid: ['主向肋片数', '交叉肋片数'],
+  staggeredBaffle: ['主向叠鳞排数', '错位交叉排数'],
+  waveTenon: ['竖向龙骨数', '波浪错层数'],
+};
 
 export function LeftControlRack(props: LeftControlRackProps) {
   const { state, viewport, onPatchState, onUpdateControlPoint, onResetControlPoints, onChangeViewport } = props;
@@ -148,6 +154,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
   );
   const foldSlider = slidersFor(kirigami, update => onPatchState({ kirigami: update }));
   const ribSlider = slidersFor(interlocking, update => onPatchState({ interlocking: update }));
+  const [primaryRows, crossRows] = ribLabels[interlocking.pattern] ?? ribLabels.waffle;
   const weaveSlider = slidersFor(weaving, update => onPatchState({ weaving: update }));
   const selfLockSlider = slidersFor(selfLock, update => onPatchState({ selfLock: update }));
 
@@ -264,7 +271,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
       {module === 'interlocking' && <>
         <fieldset className="mb-2">
-          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">互锁结构体系（2 种）</legend>
+          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">互锁结构体系（4 种）</legend>
           <div className="grid grid-cols-2 gap-1">
             {INTERLOCKING_PATTERN_PRESETS.map(p => (
               <button type="button" key={p.id} aria-pressed={interlocking.pattern === p.id}
@@ -276,8 +283,14 @@ export function LeftControlRack(props: LeftControlRackProps) {
             ))}
           </div>
         </fieldset>
-        {ribSlider('xSlices', '主向肋片数', 2, 24)}
-        {ribSlider('zSlices', '交叉肋片数', 2, 24)}
+        {ribSlider('xSlices', primaryRows, 2, 24)}
+        {ribSlider('zSlices', crossRows, 2, 24)}
+        {props.output.interlockingGrid && (props.output.interlockingGrid.xRows < interlocking.xSlices ||
+          props.output.interlockingGrid.zRows < interlocking.zSlices) && (
+          <p className="my-1 text-[10px] text-swiss-muted">
+            当前板厚与装配间距可排主向 {props.output.interlockingGrid.xRows} 排、交叉向 {props.output.interlockingGrid.zRows} 排。
+          </p>
+        )}
         {ribSlider('ribDepth', '肋深 Rib Depth', 16, 55, .1, ' mm')}
         {ribSlider('kerfTolerance', '切缝公差 Kerf', -.2, .6, .01, ' mm')}
         <Toggle label="减重孔" value={interlocking.lighteningHoles} change={lighteningHoles => onPatchState({ interlocking: { lighteningHoles } })}/>
