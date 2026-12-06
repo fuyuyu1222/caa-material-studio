@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
-import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw } from 'lucide-react';
+import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Tag } from 'lucide-react';
 import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
 import { MATERIAL_PRESETS } from '../data/presets';
@@ -49,10 +49,10 @@ function CameraRig({
     if (!controls.current) return;
     const box = boundsRef.current;
     const center = box.getCenter(new Vector3());
-    const radius = Math.max(45, box.getSize(new Vector3()).length() / 2);
+    const radius = Math.max(22, box.getSize(new Vector3()).length() / 2);
     const halfFov = MathUtils.degToRad(16);
     const angle = Math.atan(Math.tan(halfFov) * Math.min(1, size.width / Math.max(1, size.height)));
-    const distance = (radius * 1.1) / Math.sin(angle);
+    const distance = (radius * 1.15) / Math.sin(angle);
     camera.position.copy(new Vector3(...directions[preset.name]).normalize().multiplyScalar(distance).add(center));
     controls.current.target.copy(center);
     controls.current.update();
@@ -100,6 +100,13 @@ function StudioPart({ part, index, material, viewport, step }: {
     {viewport.wireframeCompare && <mesh geometry={part.geometry} renderOrder={2}>
       <meshBasicMaterial wireframe color={cobalt} transparent opacity={future ? 0.12 : 0.76} depthWrite={false} />
     </mesh>}
+    {viewport.showPartLabels && !rivet && !future && (
+      <Html position={part.centroid} center style={{ pointerEvents: 'none' }}>
+        <span className="whitespace-nowrap rounded border border-[#15803D]/40 bg-white/90 px-1 py-0.5 font-mono text-[9px] font-bold text-[#15803D] shadow-sm">
+          {part.id}
+        </span>
+      </Html>
+    )}
   </group>;
 }
 
@@ -278,6 +285,7 @@ export function Viewport3D({
   state,
   output,
   viewport,
+  onPatchState,
   onChangeViewport,
   onUpdateControlPoint,
   onResetControlPoints,
@@ -285,10 +293,12 @@ export function Viewport3D({
   const [preset, setPreset] = useState<{ name: CameraPreset; seq: number }>({ name: 'ISO', seq: 0 });
   const [expanded, setExpanded] = useState(false);
   const [draggingCp, setDraggingCp] = useState<string | null>(null);
-  const { stability, assemblySteps, parts3D, controlHandles } = output;
+  const { stability, assemblySteps, parts3D, controlHandles, moduleTiers } = output;
   const step = assemblySteps.find(s => s.step === viewport.assemblyStep);
   const partSteps = useMemo(() => new Map(assemblySteps.flatMap(s => s.partIds.map(id => [id, s.step] as const))), [assemblySteps]);
   const hasDeformation = state.surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
+  const isSelfLock = state.module === 'selfLock';
+  const isSelfLockUnit = isSelfLock && state.selfLock.viewMode === 'unit';
 
   const bounds = useMemo(() => {
     const box = new Box3();
@@ -298,12 +308,14 @@ export function Viewport3D({
     }
     return box;
   }, [parts3D]);
-  const stageSize = Math.max(300, ...stability.boundingBoxMm) * 3;
+  const stageSize = Math.max(isSelfLockUnit ? 180 : 300, ...stability.boundingBoxMm) * 3;
+  const cameraResetKey = `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
 
   const rail = [
-    { icon: Move3d, label: '自由塑形操控点', active: viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
-    { icon: Layers, label: '母曲面线框', active: viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
-    { icon: Pentagon, label: '支撑范围与重心', active: viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
+    { icon: Tag, label: '零件编号标签（对应激光雕刻）', active: viewport.showPartLabels, click: () => onChangeViewport({ showPartLabels: !viewport.showPartLabels }) },
+    { icon: Move3d, label: '自由塑形操控点', active: !isSelfLockUnit && viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
+    { icon: Layers, label: '母曲面线框', active: !isSelfLockUnit && viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
+    { icon: Pentagon, label: '支撑范围与重心', active: !isSelfLockUnit && viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
     { icon: Boxes, label: '虚实线框对照', active: viewport.wireframeCompare, click: () => onChangeViewport({ wireframeCompare: !viewport.wireframeCompare }) },
     { icon: Maximize2, label: '爆炸视图', active: viewport.explodedFactor > 0, click: () => onChangeViewport({ explodedFactor: viewport.explodedFactor > 0 ? 0 : 1 }) },
     { icon: ListOrdered, label: '装配步骤', active: expanded || !!step, click: () => {
@@ -316,17 +328,17 @@ export function Viewport3D({
     <Canvas frameloop="demand" dpr={[1, 2]} camera={{ fov: 32, near: 0.5, far: 40000 }}>
       <color attach="background" args={['#F7F7F5']} />
       <Lighting />
-      <CameraRig bounds={bounds} preset={preset} orbitEnabled={!draggingCp} resetKey={state.surface.type} />
+      <CameraRig bounds={bounds} preset={preset} orbitEnabled={!draggingCp} resetKey={cameraResetKey} />
       <Grid args={[stageSize, stageSize]} position-y={-1.5} cellSize={10} sectionSize={50}
         cellThickness={0.45} sectionThickness={0.65} cellColor="#dadbd6" sectionColor="#c5c7c1" fadeDistance={stageSize} />
-      <ContactShadows position-y={-0.8} scale={3200} far={850} blur={1.6} opacity={0.32} resolution={1024} />
+      <ContactShadows position-y={-0.8} scale={isSelfLockUnit ? 600 : 3200} far={850} blur={1.6} opacity={0.32} resolution={1024} />
       {parts3D.map((part, idx) => <StudioPart key={part.id} part={part} index={idx} step={partSteps.get(part.id) ?? part.stepIndex}
         material={MATERIAL_PRESETS[state.material.id]} viewport={viewport} />)}
-      {viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
+      {!isSelfLockUnit && viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
         <meshBasicMaterial wireframe color={cobalt} transparent opacity={0.18} depthWrite={false} />
       </mesh>}
-      {viewport.showStabilityOverlay && <Support metrics={stability} />}
-      {viewport.showControlPoints && (
+      {!isSelfLockUnit && viewport.showStabilityOverlay && <Support metrics={stability} />}
+      {!isSelfLockUnit && viewport.showControlPoints && (
         <ControlHandlesLayer
           handles={controlHandles}
           scale={state.surface.scale}
@@ -336,7 +348,23 @@ export function Viewport3D({
       )}
     </Canvas>
 
-    <div aria-label="视图工具" role="group" className={panel + ' absolute left-2 top-12 flex flex-col divide-y divide-swiss-line overflow-hidden'}>
+    {/* Top-left quick stage switcher when in Self-Lock mode */}
+    {isSelfLock && (
+      <div className={panel + ' absolute left-3 top-3 flex items-center gap-1 p-1 text-[11px] shadow-sm'} role="group" aria-label="自锁视图阶段">
+        <button type="button" aria-pressed={isSelfLockUnit}
+          onClick={() => onPatchState({ selfLock: { viewMode: 'unit' } })}
+          className={'rounded px-2.5 py-1 font-semibold transition-colors ' + (isSelfLockUnit ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
+          ① 单模块造型
+        </button>
+        <button type="button" aria-pressed={!isSelfLockUnit}
+          onClick={() => onPatchState({ selfLock: { viewMode: 'surface' } })}
+          className={'rounded px-2.5 py-1 font-semibold transition-colors ' + (!isSelfLockUnit ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
+          ② 曲面构成
+        </button>
+      </div>
+    )}
+
+    <div aria-label="视图工具" role="group" className={panel + ' absolute left-2 top-14 flex flex-col divide-y divide-swiss-line overflow-hidden'}>
       {rail.map(({ icon: Icon, label, active, click }) => <button key={label} aria-label={label} title={label}
         aria-pressed={active} onClick={click} className={'grid h-9 w-9 place-items-center ' +
           (active ? 'bg-swiss-cobaltSoft text-swiss-cobalt' : 'text-swiss-muted hover:bg-swiss-subtle')}>
@@ -345,7 +373,7 @@ export function Viewport3D({
     </div>
 
     <div className="absolute right-3 top-3 flex items-center gap-2">
-      {viewport.showControlPoints && (
+      {!isSelfLockUnit && viewport.showControlPoints && (
         <div className={panel + ' flex items-center gap-1.5 px-2.5 py-1 text-[11px]'}>
           <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
           <span className="text-swiss-muted">{draggingCp ? `拖动 ${draggingCp} 塑形中…` : '拖动 3D 球形操控点自由塑形'}</span>
@@ -375,11 +403,32 @@ export function Viewport3D({
             value={viewport.explodedFactor} onChange={e => onChangeViewport({ explodedFactor: Number(e.target.value) })} /></label>
       </div>}
       <div className={panel + ' flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 text-[10px]'}>
-        <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
-        <strong>{stability.verdictZh}</strong>
-        <span className="font-mono">{stability.boundingBoxMm.map(n => Math.round(n)).join(' × ')} mm</span>
-        <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>
-        <span className="font-mono">支撑 {stability.supportAreaCm2.toFixed(1)} cm²</span>
+        {isSelfLockUnit ? (
+          <>
+            <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
+            <strong>单模块原型打样</strong>
+            <span className="font-mono">{stability.boundingBoxMm.map(n => Math.round(n)).join(' × ')} mm</span>
+            <span className="text-swiss-muted">调整单件臂宽 / 收弧 / 弧拱 / 卡槽后，点击「② 曲面构成」自动互锁成面</span>
+          </>
+        ) : (
+          <>
+            <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
+            <strong>{stability.verdictZh}</strong>
+            <span className="font-mono">{stability.boundingBoxMm.map(n => Math.round(n)).join(' × ')} mm</span>
+            <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>
+            <span className="font-mono">支撑 {stability.supportAreaCm2.toFixed(1)} cm²</span>
+            {moduleTiers && moduleTiers.length > 0 && (
+              <span className="inline-flex flex-wrap items-center gap-1 border-l border-swiss-line pl-2 font-mono">
+                {moduleTiers.map(t => (
+                  <span key={t.tier} className="inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1 py-0.5 text-[9px]">
+                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
+                    {t.tier}:Ø{t.diameterMm}×{t.count}
+                  </span>
+                ))}
+              </span>
+            )}
+          </>
+        )}
       </div>
     </div>
   </section>;

@@ -104,17 +104,27 @@ export interface WeavingConfig {
 export interface SelfLockConfig {
   /** Self-interlocking modular system type */
   pattern: SelfLockPattern;
+  /** 'unit' shows only the single module for sculpting; 'surface' tiles & interlocks onto topology */
+  viewMode: 'unit' | 'surface';
+  /** Arm width ratio (0.18 - 0.42) */
+  armWidth: number;
+  /** Concave waist curve ratio between arms (0.28 - 0.72) */
+  waistCurve: number;
+  /** Interlocking slit depth ratio (0.16 - 0.38) */
+  slitDepth: number;
   /** Unit divisions along U */
   uCount: number;
   /** Unit divisions along V */
   vCount: number;
-  /** Unit overlap / scale ratio (0.75 - 1.35) */
+  /** Standardized module size classes for fabrication (3 - 5) */
+  sizeClasses: number;
+  /** Unit overlap / arm reach ratio (0.95 - 1.35) */
   unitScale: number;
   /** Out-of-plane arch / dome lift in mm (0 - 22mm) */
   archLift: number;
   /** Slit width clearance / kerf tolerance in mm (-0.2 to +0.6mm) */
   kerfTolerance: number;
-  /** Central lightening aperture ratio (0 - 0.45) */
+  /** Central lightening aperture ratio (0 - 0.42) */
   apertureRatio: number;
 }
 
@@ -131,6 +141,7 @@ export interface MaterialConfig {
 export interface ViewportOptions {
   showBaseSurface: boolean;
   showControlPoints: boolean;
+  showPartLabels: boolean;
   wireframeCompare: boolean;
   showStabilityOverlay: boolean;
   explodedFactor: number; // 0..1
@@ -266,6 +277,13 @@ export interface AssemblyStepInfo {
   partIds: string[];
 }
 
+export interface ModuleTierSummary {
+  tier: string;
+  diameterMm: number;
+  count: number;
+  color: string;
+}
+
 export interface PipelineOutput {
   baseSurfaceGeometry: THREE.BufferGeometry;
   parts3D: Part3DMeshData[];
@@ -274,6 +292,7 @@ export interface PipelineOutput {
   stability: StabilityMetrics;
   assemblySteps: AssemblyStepInfo[];
   controlHandles: ControlHandle3D[];
+  moduleTiers?: ModuleTierSummary[];
 }
 
 export interface DesignVariantProposal {

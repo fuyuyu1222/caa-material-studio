@@ -38,6 +38,7 @@ export interface Viewport3DProps {
   state: DesignState;
   output: PipelineOutput;
   viewport: ViewportOptions;
+  onPatchState: (patch: DeepPartial<DesignState>) => void;
   onChangeViewport: (next: Partial<ViewportOptions>) => void;
   onUpdateControlPoint: (id: string, offset: { dx: number; dy: number; dz: number }) => void;
   onResetControlPoints: () => void;

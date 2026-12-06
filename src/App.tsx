@@ -97,6 +97,7 @@ export default function App() {
   const [viewport, setViewport] = useState<ViewportOptions>({
     showBaseSurface: true,
     showControlPoints: true,
+    showPartLabels: false,
     wireframeCompare: false,
     showStabilityOverlay: true,
     explodedFactor: 0,
@@ -150,19 +151,30 @@ export default function App() {
       const next = applyDesignPatch(prev, patch);
       if (
         !patch.title &&
-        (patch.surface?.type !== undefined || patch.module !== undefined || patch.material?.id !== undefined)
+        (patch.surface?.type !== undefined ||
+          patch.module !== undefined ||
+          patch.material?.id !== undefined ||
+          patch.selfLock?.viewMode !== undefined)
       ) {
         const sName = SURFACE_PRESETS.find((p) => p.type === next.surface.type)?.nameZh ?? next.surface.type;
         const mName =
           next.module === 'selfLock'
-            ? '自锁模块'
+            ? next.selfLock.viewMode === 'unit'
+              ? '自锁单模块原型'
+              : '自锁曲面壳体'
             : next.module === 'kirigami'
               ? '切割折叠'
               : next.module === 'interlocking'
                 ? '开槽互锁'
                 : '条带编织';
         const matName = MATERIAL_PRESETS[next.material.id]?.nameZh ?? next.material.id;
-        return { ...next, title: `${sName} · ${matName}${mName}` };
+        return {
+          ...next,
+          title:
+            next.module === 'selfLock' && next.selfLock.viewMode === 'unit'
+              ? `${matName} · ${mName}`
+              : `${sName} · ${matName}${mName}`,
+        };
       }
       return next;
     });
@@ -403,6 +415,7 @@ export default function App() {
             state={designState}
             output={output}
             viewport={viewport}
+            onPatchState={handlePatchState}
             onChangeViewport={handleChangeViewport}
             onUpdateControlPoint={handleUpdateControlPoint}
             onResetControlPoints={handleResetControlPoints}

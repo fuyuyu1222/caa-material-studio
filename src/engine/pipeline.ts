@@ -28,13 +28,22 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
           : state.selfLock.pattern === 'crossLattice'
             ? '十字星环自锁单元'
             : '六瓣互承旋锁单元';
+      if (state.selfLock.viewMode === 'unit') {
+        return {
+          step: 1,
+          title: `${patternLabel} · 单模块造型打样`,
+          description:
+            '当前处于「单模块造型」阶段：请先调整臂宽、收弧、弧拱起翘、卡槽深度与板厚公差；激光试切 2–3 片验证互锁手感后，点击「曲面构成」即可自动生成互锁曲面。',
+          partIds,
+        };
+      }
       return {
         step: index + 1,
-        title: `${patternLabel} · 第 ${index + 1} 批（${partIds.length} 件）`,
+        title: `${patternLabel} · 第 ${index + 1} 批互锁（${partIds.length} 件）`,
         description:
           index === 0
-            ? '先沿蓝色折痕压弯端脚，将底层自锁单元通过侧边卡槽两两互插，建立稳定着地拱脚。'
-            : '顺编号将当前批次单元的卡槽依次咬合至前序单元臂端，无需胶水或铆钉即可自承成形。',
+            ? '按激光板材绿色雕刻编号（M1/M2/M3…）分档取件，沿蓝色折痕压出弧拱预应力，将底层单元通过侧边卡槽两两互插，建立稳定着地拱脚。'
+            : '对照编号将当前批次单元的卡槽依次与相邻单元臂端交叉锁合，依靠曲面弧度与卡槽自锁承重，无需胶水或铆钉。',
         partIds,
       };
     }
@@ -120,14 +129,20 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   const evaluator = createSurfaceEvaluator(state.surface);
   const baseSurfaceGeometry = buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator);
 
-  const generated =
-    state.module === 'kirigami'
-      ? generateKirigami(state, evaluator)
-      : state.module === 'interlocking'
-        ? generateInterlocking(state, evaluator)
-        : state.module === 'selfLock'
-          ? generateSelfLock(state, evaluator)
-          : generateWeaving(state, evaluator);
+  let moduleTiers: PipelineOutput['moduleTiers'];
+  let generated: { parts2D: PipelineOutput['parts2D']; parts3D: PipelineOutput['parts3D'] };
+
+  if (state.module === 'kirigami') {
+    generated = generateKirigami(state, evaluator);
+  } else if (state.module === 'interlocking') {
+    generated = generateInterlocking(state, evaluator);
+  } else if (state.module === 'selfLock') {
+    const res = generateSelfLock(state, evaluator);
+    generated = res;
+    moduleTiers = res.moduleTiers;
+  } else {
+    generated = generateWeaving(state, evaluator);
+  }
 
   // Guarantee grounded minY === 0 across all 3D parts (especially after thickness/pleats)
   groundParts(generated.parts3D);
@@ -150,5 +165,6 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     stability,
     assemblySteps,
     controlHandles,
+    moduleTiers,
   };
 }

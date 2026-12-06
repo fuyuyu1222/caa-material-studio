@@ -52,6 +52,24 @@ function Inspector({ output, state, onClose, onExportDXF, onExportSVG }: Bluepri
       {overflowParts.length > 0 && <div role="alert" className="flex max-h-20 gap-2 overflow-auto border-b border-amber-200 bg-amber-50 px-5 py-2 text-amber-900">
         <TriangleAlert size={15} className="shrink-0" /><span>有 {overflowParts.length} 个零件超出板幅，未排入图纸。{overflowParts.join('、')}</span>
       </div>}
+      {output.moduleTiers && output.moduleTiers.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-swiss-line bg-swiss-paper px-5 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-swiss-ink">标准模块分级（{output.moduleTiers.length} 种尺寸）：</span>
+            {output.moduleTiers.map(t => (
+              <span key={t.tier} className="inline-flex items-center gap-1 rounded border border-swiss-line bg-white px-2 py-0.5 font-mono text-[10px]">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: t.color }} />
+                <strong>{t.tier}</strong>
+                <span className="text-swiss-muted">Ø{t.diameterMm} mm</span>
+                <span>× {t.count} 件</span>
+              </span>
+            ))}
+          </div>
+          <span className="text-[10px] text-[#15803D]">
+            绿色 ENGRAVE 图层编号（如 M1-01）随 DXF / SVG 导出，激光雕刻清晰可见
+          </span>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-swiss-line px-4 py-2">
         <div className="flex max-w-full gap-1 overflow-x-auto" aria-label="板材选择" role="group">
           {Array.from({ length: sheetCount }, (_, i) => <button key={i} aria-pressed={i === sheet}
@@ -81,7 +99,7 @@ function Inspector({ output, state, onClose, onExportDXF, onExportSVG }: Bluepri
                   {drawing.scores.map(({ start, end }, i) => <line key={i} x1={start.x} y1={start.y} x2={end.x} y2={end.y} />)}
                 </g>}
                 {visible.ENGRAVE && <g fill={colors.ENGRAVE}>
-                  {drawing.labels.map((t, i) => <text key={i} fontSize={t.size}
+                  {drawing.labels.map((t, i) => <text key={i} fontSize={t.size} fontFamily="monospace" fontWeight="600"
                     transform={`translate(${t.x} ${t.y}) rotate(${t.angle}) scale(1 -1)`}>{t.text}</text>)}
                 </g>}
               </g>)}

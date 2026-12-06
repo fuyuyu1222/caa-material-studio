@@ -167,6 +167,9 @@ function recipe(
     kirigamiPattern?: KirigamiCutoutPattern;
     interlockingPattern?: InterlockingPattern;
     selfLockPattern?: SelfLockPattern;
+    selfLockViewMode?: 'unit' | 'surface';
+    selfLockU?: number;
+    selfLockV?: number;
   },
 ): DesignState {
   const preset = SURFACE_PRESETS.find((p) => p.type === type)!;
@@ -191,7 +194,17 @@ function recipe(
     },
     selfLock: {
       pattern: overrides?.selfLockPattern ?? 'tripodShell',
-      uCount: 7, vCount: 5, unitScale: 1.08, archLift: 9, kerfTolerance: 0.12, apertureRatio: 0.14,
+      viewMode: overrides?.selfLockViewMode ?? 'surface',
+      armWidth: 0.28,
+      waistCurve: 0.46,
+      slitDepth: 0.26,
+      uCount: overrides?.selfLockU ?? 6,
+      vCount: overrides?.selfLockV ?? 4,
+      sizeClasses: 4,
+      unitScale: 1.16,
+      archLift: 10,
+      kerfTolerance: 0.12,
+      apertureRatio: 0.12,
     },
     material: {
       id,
@@ -203,12 +216,12 @@ function recipe(
 }
 
 export const WORKSHOP_RECIPES: DesignState[] = [
-  recipe('三爪弧拱 · 环面自锁壳体', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell' }),
+  recipe('三爪弧拱 · 自锁模块原型', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
   recipe('光影菱格 · 桦木斜交互锁拱', 'torus', 'interlocking', 'birch', { interlockingPattern: 'diagrid' }),
   recipe('波浪榫卯 · 双曲面插接屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveMortise' }),
   recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell' }),
   recipe('交织鞍脊 · 胡桃木斜编曲面', 'saddle', 'weaving', 'walnut'),
-  recipe('互承旋锁 · 莫比乌斯六瓣自锁', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'hexVortex' }),
+  recipe('互承旋锁 · 莫比乌斯六瓣自锁', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'hexVortex', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),
 ];
 
 export const DEFAULT_DESIGN_STATE = WORKSHOP_RECIPES[0];

@@ -46,13 +46,16 @@ const rules: Record<string, Rule> = {
   'weaving.pattern': ['plain', 'twill', 'bias'],
   'interlocking.pattern': ['waffle', 'diagrid', 'waveMortise', 'radial'],
   'selfLock.pattern': ['tripodShell', 'crossLattice', 'hexVortex'],
+  'selfLock.viewMode': ['unit', 'surface'],
   cutoutPattern: ['diamond', 'slitLattice', 'hexCell', 'chevron'],
   scale: [180, 450], widthRatio: [0.25, 1.2], heightScale: [0.5, 1.8],
   twist: [-8, 8], arcSpan: [0.45, 1], waveAmp: [0, 1], waveFreq: [1, 5],
   baseFlare: [0.7, 1.6], tiltX: [-45, 45],
   'kirigami.uCount': [3, 48, true], 'kirigami.vCount': [2, 24, true],
   'selfLock.uCount': [3, 14, true], 'selfLock.vCount': [2, 10, true],
-  unitScale: [0.75, 1.35], archLift: [0, 22], apertureRatio: [0, 0.45],
+  armWidth: [0.18, 0.42], waistCurve: [0.28, 0.72], slitDepth: [0.16, 0.38],
+  sizeClasses: [3, 5, true],
+  unitScale: [0.95, 1.35], archLift: [0, 22], apertureRatio: [0, 0.42],
   foldDepth: [0, 30], cutoutRatio: [0, 0.62], foldProgress: [0, 1],
   xSlices: [2, 32, true], zSlices: [2, 32, true], ribDepth: [16, 55],
   kerfTolerance: [-0.2, 0.6], uStrips: [2, 32, true], vStrips: [2, 32, true],
@@ -180,11 +183,11 @@ function proposals(patch: Patch): DesignVariantProposal[] {
   return [
     {
       name: '三爪自锁壳',
-      tagline: '三爪弧拱独立片材卡槽自锁，无需胶水铆钉即可连片成形。',
+      tagline: '三爪弧拱独立片材卡槽自锁，按 4 档标准尺寸直接连片咬合成形。',
       patch: {
         ...patch,
         module: 'selfLock',
-        selfLock: { pattern: 'tripodShell', uCount: 7, vCount: 5, archLift: 10, ...patch.selfLock },
+        selfLock: { pattern: 'tripodShell', viewMode: 'surface', uCount: 6, vCount: 4, sizeClasses: 4, archLift: 10, ...patch.selfLock },
       },
     },
     {
@@ -247,6 +250,14 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (selfPattern) {
     patch.module = 'selfLock';
     patch.selfLock = { ...patch.selfLock, pattern: selfPattern };
+  }
+  if ((patch.module ?? state.module) === 'selfLock') {
+    if (/单模块|单个模块|只看单个|single unit/i.test(prompt)) {
+      patch.selfLock = { ...patch.selfLock, viewMode: 'unit' };
+      edits.push('单模块造型');
+    } else if (preset || /曲面构成|生成曲面|铺满|搭成曲面|surface/i.test(prompt)) {
+      patch.selfLock = { ...patch.selfLock, viewMode: 'surface' };
+    }
   }
 
   const interPattern: InterlockingPattern | undefined =

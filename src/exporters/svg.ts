@@ -31,7 +31,7 @@ export function exportLayoutToSVG(layout: NestedLayout2D, sheetIndex = 0): strin
     `<g transform="translate(0 ${h}) scale(1 -1)">`,
     '<g id="CUT" stroke="#DC2626">', ...cut, '</g>',
     '<g id="SCORE" stroke="#2563EB">', ...score, '</g>',
-    '<g id="ENGRAVE" stroke="#15803D" fill="#15803D" font-family="sans-serif">', ...engrave, '</g>',
+    '<g id="ENGRAVE" stroke="#15803D" fill="#15803D" font-family="monospace">', ...engrave, '</g>',
     '</g>', '</svg>',
   ].join('\n');
 }

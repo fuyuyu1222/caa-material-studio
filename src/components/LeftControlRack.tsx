@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Move3d, RotateCcw } from 'lucide-react';
+import { ArrowRight, Move3d, RotateCcw } from 'lucide-react';
 import {
   INTERLOCKING_PATTERN_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
@@ -96,7 +96,7 @@ function Blueprint({ output, onOpenBlueprint }: Pick<LeftControlRackProps, 'outp
               {contours.map((loop, i) => <polygon key={i} points={loop.map(pt => pt.x + ',' + pt.y).join(' ')} stroke="#DC2626" vectorEffect="non-scaling-stroke" strokeWidth=".7"/>)}
               {circles.map((c, i) => <circle key={i} cx={c.x} cy={c.y} r={c.r} stroke="#DC2626" vectorEffect="non-scaling-stroke" strokeWidth=".65"/>)}
               {scores.map(({ start, end }, i) => <line key={i} x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="#2563EB" vectorEffect="non-scaling-stroke" strokeWidth=".6"/>)}
-              {labels.map((t, i) => <text key={i} transform={`translate(${t.x} ${t.y}) rotate(${t.angle}) scale(1 -1)`} fontSize={t.size} fill="#15803D">{t.text}</text>)}
+              {labels.map((t, i) => <text key={i} transform={`translate(${t.x} ${t.y}) rotate(${t.angle}) scale(1 -1)`} fontSize={t.size} fontFamily="monospace" fontWeight="600" fill="#15803D">{t.text}</text>)}
             </g>;
           })}
         </g>
@@ -108,6 +108,17 @@ function Blueprint({ output, onOpenBlueprint }: Pick<LeftControlRackProps, 'outp
       <span>{output.parts2D.length} 件</span><span>{layout.sheetCount} 张</span><span>利用率 {(layout.utilization * 100).toFixed(1)}%</span>
       {layout.overflowParts.length > 0 && <span className="rounded bg-red-50 px-1 font-bold text-swiss-cut">超幅 {layout.overflowParts.length} 件</span>}
     </div>
+    {output.moduleTiers && output.moduleTiers.length > 0 && (
+      <div className="mt-1.5 flex flex-wrap gap-1">
+        {output.moduleTiers.map(t => (
+          <span key={t.tier} className="inline-flex items-center gap-1 rounded border border-swiss-line bg-white px-1.5 py-0.5 font-mono text-[9px]">
+            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
+            <strong>{t.tier}</strong>
+            <span className="text-swiss-muted">Ø{t.diameterMm}×{t.count}</span>
+          </span>
+        ))}
+      </div>
+    )}
   </>;
 }
 
@@ -129,7 +140,11 @@ export function LeftControlRack(props: LeftControlRackProps) {
   const { surface, module, kirigami, interlocking, weaving, selfLock, material } = state;
   const [activeCpId, setActiveCpId] = useState<string>('P1');
 
-  const surfaceSlider = slidersFor(surface, update => onPatchState({ surface: update }));
+  const surfaceSlider = slidersFor(surface, update =>
+    onPatchState(module === 'selfLock' && selfLock.viewMode === 'unit'
+      ? { surface: update, selfLock: { viewMode: 'surface' } }
+      : { surface: update }),
+  );
   const foldSlider = slidersFor(kirigami, update => onPatchState({ kirigami: update }));
   const ribSlider = slidersFor(interlocking, update => onPatchState({ interlocking: update }));
   const weaveSlider = slidersFor(weaving, update => onPatchState({ weaving: update }));
@@ -137,12 +152,16 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
   const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
+  const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
 
   return <aside aria-label="设计参数" className="h-full min-h-0 w-[320px] max-w-full shrink-0 overflow-y-auto overscroll-contain border-r border-swiss-line bg-swiss-paper text-swiss-ink">
     {/* STEP 1: SHEET STRUCTURE MODULE FIRST */}
     <Section step="1" zh="片材结构模块" en="SHEET MODULE">
       <div className="mb-2.5 grid grid-cols-2 gap-1.5">
-        {modules.map(([type, zh, en]) => <button type="button" key={type} aria-pressed={module === type} onClick={() => onPatchState({ module: type })}
+        {modules.map(([type, zh, en]) => <button type="button" key={type} aria-pressed={module === type}
+          onClick={() => onPatchState(type === 'selfLock' && module !== 'selfLock'
+            ? { module: type, selfLock: { viewMode: 'unit' } }
+            : { module: type })}
           className={card + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
           <Thumbnail kind={type}/>
           <span className="block text-xs font-semibold">{zh}</span>
@@ -151,6 +170,20 @@ export function LeftControlRack(props: LeftControlRackProps) {
       </div>
 
       {module === 'selfLock' && <>
+        {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}
+        <div className="mb-2 grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1" role="group" aria-label="自锁工作阶段">
+          <button type="button" aria-pressed={isSelfLockUnit}
+            onClick={() => onPatchState({ selfLock: { viewMode: 'unit' } })}
+            className={'rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ' + (isSelfLockUnit ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
+            ① 单模块造型
+          </button>
+          <button type="button" aria-pressed={!isSelfLockUnit}
+            onClick={() => onPatchState({ selfLock: { viewMode: 'surface' } })}
+            className={'rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ' + (!isSelfLockUnit ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
+            ② 曲面构成
+          </button>
+        </div>
+
         <fieldset className="mb-2">
           <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">自锁单元结构（3 种）</legend>
           <div className="grid grid-cols-3 gap-1">
@@ -164,12 +197,68 @@ export function LeftControlRack(props: LeftControlRackProps) {
             ))}
           </div>
         </fieldset>
-        {selfLockSlider('uCount', 'U 向单元数', 3, 14)}
-        {selfLockSlider('vCount', 'V 向单元数', 2, 10)}
-        {selfLockSlider('unitScale', '咬合尺寸比 Scale', .75, 1.35, .01)}
-        {selfLockSlider('archLift', '弧拱起翘 Arch Lift', 0, 22, .5, ' mm')}
-        {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .45, .01)}
-        {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}
+
+        <div className="mb-2 rounded-md border border-swiss-line bg-white px-2 py-1.5">
+          <p className="mb-1 text-[10px] font-semibold text-swiss-muted">单模块造型参数</p>
+          {selfLockSlider('armWidth', '臂宽比 Arm Width', .18, .42, .01)}
+          {selfLockSlider('waistCurve', '腰部收弧 Waist', .28, .72, .01)}
+          {selfLockSlider('archLift', '弧拱起翘 Arch Lift', 0, 22, .5, ' mm')}
+          {selfLockSlider('slitDepth', '卡槽深度 Slit', .16, .38, .01)}
+          {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .42, .01)}
+          {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}
+        </div>
+
+        {isSelfLockUnit ? (
+          <div className="rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
+            <p className="mb-2 text-[10px] leading-relaxed text-swiss-ink">
+              当前仅展示<strong>单个自锁模块</strong>，调好单件造型与卡槽后，点击下方按钮或步骤 2 的曲面拓扑即可自动拼装互锁曲面。
+            </p>
+            <button type="button"
+              onClick={() => onPatchState({ selfLock: { viewMode: 'surface' } })}
+              className="flex w-full items-center justify-center gap-1.5 rounded bg-swiss-cobalt px-3 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95">
+              <span>进入曲面构成 · 自动生成自锁曲面</span>
+              <ArrowRight size={14} />
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-1 rounded-md border border-swiss-line bg-white px-2 py-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-swiss-muted">标准尺寸分级（3–5 种）</span>
+              <div className="flex gap-1" role="group" aria-label="尺寸分级数">
+                {[3, 4, 5].map(k => (
+                  <button key={k} type="button" aria-pressed={selfLock.sizeClasses === k}
+                    onClick={() => onPatchState({ selfLock: { sizeClasses: k } })}
+                    className={'rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ' + (selfLock.sizeClasses === k ? selected : idle)}>
+                    {k} 种
+                  </button>
+                ))}
+              </div>
+            </div>
+            {selfLockSlider('uCount', 'U 向铺装密度', 3, 14)}
+            {selfLockSlider('vCount', 'V 向铺装密度', 2, 10)}
+            {selfLockSlider('unitScale', '咬合延展比 Reach', .95, 1.35, .01)}
+
+            {props.output.moduleTiers && props.output.moduleTiers.length > 0 && (
+              <div className="mt-1.5 border-t border-swiss-line/80 pt-1.5">
+                <p className="mb-1 text-[10px] font-semibold text-swiss-muted">
+                  激光切割分级清单（共 {props.output.moduleTiers.length} 种尺寸）
+                </p>
+                <div className="grid grid-cols-2 gap-1">
+                  {props.output.moduleTiers.map(tier => (
+                    <div key={tier.tier} className="flex items-center justify-between rounded border border-swiss-line/80 bg-swiss-paper px-1.5 py-1 font-mono text-[10px]">
+                      <span className="flex items-center gap-1 font-bold">
+                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: tier.color }} />
+                        {tier.tier}
+                      </span>
+                      <span className="text-swiss-muted">Ø{tier.diameterMm}mm</span>
+                      <span className="font-semibold">×{tier.count}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </>}
 
       {module === 'interlocking' && <>
@@ -235,15 +324,21 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
     {/* STEP 2: SURFACE TOPOLOGY (3 TOPOLOGIES) & INTERACTIVE CONTROL POINTS */}
     <Section step="2" zh="曲面构成与操控点" en="TOPOLOGY & CONTROL">
+      {isSelfLockUnit && (
+        <div className="mb-2 rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 px-2 py-1 text-[10px] text-swiss-cobalt">
+          点选下方任一曲面拓扑，将自动以当前自锁模块构成整体曲面。
+        </div>
+      )}
       <div className="mb-2 grid grid-cols-3 gap-1.5">
         {SURFACE_PRESETS.map(preset => {
-          const active = surface.type === preset.type;
+          const active = surface.type === preset.type && !isSelfLockUnit;
           return <button type="button" key={preset.type} aria-pressed={active} title={preset.description}
             onClick={() => onPatchState({
               surface: {
                 ...preset.config,
                 controlPoints: preset.config.controlPoints.map(cp => ({ ...cp })),
               },
+              ...(module === 'selfLock' ? { selfLock: { viewMode: 'surface' } } : {}),
             })}
             className={card + (active ? selected + ' border-[1.5px]' : idle)}>
             <Thumbnail kind={preset.type}/>
