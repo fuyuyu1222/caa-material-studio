@@ -1,0 +1,269 @@
+import type * as THREE from 'three';
+
+export type SurfaceType =
+  | 'mobius'
+  | 'torus'
+  | 'saddle'
+  | 'waveVault'
+  | 'aiShell';
+
+export type ModuleType = 'kirigami' | 'interlocking' | 'weaving';
+
+export type MaterialId =
+  | 'aluminum'
+  | 'brass'
+  | 'stainless'
+  | 'birch'
+  | 'walnut'
+  | 'cardboard'
+  | 'acrylic';
+
+export type WeavePattern = 'plain' | 'twill' | 'bias';
+
+export interface SurfaceConfig {
+  type: SurfaceType;
+  /** Overall scale / radius in mm (roughly 180 - 450mm desktop architectural scale) */
+  scale: number;
+  /** Strip / shell width or minor radius ratio (0.25 - 1.2) */
+  widthRatio: number;
+  /** Height stretch multiplier (0.5 - 1.8) */
+  heightScale: number;
+  /** Twist factor (for Mobius: half-twists 1..3; for others: helical twist in turns) */
+  twist: number;
+  /** Arch opening ratio (for Torus / Vault: 0.45..1.0 full loop) */
+  arcSpan: number;
+  /** Wave amplitude (0..1) for sculptural undulation */
+  waveAmp: number;
+  /** Wave frequency (1..5) */
+  waveFreq: number;
+  /** Base flare / widening ratio (0.7..1.6) to help self-standing stability */
+  baseFlare: number;
+  /** Tilt angle around X axis in degrees (-45..45) to orient resting footprint */
+  tiltX: number;
+}
+
+export interface KirigamiConfig {
+  uCount: number;
+  vCount: number;
+  /** Out-of-plane pleat / origami fold depth in mm (0 - 30mm) */
+  foldDepth: number;
+  /** Kirigami aperture cutout ratio (0 - 0.62) */
+  cutoutRatio: number;
+  /** Fold animation state (0 = flat unfolded strip preview, 1 = full 3D folded form) */
+  foldProgress: number;
+  /** Add glue/rivet tabs on 2D unfolded strips */
+  addTabs: boolean;
+}
+
+export interface InterlockingConfig {
+  /** Number of planar slices along X axis */
+  xSlices: number;
+  /** Number of planar slices along Z axis */
+  zSlices: number;
+  /** Shell thickness / rib depth in mm (16 - 55mm) */
+  ribDepth: number;
+  /** Extra slot clearance / kerf tolerance in mm (-0.2 to +0.6mm) */
+  kerfTolerance: number;
+  /** Optional circular lightening cutouts inside wide ribs */
+  lighteningHoles: boolean;
+}
+
+export interface WeavingConfig {
+  uStrips: number;
+  vStrips: number;
+  /** Strip width in mm (10 - 34mm) */
+  stripWidth: number;
+  /** Over-under weave undulation amplitude in mm (1 - 8mm) */
+  weaveAmp: number;
+  /** Weave pattern */
+  pattern: WeavePattern;
+  /** Rivet / pin fastener hole diameter in mm (1.5 - 5mm) */
+  rivetDiameter: number;
+}
+
+export interface MaterialConfig {
+  id: MaterialId;
+  /** Sheet thickness in mm (0.5 - 5mm) */
+  thickness: number;
+  /** Laser cutting bed width in mm */
+  bedWidth: number;
+  /** Laser cutting bed height in mm */
+  bedHeight: number;
+}
+
+export interface ViewportOptions {
+  showBaseSurface: boolean;
+  wireframeCompare: boolean;
+  showStabilityOverlay: boolean;
+  explodedFactor: number; // 0..1
+  assemblyStep: number; // 1..totalSteps, or 0 for all
+}
+
+export interface DesignState {
+  title: string;
+  surface: SurfaceConfig;
+  module: ModuleType;
+  kirigami: KirigamiConfig;
+  interlocking: InterlockingConfig;
+  weaving: WeavingConfig;
+  material: MaterialConfig;
+}
+
+export interface MaterialPreset {
+  id: MaterialId;
+  nameZh: string;
+  nameEn: string;
+  category: 'metal' | 'wood' | 'polymer';
+  defaultThickness: number;
+  minBendRadiusMm: number;
+  densityKgM3: number;
+  color: string;
+  secondaryColor: string;
+  metalness: number;
+  roughness: number;
+  opacity?: number;
+  laserNotes: string;
+}
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface Line2D {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export interface Circle2D {
+  cx: number;
+  cy: number;
+  r: number;
+}
+
+export interface Text2D {
+  x: number;
+  y: number;
+  text: string;
+  size?: number;
+}
+
+export interface LaserPart2D {
+  id: string;
+  label: string;
+  group: 'A' | 'B' | 'STRIP' | 'PANEL';
+  stepIndex: number;
+  /** Closed outer boundary polygon(s) in local mm coords (minX=0, minY=0) */
+  cutPolygons: Point2D[][];
+  /** Internal hole polygons (kirigami cutouts, etc.) */
+  cutHoles: Point2D[][];
+  /** Circular cut holes (rivets, pins, lightening holes) */
+  cutCircles: Circle2D[];
+  /** Fold / score lines (blue layer) */
+  scoreLines: Line2D[];
+  /** Engraved text labels & fold angle markers (green layer) */
+  engraveTexts: Text2D[];
+  width: number;
+  height: number;
+  foldAngleSummary?: string;
+}
+
+export interface NestedPartPlacement {
+  part: LaserPart2D;
+  x: number;
+  y: number;
+  rotated: boolean;
+  sheetIndex: number;
+}
+
+export interface NestedLayout2D {
+  bedWidth: number;
+  bedHeight: number;
+  sheetCount: number;
+  placements: NestedPartPlacement[];
+  utilization: number; // 0..1
+  overflowParts: string[];
+}
+
+export interface Part3DMeshData {
+  id: string;
+  label: string;
+  group: 'A' | 'B' | 'STRIP' | 'PANEL' | 'RIVET';
+  stepIndex: number;
+  geometry: THREE.BufferGeometry;
+  centroid: [number, number, number];
+  explodeDir: [number, number, number];
+  accentTint?: string;
+}
+
+export interface StabilityMetrics {
+  boundingBoxMm: [number, number, number]; // width X, height Y, depth Z
+  centerOfMass: [number, number, number];
+  groundHull2D: [number, number][]; // [x, z] convex hull on y=0
+  supportAreaCm2: number;
+  estimatedWeightGrams: number;
+  partCount: number;
+  isStandingStable: boolean;
+  stabilityLevel: 'stable' | 'marginal' | 'unstable';
+  stabilityMarginMm: number; // positive = inside support polygon, negative = outside
+  verdictZh: string;
+  craftWarnings: string[];
+}
+
+export interface AssemblyStepInfo {
+  step: number;
+  title: string;
+  description: string;
+  partIds: string[];
+}
+
+export interface PipelineOutput {
+  baseSurfaceGeometry: THREE.BufferGeometry;
+  parts3D: Part3DMeshData[];
+  parts2D: LaserPart2D[];
+  nestedLayout: NestedLayout2D;
+  stability: StabilityMetrics;
+  assemblySteps: AssemblyStepInfo[];
+}
+
+export interface DesignVariantProposal {
+  name: string;
+  tagline: string;
+  patch: DeepPartial<DesignState>;
+}
+
+export interface AgentMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+  craftAdvice?: string[];
+  appliedSummary?: string;
+  variants?: DesignVariantProposal[];
+  engineSource?: 'deepseek' | 'local';
+}
+
+export interface DesignSnapshot {
+  id: string;
+  name: string;
+  createdAt: number;
+  state: DesignState;
+  partCount: number;
+  stabilityLevel: StabilityMetrics['stabilityLevel'];
+}
+
+export type DeepSeekAuthMode = 'passcode' | 'custom';
+
+export interface DeepSeekSettings {
+  mode: DeepSeekAuthMode;
+  passcode: string;
+  apiKey: string;
+  baseUrl: string;
+  model: 'deepseek-chat' | 'deepseek-reasoner';
+}
+
+export type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
+};

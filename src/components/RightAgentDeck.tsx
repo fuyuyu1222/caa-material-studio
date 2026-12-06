@@ -1,0 +1,143 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
+import { DEEPSEEK_PROMPT_CHIPS, isDeepSeekConfigured } from '../ai/deepseek';
+import { MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import type { AgentMessage, DesignVariantProposal } from '../types/design';
+import type { RightAgentDeckProps } from '../types/ui';
+
+const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-swiss-cobaltHover';
+const outline = 'rounded-md border border-swiss-line bg-white px-2 py-1.5 text-xs hover:border-swiss-lineStrong hover:bg-swiss-subtle';
+const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织' };
+const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
+const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
+
+function MessageCard({ message, apply }: { message: AgentMessage; apply: (v: DesignVariantProposal) => void }) {
+  const assistant = message.role === 'assistant';
+  return (
+    <article className={'space-y-2 rounded-lg p-3 text-[13px] leading-relaxed ' + (assistant
+      ? 'border border-swiss-line bg-white' : 'ml-8 bg-swiss-cobaltSoft')}>
+      <div className="text-[10px] font-semibold tracking-wide text-swiss-muted">
+        {assistant ? (message.engineSource === 'local' ? '离线助手' : '材料智能体') : '你'}
+      </div>
+      <p className="whitespace-pre-wrap break-words">{message.content}</p>
+      {assistant && message.appliedSummary && (
+        <span className="inline-block rounded bg-swiss-cobaltSoft px-2 py-1 text-xs text-swiss-cobalt">
+          已更新 · {message.appliedSummary}
+        </span>
+      )}
+      {assistant && !!message.craftAdvice?.length && (
+        <details className="rounded border border-amber-200 bg-amber-50/60 px-2 py-1.5 text-xs leading-relaxed">
+          <summary className="cursor-pointer font-medium text-amber-900">工艺导师建议</summary>
+          <ul className="mt-1 list-disc space-y-1 pl-4">{message.craftAdvice.map((tip, i) => <li key={i}>{tip}</li>)}</ul>
+        </details>
+      )}
+      {assistant && !!message.variants?.length && (
+        <div className="grid grid-cols-2 gap-2">
+          {message.variants.map((v, i) => (
+            <section key={i} className="flex min-w-0 flex-col gap-2 rounded-md border border-swiss-line p-2">
+              <h3 className="font-semibold">{v.name}</h3>
+              <p className="flex-1 text-xs leading-relaxed text-swiss-muted">{v.tagline}</p>
+              <button className={primary} onClick={() => apply(v)}>应用此方案</button>
+            </section>
+          ))}
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function RightAgentDeck(props: RightAgentDeckProps) {
+  const { messages, snapshots, isThinking, output } = props;
+  const [tab, setTab] = useState<'chat' | 'snapshots'>('chat');
+  const [draft, setDraft] = useState('');
+  const stream = useRef<HTMLDivElement>(null);
+  const warnings = output.stability.craftWarnings;
+  const live = isDeepSeekConfigured(props.deepseekSettings);
+
+  useEffect(() => {
+    if (stream.current) stream.current.scrollTop = stream.current.scrollHeight;
+  }, [messages, isThinking, tab]);
+
+  function submit() {
+    if (!isThinking && draft.trim()) {
+      props.onSendMessage(draft.trim());
+      setDraft('');
+    }
+  }
+
+  return (
+    <aside aria-label="DeepSeek 材料智能体" className="flex h-full min-h-0 w-[340px] max-w-full shrink-0 flex-col overflow-hidden border-l border-swiss-line bg-swiss-paper font-sans text-swiss-ink">
+      <header className="shrink-0 border-b border-swiss-line px-4 pt-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight">DeepSeek 材料智能体</h2>
+            <p className="mt-0.5 font-mono text-[9px] tracking-[.16em] text-swiss-muted">AI CO-CREATION AGENT</p>
+          </div>
+          <button onClick={props.onOpenDeepSeekSettings} title="打开 DeepSeek 设置" className="flex items-center gap-1 rounded-full border border-swiss-line bg-white px-2 py-1 text-[10px] hover:border-swiss-cobalt">
+            <Settings2 size={12} className="text-swiss-cobalt" />{live ? 'DeepSeek Live' : '离线规则引擎'}
+          </button>
+        </div>
+        <nav aria-label="智能体面板" className="mt-3 flex items-center justify-between gap-2 text-xs">
+          {(['chat', 'snapshots'] as const).map(item => (
+            <button key={item} aria-pressed={tab === item} onClick={() => setTab(item)}
+              className={'border-b-2 py-2.5 ' + (tab === item ? 'border-swiss-cobalt font-semibold text-swiss-cobalt' : 'border-transparent text-swiss-muted')}>
+              {item === 'chat' ? '智能体对话 / Chat' : `版本快照 / Snapshots (${snapshots.length})`}
+            </button>
+          ))}
+          <button onClick={props.onSaveSnapshot} className="flex items-center gap-1 whitespace-nowrap text-swiss-muted hover:text-swiss-cobalt"><BookmarkPlus size={13} />存快照</button>
+        </nav>
+      </header>
+      {tab === 'chat' ? <>
+        <div ref={stream} role="log" aria-label="智能体对话" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+          {!messages.length && <p className="rounded-lg border border-swiss-line bg-white p-3 text-sm leading-relaxed">想让曲面怎样变化？输入你的想法，或点选下方提示词。</p>}
+          {messages.map(message => <MessageCard key={message.id} message={message} apply={props.onApplyVariant} />)}
+          {isThinking && <p className="flex items-center gap-2 text-xs text-swiss-muted"><LoaderCircle size={14} className="motion-safe:animate-spin" />正在推演方案…</p>}
+        </div>
+        <footer className="max-h-[52%] shrink-0 space-y-2 overflow-y-auto border-t border-swiss-line p-3">
+          <div aria-label="快捷提示词" className="flex flex-wrap gap-1">
+            {DEEPSEEK_PROMPT_CHIPS.map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
+              className="rounded-full border border-swiss-line bg-white px-2 py-1 text-[11px] hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-50">{chip.label}</button>)}
+          </div>
+          {warnings.length > 0 && <details className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
+            <summary className="cursor-pointer">工艺提醒 ({warnings.length}) · {output.stability.verdictZh}</summary>
+            <ul className="mt-1 list-disc space-y-1 pl-4">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+          </details>}
+          <form onSubmit={e => { e.preventDefault(); submit(); }} className="flex items-end gap-2 rounded-lg border border-swiss-line bg-white p-2 focus-within:border-swiss-cobalt">
+            <textarea aria-label="设计请求" rows={2} value={draft} disabled={isThinking} placeholder="描述你想探索的曲面或结构…"
+              onChange={e => setDraft(e.target.value)} onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+                  e.preventDefault(); submit();
+                }
+              }} className="min-w-0 flex-1 resize-none bg-transparent p-1 text-sm outline-none" />
+            <button type="submit" disabled={isThinking || !draft.trim()} aria-label="发送消息" className="grid h-8 w-8 place-items-center rounded-full bg-swiss-cobalt text-white disabled:opacity-45">
+              {isThinking ? <LoaderCircle size={16} className="motion-safe:animate-spin" /> : <ArrowUp size={17} />}
+            </button>
+          </form>
+        </footer>
+      </> : (
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+          <button className={primary + ' w-full'} onClick={props.onSaveSnapshot}>保存当前设计快照</button>
+          {!snapshots.length && <p className="text-xs text-swiss-muted">保存第一份快照，即可随时恢复这一版设计。</p>}
+          {snapshots.map(s => (
+            <article key={s.id} className="space-y-3 rounded-lg border border-swiss-line bg-white p-3">
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="break-words text-sm font-semibold">{s.name}</h3>
+                <span className={'shrink-0 rounded px-2 py-0.5 text-xs ' + levelColors[s.stabilityLevel]}>{levels[s.stabilityLevel]}</span>
+              </div>
+              <div className="flex flex-wrap gap-1 text-[11px]">
+                {[SURFACE_PRESETS.find(p => p.type === s.state.surface.type)?.nameZh ?? s.state.surface.type,
+                  moduleNames[s.state.module], MATERIAL_PRESETS[s.state.material.id].nameZh].map(tag =>
+                  <span key={tag} className="rounded bg-swiss-subtle px-1.5 py-0.5">{tag}</span>)}
+              </div>
+              <p className="font-mono text-[11px] text-swiss-muted">{new Date(s.createdAt).toLocaleString('zh-CN')} · {s.partCount} 件</p>
+              <div className="flex items-center justify-between">
+                <button className={outline} onClick={() => props.onRestoreSnapshot(s)}>恢复</button>
+                <button className="p-2 text-swiss-muted hover:text-red-700" aria-label={`删除快照 ${s.name}`} onClick={() => props.onDeleteSnapshot(s.id)}><Trash2 size={14} /></button>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </aside>
+  );
+}

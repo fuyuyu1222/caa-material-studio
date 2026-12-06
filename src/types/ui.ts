@@ -1,0 +1,69 @@
+import type {
+  AgentMessage,
+  DeepPartial,
+  DeepSeekSettings,
+  DesignSnapshot,
+  DesignState,
+  DesignVariantProposal,
+  PipelineOutput,
+  ViewportOptions,
+} from './design';
+
+export interface TopInstrumentBarProps {
+  state: DesignState;
+  output: PipelineOutput;
+  deepseekSettings: DeepSeekSettings;
+  onSelectRecipe: (recipe: DesignState) => void;
+  onOpenDeepSeekSettings: () => void;
+  onOpenBlueprint: () => void;
+  onExportDXF: () => void;
+  onExportSVG: () => void;
+  onExportGLB: () => void;
+  onExportXRJson: () => void;
+  isExportingGLB: boolean;
+}
+
+export interface LeftControlRackProps {
+  state: DesignState;
+  output: PipelineOutput;
+  onPatchState: (patch: DeepPartial<DesignState>) => void;
+  onOpenBlueprint: () => void;
+}
+
+export interface Viewport3DProps {
+  state: DesignState;
+  output: PipelineOutput;
+  viewport: ViewportOptions;
+  onChangeViewport: (next: Partial<ViewportOptions>) => void;
+}
+
+export interface RightAgentDeckProps {
+  state: DesignState;
+  output: PipelineOutput;
+  messages: AgentMessage[];
+  isThinking: boolean;
+  deepseekSettings: DeepSeekSettings;
+  snapshots: DesignSnapshot[];
+  onSendMessage: (prompt: string) => void;
+  onApplyVariant: (variant: DesignVariantProposal) => void;
+  onSaveSnapshot: () => void;
+  onRestoreSnapshot: (snapshot: DesignSnapshot) => void;
+  onDeleteSnapshot: (id: string) => void;
+  onOpenDeepSeekSettings: () => void;
+}
+
+export interface BlueprintModalProps {
+  open: boolean;
+  state: DesignState;
+  output: PipelineOutput;
+  onClose: () => void;
+  onExportDXF: (sheetIndex: number) => void;
+  onExportSVG: (sheetIndex: number) => void;
+}
+
+export interface DeepSeekModalProps {
+  open: boolean;
+  settings: DeepSeekSettings;
+  onSave: (settings: DeepSeekSettings) => void;
+  onClose: () => void;
+}

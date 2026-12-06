@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Local environment secrets (NEVER commit real API keys or passcodes)
+.env
+.env.local
+.env.*.local
+
+# Tooling & OS
+.wrangler/
+.vercel/
+.DS_Store
+*.log

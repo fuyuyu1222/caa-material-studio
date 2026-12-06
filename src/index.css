@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #f6f6f4;
+    color: #111111;
+    font-feature-settings: "tnum" on, "lnum" on;
+  }
+}
+
+/* Swiss Minimalist hairline & architectural precision styling */
+.swiss-hairline {
+  border-color: #e2e2de;
+}
+
+.swiss-grid-bg {
+  background-color: #f6f6f4;
+  background-image:
+    linear-gradient(to right, rgba(17, 17, 17, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 17, 17, 0.04) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Precision Swiss Cobalt Range Slider */
+input[type='range'].swiss-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: #dcdcd6;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].swiss-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #2546f0;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(37, 70, 240, 0.35), 0 0 0 1px rgba(37, 70, 240, 0.3);
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range'].swiss-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  background: #1d3ad8;
+}
+
+/* Subtle clean scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(17, 17, 17, 0.15);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(37, 70, 240, 0.45);
+}

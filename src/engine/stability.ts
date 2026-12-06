@@ -1,0 +1,128 @@
+import { Box3, Vector3 } from 'three';
+import { MATERIAL_PRESETS } from '../data/presets';
+import type { DesignState, Part3DMeshData, Point2D, StabilityMetrics } from '../types/design';
+import { sheetMoments, signedArea } from './geometry';
+
+function cross(a: Point2D, b: Point2D, p: Point2D) {
+  return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+function convexHull(points: Point2D[]): Point2D[] {
+  points.sort((a, b) => a.x - b.x || a.y - b.y);
+  const unique = points.filter((p, i) => !i || p.x !== points[i - 1].x || p.y !== points[i - 1].y);
+  if (unique.length <= 2) return unique;
+  const lower: Point2D[] = [], upper: Point2D[] = [];
+  function append(chain: Point2D[], p: Point2D) {
+    while (chain.length >= 2 && cross(chain[chain.length - 2], chain[chain.length - 1], p) <= 0) {
+      chain.pop();
+    }
+    chain.push(p);
+  }
+  for (let i = 0; i < unique.length; i++) {
+    append(lower, unique[i]);
+    append(upper, unique[unique.length - 1 - i]);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function signedMargin(hull: Point2D[], p: Point2D) {
+  // An empty contact set has no measurable boundary. Its level is always unstable.
+  if (!hull.length) return 0;
+  let inside = hull.length >= 3, nearest = Infinity;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i], b = hull[(i + 1) % hull.length];
+    const dx = b.x - a.x, dy = b.y - a.y, lengthSq = dx * dx + dy * dy;
+    const t = lengthSq ? Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq)) : 0;
+    nearest = Math.min(nearest, Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)));
+    if (cross(a, b, p) < 0) inside = false;
+  }
+  return inside || nearest === 0 ? nearest : -nearest;
+}
+
+function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLevel']) {
+  const { material, module, interlocking, weaving } = state;
+  const preset = MATERIAL_PRESETS[material.id];
+  const warnings: string[] = [];
+  switch (material.id) {
+    case 'birch':
+    case 'walnut':
+      warnings.push(`${preset.nameZh}急折时面层容易沿木纹开裂。按实际纹向切两根试条，逐步收小弯曲半径，观察受拉面后再排版。`);
+      break;
+    case 'acrylic':
+      warnings.push('亚克力冷弯时孔边和槽角容易脆裂。急弯先用同厚 PMMA 边料试热弯，装配前检查孔边有无白化。');
+      break;
+    case 'cardboard':
+      warnings.push('卡纸先在同批边料上试压痕，沿纸纹和横纸纹各折一次，选折线清晰且纸桥保持完整的方向。');
+      break;
+    default:
+      warnings.push(`${preset.nameZh}折弯后会回弹。用同厚试条测量卸载后的角度，再调整折弯行程，切后磨去锐边和毛刺。`);
+  }
+  if (module === 'interlocking') {
+    const slot = (material.thickness + interlocking.kerfTolerance).toFixed(2);
+    warnings.push(`当前槽宽 ${slot} mm。先切一对十字试槽，检查槽根到外缘及减重孔之间的窄颈，必要时加深肋板或取消邻近减重孔。`);
+  } else if (module === 'weaving') {
+    warnings.push(`取一根 ${weaving.stripWidth} mm 宽的条带，按最急的交叉弧度试编。若孔边受拉或条带翘起，先降低编织起伏，再固定铆钉。`);
+  } else {
+    warnings.push('先切一段含两个折面的样条，标出山折和谷折，逐步折到标注角度。若开孔尖角撕裂，减小开孔比例并加宽纸桥或连接边。');
+  }
+  if (level !== 'stable') {
+    warnings.push('接地支撑偏窄。加宽底座或调小倾角，让重心投影移向支撑面中心，再用实物小样复查。');
+  }
+  return warnings;
+}
+
+export function evaluateStability(parts3D: Part3DMeshData[], state: DesignState): StabilityMetrics {
+  const sheets = parts3D.filter(part => part.group !== 'RIVET');
+  const bounds = new Box3(), vertex = new Vector3(), moment = new Vector3();
+  let sheetArea = 0;
+  for (const { geometry } of sheets) {
+    const pos = geometry.getAttribute('position');
+    if (!pos) continue;
+    for (let i = 0; i < pos.count; i++) {
+      vertex.fromBufferAttribute(pos, i);
+      if (Number.isFinite(vertex.x) && Number.isFinite(vertex.y) && Number.isFinite(vertex.z)) {
+        bounds.expandByPoint(vertex);
+      }
+    }
+    const integral = sheetMoments(geometry);
+    if (integral.area > 0 && Number.isFinite(integral.area)) {
+      sheetArea += integral.area;
+      moment.add(integral.moment);
+    }
+  }
+  const size = bounds.getSize(new Vector3());
+  const center = sheetArea ? moment.divideScalar(sheetArea) : moment;
+  const threshold = Math.max(8, size.y * 0.05);
+  const contacts: Point2D[] = [];
+  for (const { geometry } of sheets) {
+    const pos = geometry.getAttribute('position');
+    if (!pos) continue;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (!Number.isFinite(y) || y > threshold) continue;
+      const x = pos.getX(i), z = pos.getZ(i);
+      if (Number.isFinite(x) && Number.isFinite(z)) contacts.push({ x, y: z });
+    }
+  }
+  const hull = convexHull(contacts);
+  const margin = signedMargin(hull, { x: center.x, y: center.z });
+  let level: StabilityMetrics['stabilityLevel'] = 'unstable';
+  if (hull.length >= 3 && margin >= 8) level = 'stable';
+  else if (hull.length >= 3 && margin >= -4) level = 'marginal';
+  const distance = Math.abs(margin).toFixed(1);
+  let verdictZh: string;
+  if (hull.length < 3) verdictZh = '支撑不足，接地点尚未围成支撑面。';
+  else if (level === 'stable') verdictZh = `站立稳定，重心投影距最近支撑边缘 ${distance} mm。`;
+  else if (margin < 0) verdictZh = `${level === 'marginal' ? '临界站立' : '容易倾倒'}，重心投影超出支撑面 ${distance} mm。`;
+  else verdictZh = `临界站立，重心投影距支撑边缘仅 ${distance} mm。`;
+
+  return {
+    boundingBoxMm: size.toArray(), centerOfMass: center.toArray(),
+    groundHull2D: hull.map(p => [p.x, p.y]), supportAreaCm2: Math.abs(signedArea(hull)) / 100,
+    estimatedWeightGrams: sheetArea * state.material.thickness * MATERIAL_PRESETS[state.material.id].densityKgM3 * 1e-6,
+    partCount: sheets.length, isStandingStable: level === 'stable', stabilityLevel: level,
+    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level),
+  };
+}

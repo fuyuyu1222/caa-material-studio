@@ -1,0 +1,307 @@
+/// <reference types="vite/client" />
+import { DEFAULT_DESIGN_STATE, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import type {
+  AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
+  MaterialId, ModuleType, StabilityMetrics, SurfaceType,
+} from '../types/design';
+
+const official = 'https://api.deepseek.com';
+const presetKey = import.meta.env.VITE_DEEPSEEK_API_KEY || '';
+export const DEFAULT_DEEPSEEK_SETTINGS: DeepSeekSettings = {
+  mode: presetKey ? 'custom' : 'passcode',
+  passcode: '',
+  apiKey: presetKey,
+  baseUrl: import.meta.env.VITE_DEEPSEEK_BASE_URL || official,
+  model: import.meta.env.VITE_DEEPSEEK_MODEL === 'deepseek-reasoner' ? 'deepseek-reasoner' : 'deepseek-chat',
+};
+
+export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
+  return settings.mode === 'passcode'
+    ? Boolean(settings.passcode.trim())
+    : Boolean(settings.apiKey.trim());
+}
+
+export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
+  '莫比乌斯金属折面', '稳固环面互锁拱', '海螺自由曲面编织', '对比3种结构方案',
+  '换成1.5mm桦木板并加固', '加大透光镂空节奏',
+].map(prompt => ({ label: prompt, prompt }));
+
+type Patch = DeepPartial<DesignState>;
+interface AgentResult {
+  reply: string;
+  craftAdvice: string[];
+  patch?: Patch;
+  appliedSummary?: string;
+  variants?: DesignVariantProposal[];
+  engineSource: 'deepseek' | 'local';
+}
+
+type Rule = readonly [min: number, max: number, integer?: boolean] | readonly string[];
+const modules = ['kirigami', 'interlocking', 'weaving'] as const;
+const rules: Record<string, Rule> = {
+  module: modules, type: SURFACE_PRESETS.map(p => p.type), id: Object.keys(MATERIAL_PRESETS),
+  pattern: ['plain', 'twill', 'bias'], scale: [180, 450], widthRatio: [0.25, 1.2],
+  heightScale: [0.5, 1.8], twist: [-8, 8], arcSpan: [0.45, 1], waveAmp: [0, 1],
+  waveFreq: [1, 5], baseFlare: [0.7, 1.6], tiltX: [-45, 45],
+  uCount: [3, 48, true], vCount: [2, 24, true], foldDepth: [0, 30], cutoutRatio: [0, 0.62],
+  foldProgress: [0, 1], xSlices: [2, 32, true], zSlices: [2, 32, true], ribDepth: [16, 55],
+  kerfTolerance: [-0.2, 0.6], uStrips: [2, 32, true], vStrips: [2, 32, true],
+  stripWidth: [10, 34], weaveAmp: [1, 8], rivetDiameter: [1.5, 5], thickness: [0.5, 5],
+  bedWidth: [50, 3000], bedHeight: [50, 3000],
+};
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+// Walk the preset's known fields only. Preserve sparse patches for variant cards and later edits.
+function clean(input: unknown, shape: object, mobius: boolean): Record<string, unknown> {
+  const data = record(input);
+  const result: Record<string, unknown> = {};
+  for (const [key, example] of Object.entries(shape)) {
+    const value = data[key];
+    if (value == null) continue;
+    if (typeof example === 'object') {
+      const nested = clean(value, example, mobius);
+      if (Object.keys(nested).length) result[key] = nested;
+    } else if (typeof example === 'number' && typeof value === 'number' && Number.isFinite(value)) {
+      const [min, max, integer] = (key === 'twist' && mobius ? [1, 3, true] : rules[key]) as
+        readonly [number, number, boolean?];
+      result[key] = Math.min(max, Math.max(min, integer ? Math.round(value) : value));
+    } else if (typeof example === 'boolean' && typeof value === 'boolean') {
+      result[key] = value;
+    } else if (typeof value === 'string' && typeof example === 'string') {
+      if (key === 'title' && value.trim()) result[key] = value.trim().slice(0, 120);
+      else if ((rules[key] as readonly string[] | undefined)?.includes(value)) result[key] = value;
+    }
+  }
+  return result;
+}
+
+function safePatch(base: DesignState, input: unknown): Patch {
+  const type = record(record(input).surface).type;
+  const mobius = (SURFACE_PRESETS.some(p => p.type === type) ? type : base.surface.type) === 'mobius';
+  const patch: Patch = clean(input, DEFAULT_DESIGN_STATE, mobius);
+  if (mobius && patch.surface?.type && patch.surface.twist === undefined) {
+    patch.surface.twist = Math.min(3, Math.max(1, Math.round(base.surface.twist)));
+  }
+  return patch;
+}
+
+export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
+  const merge = (a: DesignState, b: Patch): DesignState => ({
+    ...a, ...b, surface: { ...a.surface, ...b.surface }, material: { ...a.material, ...b.material },
+    kirigami: { ...a.kirigami, ...b.kirigami }, interlocking: { ...a.interlocking, ...b.interlocking },
+    weaving: { ...a.weaving, ...b.weaving },
+  });
+  const valid = merge(DEFAULT_DESIGN_STATE, safePatch(DEFAULT_DESIGN_STATE, base));
+  return merge(valid, safePatch(valid, patch));
+}
+
+const surfaceWords: [RegExp, SurfaceType][] = [
+  [/莫比乌斯|莫比斯|m[öo]bius/i, 'mobius'], [/环面|环拱|torus|toroidal/i, 'torus'],
+  [/马鞍|双曲|鞍面|saddle|hyperbolic/i, 'saddle'], [/海螺|珊瑚|自由曲面|conch|coral|freeform|shell/i, 'aiShell'],
+  [/穹顶|波拱|波浪|vault|dome|wave/i, 'waveVault'],
+];
+const materialWords: [RegExp, MaterialId][] = [
+  [/黄铜|brass/i, 'brass'], [/不锈钢|stainless/i, 'stainless'], [/铝|金属|alumin[iu]*m|metal/i, 'aluminum'],
+  [/胡桃|薄木|木皮|walnut|veneer/i, 'walnut'], [/桦木|birch|plywood/i, 'birch'],
+  [/卡纸|纸板|cardboard|cardstock/i, 'cardboard'], [/亚克力|acrylic|pmma/i, 'acrylic'],
+];
+const moduleWords: [RegExp, ModuleType][] = [
+  [/互锁|肋片|格子|interlock|waffle|ribs/i, 'interlocking'],
+  [/编织|斜纹|平纹|菱形|weav|twill|bias/i, 'weaving'],
+  [/切割折叠|折纸|折面|镂空|kirigami|origami|pleat/i, 'kirigami'],
+];
+const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织' };
+const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|variant|inspir|alternatives/i;
+
+function proposals(patch: Patch): DesignVariantProposal[] {
+  return [
+    { name: '折光脊', tagline: '沿折脊排布透光孔，用折深控制侧光下的阴影。', patch: {
+      ...patch, module: 'kirigami', kirigami: { uCount: 24, foldDepth: 9, cutoutRatio: 0.42, ...patch.kirigami },
+    } },
+    { name: '穿榫骨架', tagline: '两组直肋相扣，沿主跨加密肋片。先用槽宽梯尺试配接头。', patch: {
+      ...patch, module: 'interlocking', interlocking: { xSlices: 15, zSlices: 9, ribDepth: 32, ...patch.interlocking },
+    } },
+    { name: '交错织壳', tagline: '让条带在交点上下穿行，以铆孔定位，观察带宽对壳面疏密的影响。', patch: {
+      ...patch, module: 'weaving', weaving: { pattern: 'bias', uStrips: 11, vStrips: 13, stripWidth: 14, ...patch.weaving },
+    } },
+  ];
+}
+
+function offline(prompt: string, state: DesignState, stability: StabilityMetrics): AgentResult {
+  const patch: Patch = {};
+  const edits: string[] = [];
+  const type = surfaceWords.find(([re]) => re.test(prompt))?.[1];
+  const preset = SURFACE_PRESETS.find(p => p.type === type);
+  // “加大波浪” edits the amplitude of the existing surface.
+  if (preset && !(type === 'waveVault' && /加大波浪|increase wave/i.test(prompt))) {
+    if (type !== state.surface.type) patch.surface = { ...preset.config, scale: state.surface.scale };
+    edits.push(preset.nameZh);
+  }
+  const s = { ...state.surface, ...patch.surface };
+  const surface = { ...patch.surface };
+  if (/拉高|增高|taller|raise/i.test(prompt)) { surface.heightScale = s.heightScale + 0.16; edits.push('拉高曲面'); }
+  if (/压低|降低|lower|flatten/i.test(prompt)) { surface.heightScale = s.heightScale - 0.16; edits.push('压低曲面'); }
+  if (/加宽|拓宽|widen/i.test(prompt.replace(/加宽底座|widen (the )?base/gi, ''))) { surface.widthRatio = s.widthRatio + 0.12; edits.push('加宽曲面'); }
+  if (/收窄|变窄|narrow/i.test(prompt)) { surface.widthRatio = s.widthRatio - 0.12; edits.push('收窄曲面'); }
+  if (/扭转|twist/i.test(prompt)) { surface.twist = s.twist + (s.type === 'mobius' ? 1 : 0.25); edits.push('增加扭转'); }
+  if (/加大波浪|增加起伏|increase wave/i.test(prompt)) { surface.waveAmp = s.waveAmp + 0.2; edits.push('加大波幅'); }
+  const reinforce = /稳固|加固|更稳|加宽底座|稳定些|reinforce|sturdier|more stable|widen (the )?base/i.test(prompt);
+  if (reinforce) {
+    surface.baseFlare = s.baseFlare + 0.18;
+    if (surface.heightScale === undefined) surface.heightScale = s.heightScale * 0.9;
+    edits.push('放宽支脚');
+  }
+  if (Object.keys(surface).length) patch.surface = surface;
+  const module = moduleWords.find(([re]) => re.test(prompt))?.[1];
+  if (module) { patch.module = module; edits.push(moduleNames[module]); }
+  const active = module ?? state.module;
+  if (reinforce && active === 'interlocking') patch.interlocking = { ribDepth: state.interlocking.ribDepth + 5 };
+  if (reinforce && active === 'weaving') patch.weaving = { stripWidth: state.weaving.stripWidth + 2 };
+  if (reinforce && active === 'kirigami') patch.kirigami = { foldDepth: state.kirigami.foldDepth + 2 };
+  if (/透光|镂空|aperture|perforat/i.test(prompt) && active === 'kirigami') {
+    patch.kirigami = { ...patch.kirigami, cutoutRatio: state.kirigami.cutoutRatio + 0.1 };
+    edits.push('放大折片间的透光孔');
+  }
+  const pattern = /斜纹|twill/i.test(prompt) ? 'twill' : /平纹|plain/i.test(prompt) ? 'plain'
+    : /菱形|bias/i.test(prompt) ? 'bias' : undefined;
+  if (pattern) patch.weaving = { ...patch.weaving, pattern };
+  const id = materialWords.find(([re]) => re.test(prompt))?.[1];
+  const material = MATERIAL_PRESETS[id ?? state.material.id];
+  const gauge = prompt.match(/(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:mm|毫米)/i);
+  if (id || gauge) {
+    patch.material = { ...(id && { id }), thickness: gauge ? Number(gauge[1]) : material.defaultThickness };
+    const thickness = applyDesignPatch(state, patch).material.thickness;
+    edits.push(`${thickness} mm ${material.nameZh}`);
+  }
+  const safe = safePatch(state, patch);
+  const craftAdvice = [material.laserNotes];
+  if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，用实物小样检验站立效果。');
+  else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
+  if (comparison.test(prompt)) return {
+    reply: '在同一张母曲面上比较三种做法。侧光下看折面的阴影，正面看肋片的间距，再沿曲面观察编织条带的走向。选一张卡片即可试做。',
+    craftAdvice, variants: proposals(safe), engineSource: 'local',
+  };
+  const summary = edits.join('、');
+  return {
+    reply: edits.length ? `这版采用${summary}。可以转到侧视角，观察轮廓和支脚的变化。`
+      : `当前采用${moduleNames[active]}。${stability.verdictZh} 想先调整哪一处？可以试试“压低曲面”或“加宽底座”。`,
+    craftAdvice, engineSource: 'local', ...(Object.keys(safe).length && { patch: safe, appliedSummary: summary }),
+  };
+}
+
+type Message = { role: 'system' | 'assistant' | 'user'; content: string };
+
+class StudioApiError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StudioApiError';
+  }
+}
+
+async function completion(settings: DeepSeekSettings, messages: Message[]): Promise<Record<string, unknown>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    let res: Response;
+    if (settings.mode === 'passcode') {
+      res = await fetch('/api/studio-ai', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Studio-Passcode': settings.passcode.trim(),
+        },
+        body: JSON.stringify({ model: settings.model, messages }),
+      });
+    } else {
+      const base = (settings.baseUrl.trim() || official).replace(/\/+$/, '');
+      const endpoint = import.meta.env.DEV && base === official ? '/api/deepseek/v1'
+        : base.endsWith('/v1') ? base : base + '/v1';
+      res = await fetch(endpoint + '/chat/completions', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + settings.apiKey.trim() },
+        body: JSON.stringify({ model: settings.model, messages, response_format: { type: 'json_object' }, stream: false }),
+      });
+    }
+
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errBody = await res.json();
+        if (typeof errBody?.error === 'string' && errBody.error.trim()) detail = errBody.error.trim();
+        else if (typeof errBody?.error?.message === 'string' && errBody.error.message.trim()) detail = errBody.error.message.trim();
+      } catch {
+        // fallback to HTTP status code
+      }
+      if (settings.mode === 'passcode' && res.status === 404) {
+        detail = '当前站点未启用云端转发接口 /api/studio-ai，请确认已部署至 Cloudflare Pages 或 Vercel';
+      }
+      throw new StudioApiError(detail);
+    }
+
+    const body = await res.json();
+    return record(JSON.parse(body.choices[0].message.content));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function failure(error: unknown): string {
+  if (error instanceof StudioApiError) return error.message;
+  if (error instanceof Error && /^HTTP \d{3}$/.test(error.message)) return error.message;
+  if (error instanceof Error && error.name === 'AbortError') return '请求超时';
+  return '网络连接或响应格式异常';
+}
+
+export async function testDeepSeekConnection(settings: DeepSeekSettings): Promise<{ ok: boolean; message: string }> {
+  if (!isDeepSeekConfigured(settings)) {
+    return {
+      ok: false,
+      message: settings.mode === 'passcode' ? '请输入课程访问口令以测试连接。' : '请输入 API Key 以测试连接。',
+    };
+  }
+  try {
+    const data = await completion(settings, [{ role: 'user', content: '仅返回 JSON 对象 {"ok":true}' }]);
+    return data.ok === true
+      ? { ok: true, message: settings.mode === 'passcode' ? '口令验证通过，DeepSeek 云端连接成功。' : 'DeepSeek 连接成功。' }
+      : { ok: false, message: '模型返回了意外的测试结果。' };
+  } catch (error) {
+    return { ok: false, message: `连接失败（${failure(error)}）。` };
+  }
+}
+
+export async function askMaterialAgent(userPrompt: string, currentState: DesignState, stability: StabilityMetrics,
+  history: AgentMessage[], settings: DeepSeekSettings): Promise<AgentResult> {
+  if (!isDeepSeekConfigured(settings)) return offline(userPrompt, currentState, stability);
+  try {
+    const messages: Message[] = [{
+      role: 'system', content: '你是中国美术学院材料探索工作坊的设计导师。用自然中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体工艺建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。区分已有稳定性测量与设计预期。参数范围及枚举：' + JSON.stringify(rules),
+    }, ...history.slice(-10).map(({ role, content }) => ({ role, content })),
+    { role: 'user', content: JSON.stringify({ currentState, stability, request: userPrompt }) }];
+    const data = await completion(settings, messages);
+    if (typeof data.reply !== 'string' || !data.reply.trim() || !Array.isArray(data.craftAdvice)) throw new Error('format');
+    const variants: DesignVariantProposal[] = [];
+    for (const item of Array.isArray(data.variants) ? data.variants : []) {
+      const card = record(item);
+      const patch = safePatch(currentState, card.patch);
+      if (typeof card.name === 'string' && card.name.trim() && typeof card.tagline === 'string' && card.tagline.trim() && Object.keys(patch).length)
+        variants.push({ name: card.name, tagline: card.tagline, patch });
+      if (variants.length === 3) break;
+    }
+    if (comparison.test(userPrompt) && variants.length !== 3) throw new Error('format');
+    const patch = safePatch(currentState, data.patch);
+    return {
+      reply: data.reply.trim(), craftAdvice: data.craftAdvice.filter((v): v is string => typeof v === 'string' && !!v.trim()),
+      engineSource: 'deepseek', ...(variants.length && { variants }),
+      ...(Object.keys(patch).length && { patch, appliedSummary: typeof data.appliedSummary === 'string' ? data.appliedSummary : undefined }),
+    };
+  } catch (error) {
+    const local = offline(userPrompt, currentState, stability);
+    return { ...local, reply: `DeepSeek 暂不可用（${failure(error)}），已切换为离线助手。\n${local.reply}` };
+  }
+}
