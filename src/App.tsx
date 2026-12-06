@@ -11,7 +11,7 @@ import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
 import { TopInstrumentBar } from './components/TopInstrumentBar';
 import { Viewport3D } from './components/Viewport3D';
-import { DEFAULT_DESIGN_STATE, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
 import { runDesignPipeline } from './engine/pipeline';
 import { exportLayoutToDXF } from './exporters/dxf';
 import { exportLayoutToSVG } from './exporters/svg';
@@ -79,17 +79,24 @@ const WELCOME_MESSAGE: AgentMessage = {
   timestamp: Date.now(),
   engineSource: 'local',
   content:
-    '欢迎来到中国美院「材料探索」AI 工作台。你可以先在左侧选择或雕塑一个母体曲面（莫比乌斯环、环面、马鞍、波浪拱或谐波壳），再在其上自由切换「切割折叠 / 开槽互锁 / 条带编织」三种工业片材工艺；也可以直接在这里用自然语言告诉我你的造型与结构想法。',
+    '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选定「自锁模块 / 开槽互锁 / 切割折叠 / 条带编织」及具体子结构；② 再选择「莫比乌斯环 / 环面拱门 / 双曲面」三大拓扑，并直接在 3D 视口拖动球形操控点自由塑形；也可以随时用自然语言和我共创方案。',
   craftAdvice: [
     '良渚激光切割提示：导出 DXF / SVG 已按 1:1 毫米比例自动分红（全切）、蓝（折痕）、绿（编号雕刻）三层。',
-    '站立承重检测会实时计算重心投影与着地凸包，确保你的设计能独立站立。',
+    '拖动 3D 操控点后，站立承重检测与 2D 激光切割排版都会实时同步更新。',
   ],
 };
 
 export default function App() {
-  const [designState, setDesignState] = useState<DesignState>(() => ({ ...DEFAULT_DESIGN_STATE }));
+  const [designState, setDesignState] = useState<DesignState>(() => ({
+    ...DEFAULT_DESIGN_STATE,
+    surface: {
+      ...DEFAULT_DESIGN_STATE.surface,
+      controlPoints: DEFAULT_DESIGN_STATE.surface.controlPoints.map((cp) => ({ ...cp })),
+    },
+  }));
   const [viewport, setViewport] = useState<ViewportOptions>({
     showBaseSurface: true,
+    showControlPoints: true,
     wireframeCompare: false,
     showStabilityOverlay: true,
     explodedFactor: 0,
@@ -147,7 +154,13 @@ export default function App() {
       ) {
         const sName = SURFACE_PRESETS.find((p) => p.type === next.surface.type)?.nameZh ?? next.surface.type;
         const mName =
-          next.module === 'kirigami' ? '切割折叠' : next.module === 'interlocking' ? '开槽互锁' : '条带编织';
+          next.module === 'selfLock'
+            ? '自锁模块'
+            : next.module === 'kirigami'
+              ? '切割折叠'
+              : next.module === 'interlocking'
+                ? '开槽互锁'
+                : '条带编织';
         const matName = MATERIAL_PRESETS[next.material.id]?.nameZh ?? next.material.id;
         return { ...next, title: `${sName} · ${matName}${mName}` };
       }
@@ -155,9 +168,33 @@ export default function App() {
     });
   }, []);
 
+  const handleUpdateControlPoint = useCallback((id: string, offset: { dx: number; dy: number; dz: number }) => {
+    const clamp = (v: number) => Math.max(-0.35, Math.min(0.35, Number.isFinite(v) ? v : 0));
+    setDesignState((prev) => ({
+      ...prev,
+      surface: {
+        ...prev.surface,
+        controlPoints: prev.surface.controlPoints.map((cp) =>
+          cp.id === id ? { ...cp, dx: clamp(offset.dx), dy: clamp(offset.dy), dz: clamp(offset.dz) } : cp,
+        ),
+      },
+    }));
+  }, []);
+
+  const handleResetControlPoints = useCallback(() => {
+    setDesignState((prev) => ({
+      ...prev,
+      surface: {
+        ...prev.surface,
+        controlPoints: createDefaultControlPoints(prev.surface.type),
+      },
+    }));
+    showToast('已重置所有操控点为初始拓扑形态');
+  }, [showToast]);
+
   const handleSelectRecipe = useCallback(
     (recipe: DesignState) => {
-      setDesignState(JSON.parse(JSON.stringify(recipe)));
+      setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(recipe))));
       setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
       showToast(`已载入案例：${recipe.title}`);
     },
@@ -271,7 +308,7 @@ export default function App() {
 
   const handleRestoreSnapshot = useCallback(
     (snapshot: DesignSnapshot) => {
-      setDesignState(JSON.parse(JSON.stringify(snapshot.state)));
+      setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(snapshot.state))));
       setViewport((v) => ({ ...v, assemblyStep: 0 }));
       showToast(`已恢复快照：${snapshot.name}`);
     },
@@ -353,7 +390,11 @@ export default function App() {
         <LeftControlRack
           state={designState}
           output={output}
+          viewport={viewport}
           onPatchState={handlePatchState}
+          onUpdateControlPoint={handleUpdateControlPoint}
+          onResetControlPoints={handleResetControlPoints}
+          onChangeViewport={handleChangeViewport}
           onOpenBlueprint={() => setBlueprintOpen(true)}
         />
 
@@ -363,6 +404,8 @@ export default function App() {
             output={output}
             viewport={viewport}
             onChangeViewport={handleChangeViewport}
+            onUpdateControlPoint={handleUpdateControlPoint}
+            onResetControlPoints={handleResetControlPoints}
           />
         </section>
 

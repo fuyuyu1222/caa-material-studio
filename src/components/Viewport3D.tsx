@@ -1,14 +1,15 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { ContactShadows, Environment, Grid, Lightformer, Line, OrbitControls } from '@react-three/drei';
-import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Pentagon } from 'lucide-react';
-import { Box3, Color, DoubleSide, Group, MathUtils, Shape, Vector3 } from 'three';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
+import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw } from 'lucide-react';
+import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
 import { MATERIAL_PRESETS } from '../data/presets';
-import type { MaterialPreset, Part3DMeshData, StabilityMetrics, ViewportOptions } from '../types/design';
+import type { ControlHandle3D, MaterialPreset, Part3DMeshData, StabilityMetrics, ViewportOptions } from '../types/design';
 import type { Viewport3DProps } from '../types/ui';
 
 const cobalt = '#2546F0';
+const handleOrange = '#F97316';
 const stabilityColors = { stable: '#15803D', marginal: '#B77908', unstable: '#DC2626' };
 const panel = 'rounded border border-swiss-line bg-white/95';
 const directions = { ISO: [1, 0.78, 1.12], FRONT: [0, 0, 1], TOP: [0, 1, 0.00001] } as const;
@@ -28,26 +29,41 @@ const Lighting = memo(function Lighting() {
   </>;
 });
 
-function CameraRig({ bounds, preset }: { bounds: Box3; preset: { name: CameraPreset } }) {
+function CameraRig({
+  bounds,
+  preset,
+  orbitEnabled,
+  resetKey,
+}: {
+  bounds: Box3;
+  preset: { name: CameraPreset; seq: number };
+  orbitEnabled: boolean;
+  resetKey: string;
+}) {
   const controls = useRef<OrbitController>(null);
   const { camera, size, invalidate } = useThree();
+  const boundsRef = useRef(bounds);
+  boundsRef.current = bounds;
+
   useLayoutEffect(() => {
     if (!controls.current) return;
-    const center = bounds.getCenter(new Vector3());
-    const radius = Math.max(45, bounds.getSize(new Vector3()).length() / 2);
+    const box = boundsRef.current;
+    const center = box.getCenter(new Vector3());
+    const radius = Math.max(45, box.getSize(new Vector3()).length() / 2);
     const halfFov = MathUtils.degToRad(16);
     const angle = Math.atan(Math.tan(halfFov) * Math.min(1, size.width / Math.max(1, size.height)));
-    const distance = radius * 1.08 / Math.sin(angle);
+    const distance = (radius * 1.1) / Math.sin(angle);
     camera.position.copy(new Vector3(...directions[preset.name]).normalize().multiplyScalar(distance).add(center));
     controls.current.target.copy(center);
     controls.current.update();
     invalidate();
-  }, [bounds, camera, size.width, size.height, preset, invalidate]);
-  return <OrbitControls ref={controls} makeDefault enableDamping minDistance={12} maxDistance={20000} />;
+  }, [camera, size.width, size.height, preset, resetKey, invalidate]);
+
+  return <OrbitControls ref={controls} makeDefault enabled={orbitEnabled} enableDamping minDistance={12} maxDistance={20000} />;
 }
 
-function StudioPart({ part, material, viewport, step }: {
-  part: Part3DMeshData; material: MaterialPreset; viewport: ViewportOptions; step: number;
+function StudioPart({ part, index, material, viewport, step }: {
+  part: Part3DMeshData; index: number; material: MaterialPreset; viewport: ViewportOptions; step: number;
 }) {
   const group = useRef<Group>(null);
   const { invalidate } = useThree();
@@ -61,11 +77,15 @@ function StudioPart({ part, material, viewport, step }: {
     } else pos.copy(target);
   });
   const rivet = part.group === 'RIVET';
-  const secondary = part.group === 'B' || (part.group === 'STRIP' && part.stepIndex === 2);
+  const secondary =
+    part.group === 'B' ||
+    (part.group === 'STRIP' && part.stepIndex === 2) ||
+    (part.group === 'UNIT' && index % 2 === 1);
   const tint = useMemo(() => {
     if (rivet) return new Color('#9da5ad');
-    return new Color(part.accentTint ?? material.color).lerp(new Color(material.secondaryColor), secondary ? 0.48 : 0);
-  }, [part.accentTint, material, secondary, rivet]);
+    const mix = part.group === 'UNIT' ? (secondary ? 0.28 : 0) : secondary ? 0.48 : 0;
+    return new Color(part.accentTint ?? material.color).lerp(new Color(material.secondaryColor), mix);
+  }, [part.accentTint, part.group, material, secondary, rivet]);
   const current = viewport.assemblyStep > 0 && viewport.assemblyStep === step;
   const future = viewport.assemblyStep > 0 && step > viewport.assemblyStep;
   const alpha = future ? 0.12 : viewport.wireframeCompare ? 0.32 : current || rivet ? 1 : material.opacity ?? 1;
@@ -104,12 +124,172 @@ function Support({ metrics }: { metrics: StabilityMetrics }) {
   </>;
 }
 
-export function Viewport3D({ state, output, viewport, onChangeViewport }: Viewport3DProps) {
-  const [preset, setPreset] = useState<{ name: CameraPreset }>({ name: 'ISO' });
+interface DragState {
+  id: string;
+  plane: Plane;
+  startHit: Vector3;
+  startOffset: [number, number, number];
+}
+
+function ControlHandlesLayer({
+  handles,
+  scale,
+  onDragChange,
+  onUpdateControlPoint,
+}: {
+  handles: ControlHandle3D[];
+  scale: number;
+  onDragChange: (draggingId: string | null) => void;
+  onUpdateControlPoint: (id: string, offset: { dx: number; dy: number; dz: number }) => void;
+}) {
+  const { camera, gl, invalidate } = useThree();
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const raycaster = useMemo(() => new Raycaster(), []);
+  const ndc = useMemo(() => new Vector2(), []);
+  const hit = useMemo(() => new Vector3(), []);
+
+  useEffect(() => {
+    const dom = gl.domElement;
+    function onPointerMove(e: PointerEvent) {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const rect = dom.getBoundingClientRect();
+      ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(ndc, camera);
+      if (raycaster.ray.intersectPlane(drag.plane, hit)) {
+        const delta = hit.clone().sub(drag.startHit);
+        const inv = 1 / Math.max(50, scale);
+        const clamp = (v: number) => Math.max(-0.35, Math.min(0.35, Number(v.toFixed(4))));
+        onUpdateControlPoint(drag.id, {
+          dx: clamp(drag.startOffset[0] + delta.x * inv),
+          dy: clamp(drag.startOffset[1] + delta.y * inv),
+          dz: clamp(drag.startOffset[2] + delta.z * inv),
+        });
+        invalidate();
+      }
+    }
+    function onPointerUp() {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      setDraggingId(null);
+      onDragChange(null);
+      dom.style.cursor = 'auto';
+      invalidate();
+    }
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [camera, gl, hit, invalidate, ndc, onDragChange, onUpdateControlPoint, raycaster, scale]);
+
+  function startDrag(handle: ControlHandle3D, e: ThreeEvent<PointerEvent>) {
+    e.stopPropagation();
+    const pos = new Vector3(...handle.position);
+    const camNormal = new Vector3();
+    camera.getWorldDirection(camNormal).negate();
+    const plane = new Plane().setFromNormalAndCoplanarPoint(camNormal, pos);
+    const startHit = new Vector3();
+    if (!e.ray.intersectPlane(plane, startHit)) startHit.copy(pos);
+    dragRef.current = {
+      id: handle.id,
+      plane,
+      startHit,
+      startOffset: [...handle.offset],
+    };
+    setDraggingId(handle.id);
+    onDragChange(handle.id);
+    gl.domElement.style.cursor = 'grabbing';
+    invalidate();
+  }
+
+  const sphereRadius = Math.max(4.6, scale * 0.022);
+
+  return (
+    <group>
+      {handles.map((h) => {
+        const isDragging = draggingId === h.id;
+        const isHovered = hoveredId === h.id;
+        const moved = Math.abs(h.offset[0]) + Math.abs(h.offset[1]) + Math.abs(h.offset[2]) > 0.001;
+        const activeColor = isDragging ? '#EA580C' : moved ? handleOrange : isHovered ? '#3B82F6' : cobalt;
+        return (
+          <group key={h.id}>
+            {moved && (
+              <>
+                <Line points={[h.basePosition, h.position]} color={handleOrange} lineWidth={1.4} dashed dashSize={4} gapSize={3} depthTest={false} renderOrder={9} />
+                <mesh position={h.basePosition} renderOrder={9}>
+                  <sphereGeometry args={[sphereRadius * 0.42, 12, 10]} />
+                  <meshBasicMaterial color={handleOrange} transparent opacity={0.55} depthTest={false} />
+                </mesh>
+              </>
+            )}
+            <mesh
+              position={h.position}
+              renderOrder={10}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                setHoveredId(h.id);
+                if (!dragRef.current) gl.domElement.style.cursor = 'grab';
+                invalidate();
+              }}
+              onPointerOut={() => {
+                setHoveredId((cur) => (cur === h.id ? null : cur));
+                if (!dragRef.current) gl.domElement.style.cursor = 'auto';
+                invalidate();
+              }}
+              onPointerDown={(e) => startDrag(h, e)}
+            >
+              <sphereGeometry args={[sphereRadius * (isDragging ? 1.32 : isHovered ? 1.18 : 1), 20, 16]} />
+              <meshStandardMaterial
+                color={activeColor}
+                emissive={activeColor}
+                emissiveIntensity={isDragging ? 0.55 : isHovered ? 0.35 : 0.2}
+                roughness={0.25}
+                metalness={0.1}
+                depthTest={false}
+              />
+            </mesh>
+            {/* Outer white halo ring for contrast against metal/wood */}
+            <mesh position={h.position} renderOrder={9}>
+              <sphereGeometry args={[sphereRadius * (isDragging ? 1.56 : 1.32), 18, 14]} />
+              <meshBasicMaterial color="#ffffff" transparent opacity={isDragging || isHovered ? 0.5 : 0.28} depthTest={false} />
+            </mesh>
+            {(isHovered || isDragging) && (
+              <Html position={[h.position[0], h.position[1] + sphereRadius * 2.1, h.position[2]]} center style={{ pointerEvents: 'none' }}>
+                <div className="whitespace-nowrap rounded bg-[#111111]/90 px-2 py-0.5 font-mono text-[10px] text-white shadow">
+                  {h.id} · {h.label} {isDragging ? '（拖动塑形中）' : '（按住拖动）'}
+                </div>
+              </Html>
+            )}
+          </group>
+        );
+      })}
+    </group>
+  );
+}
+
+export function Viewport3D({
+  state,
+  output,
+  viewport,
+  onChangeViewport,
+  onUpdateControlPoint,
+  onResetControlPoints,
+}: Viewport3DProps) {
+  const [preset, setPreset] = useState<{ name: CameraPreset; seq: number }>({ name: 'ISO', seq: 0 });
   const [expanded, setExpanded] = useState(false);
-  const { stability, assemblySteps, parts3D } = output;
+  const [draggingCp, setDraggingCp] = useState<string | null>(null);
+  const { stability, assemblySteps, parts3D, controlHandles } = output;
   const step = assemblySteps.find(s => s.step === viewport.assemblyStep);
   const partSteps = useMemo(() => new Map(assemblySteps.flatMap(s => s.partIds.map(id => [id, s.step] as const))), [assemblySteps]);
+  const hasDeformation = state.surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
+
   const bounds = useMemo(() => {
     const box = new Box3();
     for (const { geometry } of parts3D) {
@@ -119,7 +299,9 @@ export function Viewport3D({ state, output, viewport, onChangeViewport }: Viewpo
     return box;
   }, [parts3D]);
   const stageSize = Math.max(300, ...stability.boundingBoxMm) * 3;
+
   const rail = [
+    { icon: Move3d, label: '自由塑形操控点', active: viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
     { icon: Layers, label: '母曲面线框', active: viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
     { icon: Pentagon, label: '支撑范围与重心', active: viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
     { icon: Boxes, label: '虚实线框对照', active: viewport.wireframeCompare, click: () => onChangeViewport({ wireframeCompare: !viewport.wireframeCompare }) },
@@ -129,21 +311,31 @@ export function Viewport3D({ state, output, viewport, onChangeViewport }: Viewpo
       setExpanded(!(expanded || step));
     } },
   ];
+
   return <section aria-label="三维材料工作台" className="relative h-full min-h-[320px] w-full overflow-hidden bg-[#F7F7F5] font-sans">
     <Canvas frameloop="demand" dpr={[1, 2]} camera={{ fov: 32, near: 0.5, far: 40000 }}>
       <color attach="background" args={['#F7F7F5']} />
       <Lighting />
-      <CameraRig bounds={bounds} preset={preset} />
+      <CameraRig bounds={bounds} preset={preset} orbitEnabled={!draggingCp} resetKey={state.surface.type} />
       <Grid args={[stageSize, stageSize]} position-y={-1.5} cellSize={10} sectionSize={50}
         cellThickness={0.45} sectionThickness={0.65} cellColor="#dadbd6" sectionColor="#c5c7c1" fadeDistance={stageSize} />
       <ContactShadows position-y={-0.8} scale={3200} far={850} blur={1.6} opacity={0.32} resolution={1024} />
-      {parts3D.map(part => <StudioPart key={part.id} part={part} step={partSteps.get(part.id) ?? part.stepIndex}
+      {parts3D.map((part, idx) => <StudioPart key={part.id} part={part} index={idx} step={partSteps.get(part.id) ?? part.stepIndex}
         material={MATERIAL_PRESETS[state.material.id]} viewport={viewport} />)}
       {viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
         <meshBasicMaterial wireframe color={cobalt} transparent opacity={0.18} depthWrite={false} />
       </mesh>}
       {viewport.showStabilityOverlay && <Support metrics={stability} />}
+      {viewport.showControlPoints && (
+        <ControlHandlesLayer
+          handles={controlHandles}
+          scale={state.surface.scale}
+          onDragChange={setDraggingCp}
+          onUpdateControlPoint={onUpdateControlPoint}
+        />
+      )}
     </Canvas>
+
     <div aria-label="视图工具" role="group" className={panel + ' absolute left-2 top-12 flex flex-col divide-y divide-swiss-line overflow-hidden'}>
       {rail.map(({ icon: Icon, label, active, click }) => <button key={label} aria-label={label} title={label}
         aria-pressed={active} onClick={click} className={'grid h-9 w-9 place-items-center ' +
@@ -151,11 +343,27 @@ export function Viewport3D({ state, output, viewport, onChangeViewport }: Viewpo
         <Icon size={16} strokeWidth={1.5} />
       </button>)}
     </div>
-    <div role="group" aria-label="相机视角" className={panel + ' absolute right-3 top-3 flex items-center divide-x divide-swiss-line text-[11px]'}>
-      <Axis3D size={15} className="mx-2 text-swiss-muted" />
-      {(['ISO','FRONT','TOP'] as const).map((name, i) => <button key={name} onClick={() => setPreset({ name })}
-        className="px-2 py-1.5 hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">{['透视','正视','俯视'][i]} {name}</button>)}
+
+    <div className="absolute right-3 top-3 flex items-center gap-2">
+      {viewport.showControlPoints && (
+        <div className={panel + ' flex items-center gap-1.5 px-2.5 py-1 text-[11px]'}>
+          <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
+          <span className="text-swiss-muted">{draggingCp ? `拖动 ${draggingCp} 塑形中…` : '拖动 3D 球形操控点自由塑形'}</span>
+          {hasDeformation && (
+            <button type="button" onClick={onResetControlPoints}
+              className="ml-1 inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1.5 py-0.5 text-[10px] font-semibold text-swiss-ink hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">
+              <RotateCcw size={10} />复原
+            </button>
+          )}
+        </div>
+      )}
+      <div role="group" aria-label="相机视角" className={panel + ' flex items-center divide-x divide-swiss-line text-[11px]'}>
+        <Axis3D size={15} className="mx-2 text-swiss-muted" />
+        {(['ISO', 'FRONT', 'TOP'] as const).map((name, i) => <button key={name} onClick={() => setPreset((p) => ({ name, seq: p.seq + 1 }))}
+          className="px-2 py-1.5 hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">{['透视', '正视', '俯视'][i]} {name}</button>)}
+      </div>
     </div>
+
     <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col items-start gap-2">
       {(expanded || step) && <div className={panel + ' pointer-events-auto w-full max-w-sm self-center p-3 text-xs'}>
         <label className="flex items-center gap-3"><span className="min-w-20 font-mono">Step {step?.step ?? 0} / {assemblySteps.length}</span>

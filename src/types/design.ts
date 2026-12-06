@@ -1,13 +1,14 @@
 import type * as THREE from 'three';
 
-export type SurfaceType =
-  | 'mobius'
-  | 'torus'
-  | 'saddle'
-  | 'waveVault'
-  | 'aiShell';
+export type SurfaceType = 'mobius' | 'torus' | 'saddle';
 
-export type ModuleType = 'kirigami' | 'interlocking' | 'weaving';
+export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock';
+
+export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'chevron';
+
+export type InterlockingPattern = 'waffle' | 'diagrid' | 'waveMortise' | 'radial';
+
+export type SelfLockPattern = 'tripodShell' | 'crossLattice' | 'hexVortex';
 
 export type MaterialId =
   | 'aluminum'
@@ -20,6 +21,19 @@ export type MaterialId =
 
 export type WeavePattern = 'plain' | 'twill' | 'bias';
 
+export interface SurfaceControlPoint {
+  id: string;
+  label: string;
+  u: number;
+  v: number;
+  /** Normalized displacement relative to surface scale (-0.35 .. 0.35) */
+  dx: number;
+  dy: number;
+  dz: number;
+  /** Gaussian RBF influence radius in UV space */
+  radius: number;
+}
+
 export interface SurfaceConfig {
   type: SurfaceType;
   /** Overall scale / radius in mm (roughly 180 - 450mm desktop architectural scale) */
@@ -30,7 +44,7 @@ export interface SurfaceConfig {
   heightScale: number;
   /** Twist factor (for Mobius: half-twists 1..3; for others: helical twist in turns) */
   twist: number;
-  /** Arch opening ratio (for Torus / Vault: 0.45..1.0 full loop) */
+  /** Arch opening ratio (for Torus: 0.45..1.0 full loop) */
   arcSpan: number;
   /** Wave amplitude (0..1) for sculptural undulation */
   waveAmp: number;
@@ -40,6 +54,8 @@ export interface SurfaceConfig {
   baseFlare: number;
   /** Tilt angle around X axis in degrees (-45..45) to orient resting footprint */
   tiltX: number;
+  /** Interactive 3D deformation control points */
+  controlPoints: SurfaceControlPoint[];
 }
 
 export interface KirigamiConfig {
@@ -49,6 +65,8 @@ export interface KirigamiConfig {
   foldDepth: number;
   /** Kirigami aperture cutout ratio (0 - 0.62) */
   cutoutRatio: number;
+  /** Kirigami aperture / slit pattern */
+  cutoutPattern: KirigamiCutoutPattern;
   /** Fold animation state (0 = flat unfolded strip preview, 1 = full 3D folded form) */
   foldProgress: number;
   /** Add glue/rivet tabs on 2D unfolded strips */
@@ -56,9 +74,11 @@ export interface KirigamiConfig {
 }
 
 export interface InterlockingConfig {
-  /** Number of planar slices along X axis */
+  /** Interlocking structural system */
+  pattern: InterlockingPattern;
+  /** Number of primary slices / ribs / spines */
   xSlices: number;
-  /** Number of planar slices along Z axis */
+  /** Number of secondary slices / rings / wave tiers */
   zSlices: number;
   /** Shell thickness / rib depth in mm (16 - 55mm) */
   ribDepth: number;
@@ -81,6 +101,23 @@ export interface WeavingConfig {
   rivetDiameter: number;
 }
 
+export interface SelfLockConfig {
+  /** Self-interlocking modular system type */
+  pattern: SelfLockPattern;
+  /** Unit divisions along U */
+  uCount: number;
+  /** Unit divisions along V */
+  vCount: number;
+  /** Unit overlap / scale ratio (0.75 - 1.35) */
+  unitScale: number;
+  /** Out-of-plane arch / dome lift in mm (0 - 22mm) */
+  archLift: number;
+  /** Slit width clearance / kerf tolerance in mm (-0.2 to +0.6mm) */
+  kerfTolerance: number;
+  /** Central lightening aperture ratio (0 - 0.45) */
+  apertureRatio: number;
+}
+
 export interface MaterialConfig {
   id: MaterialId;
   /** Sheet thickness in mm (0.5 - 5mm) */
@@ -93,6 +130,7 @@ export interface MaterialConfig {
 
 export interface ViewportOptions {
   showBaseSurface: boolean;
+  showControlPoints: boolean;
   wireframeCompare: boolean;
   showStabilityOverlay: boolean;
   explodedFactor: number; // 0..1
@@ -106,6 +144,7 @@ export interface DesignState {
   kirigami: KirigamiConfig;
   interlocking: InterlockingConfig;
   weaving: WeavingConfig;
+  selfLock: SelfLockConfig;
   material: MaterialConfig;
 }
 
@@ -153,7 +192,7 @@ export interface Text2D {
 export interface LaserPart2D {
   id: string;
   label: string;
-  group: 'A' | 'B' | 'STRIP' | 'PANEL';
+  group: 'A' | 'B' | 'STRIP' | 'PANEL' | 'UNIT';
   stepIndex: number;
   /** Closed outer boundary polygon(s) in local mm coords (minX=0, minY=0) */
   cutPolygons: Point2D[][];
@@ -190,12 +229,20 @@ export interface NestedLayout2D {
 export interface Part3DMeshData {
   id: string;
   label: string;
-  group: 'A' | 'B' | 'STRIP' | 'PANEL' | 'RIVET';
+  group: 'A' | 'B' | 'STRIP' | 'PANEL' | 'UNIT' | 'RIVET';
   stepIndex: number;
   geometry: THREE.BufferGeometry;
   centroid: [number, number, number];
   explodeDir: [number, number, number];
   accentTint?: string;
+}
+
+export interface ControlHandle3D {
+  id: string;
+  label: string;
+  position: [number, number, number];
+  basePosition: [number, number, number];
+  offset: [number, number, number];
 }
 
 export interface StabilityMetrics {
@@ -226,6 +273,7 @@ export interface PipelineOutput {
   nestedLayout: NestedLayout2D;
   stability: StabilityMetrics;
   assemblySteps: AssemblyStepInfo[];
+  controlHandles: ControlHandle3D[];
 }
 
 export interface DesignVariantProposal {

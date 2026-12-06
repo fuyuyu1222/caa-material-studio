@@ -26,7 +26,11 @@ export interface TopInstrumentBarProps {
 export interface LeftControlRackProps {
   state: DesignState;
   output: PipelineOutput;
+  viewport: ViewportOptions;
   onPatchState: (patch: DeepPartial<DesignState>) => void;
+  onUpdateControlPoint: (id: string, offset: { dx: number; dy: number; dz: number }) => void;
+  onResetControlPoints: () => void;
+  onChangeViewport: (next: Partial<ViewportOptions>) => void;
   onOpenBlueprint: () => void;
 }
 
@@ -35,6 +39,8 @@ export interface Viewport3DProps {
   output: PipelineOutput;
   viewport: ViewportOptions;
   onChangeViewport: (next: Partial<ViewportOptions>) => void;
+  onUpdateControlPoint: (id: string, offset: { dx: number; dy: number; dz: number }) => void;
+  onResetControlPoints: () => void;
 }
 
 export interface RightAgentDeckProps {

@@ -1,15 +1,30 @@
-import type { ReactNode } from 'react';
-import { LASER_BED_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { useState, type ReactNode } from 'react';
+import { Move3d, RotateCcw } from 'lucide-react';
+import {
+  INTERLOCKING_PATTERN_PRESETS,
+  KIRIGAMI_CUTOUT_PRESETS,
+  LASER_BED_PRESETS,
+  MATERIAL_PRESETS,
+  SELFLOCK_PATTERN_PRESETS,
+  SURFACE_PRESETS,
+} from '../data/presets';
 import { placedLaserGeometry } from '../engine/nesting';
 import type { ModuleType, SurfaceType } from '../types/design';
 import type { LeftControlRackProps } from '../types/ui';
 
 const modules = [
+  ['selfLock', '自锁模块', 'Self-Lock'],
+  ['interlocking', '开槽互锁', 'Interlock'],
   ['kirigami', '切割折叠', 'Kirigami'],
-  ['interlocking', '开槽互锁', 'Waffle'],
   ['weaving', '条带编织', 'Weaving'],
 ] as const;
-const shortNames = { mobius: 'Möbius', torus: 'Torus', saddle: 'Saddle', waveVault: 'Wave Vault', aiShell: 'AI Shell' };
+
+const shortNames: Record<SurfaceType, string> = {
+  mobius: 'Möbius',
+  torus: 'Torus Arch',
+  saddle: 'Hyperbolic',
+};
+
 const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
   mobius: <>
     <path d="M5 19C7 9 24 3 39 8C49 12 46 23 36 27C25 32 17 21 11 17C8 15 6 17 5 19ZM5 19C3 24 9 28 16 27L24 24M14 16C24 9 37 10 42 16M20 20C29 28 39 24 44 18"/>
@@ -19,8 +34,10 @@ const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
     <path d="M4 17Q21 36 46 17M8 11Q24 2 42 13M12 9Q10 13 15 16M35 16Q41 15 42 11M25 21V28"/>
   </g>,
   saddle: <><path d="M4 12Q14 20 24 5Q34 23 46 20Q37 21 26 30Q16 15 4 12ZM10 14Q21 17 29 12M17 20Q30 17 36 18M24 27Q33 20 42 20M11 15Q18 11 24 5M18 13Q25 21 32 25"/></>,
-  waveVault: <><path d="M4 26Q9 0 24 16L45 8Q31 -4 24 5L4 13ZM4 26L25 18Q31 -3 45 8M9 24Q15 0 30 14M15 22Q21 -1 36 11M4 13L24 5"/></>,
-  aiShell: <><path d="M4 26Q17 23 20 12Q23 0 33 6Q43 12 46 24Q29 34 4 26ZM9 26Q23 22 24 11Q26 2 33 6M18 27Q29 22 29 12Q29 7 33 6M27 28Q37 19 33 8M37 27Q42 18 35 9"/></>,
+  selfLock: <>
+    <path d="M25 5C25 13 18 18 10 22C17 21 22 22 25 29C28 22 33 21 40 22C32 18 25 13 25 5Z"/>
+    <path d="M12 10C14 14 11 17 6 19M38 10C36 14 39 17 44 19M19 28C22 25 28 25 31 28"/>
+  </>,
   kirigami: <><path d="M5 11L15 5L25 10L35 4L45 9V25L35 20L25 27L15 22L5 28Z"/><path strokeDasharray="2 2" d="M15 5V22M25 10V27M35 4V20"/></>,
   interlocking: <>{[0, 1, 2, 3].map(i => <g key={i}>
     <path d={`M${4+i*5} ${17-i*3}l23 12v-5l-23 -12z`}/>
@@ -34,12 +51,14 @@ const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
 };
 
 function Thumbnail({ kind }: { kind: keyof typeof drawings }) {
-  return <svg aria-hidden="true" viewBox="0 0 50 34" className="mx-auto h-8 w-14" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinejoin="round" strokeLinecap="round">{drawings[kind]}</svg>;
+  return <svg aria-hidden="true" viewBox="0 0 50 34" className="mx-auto h-7 w-12" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinejoin="round" strokeLinecap="round">{drawings[kind]}</svg>;
 }
 
-function Section({ zh, en, children }: { zh: string; en: string; children: ReactNode }) {
+function Section({ step, zh, en, children }: { step?: string; zh: string; en: string; children: ReactNode }) {
   return <section className="border-b border-swiss-line px-3 py-3">
-    <h2 className="mb-2 flex flex-wrap items-baseline gap-x-2 text-sm font-bold">{zh}
+    <h2 className="mb-2 flex flex-wrap items-baseline gap-x-1.5 text-sm font-bold">
+      {step && <span className="inline-grid h-4 w-4 place-items-center rounded-full bg-swiss-cobalt font-mono text-[10px] text-white">{step}</span>}
+      <span>{zh}</span>
       <span className="text-[9px] font-semibold tracking-wider text-swiss-muted">{en}</span>
     </h2>
     {children}
@@ -103,48 +122,91 @@ function slidersFor<T extends object>(config: T, patch: (update: Partial<T>) => 
 const card = 'rounded border px-1 py-1.5 text-center leading-tight transition-colors ';
 const idle = 'border-swiss-line bg-white hover:border-swiss-cobalt';
 const selected = 'border-swiss-cobalt bg-swiss-cobaltSoft text-swiss-cobalt';
-const pill = 'rounded border px-2 py-1 font-mono text-[10px] ';
+const pill = 'rounded border px-2 py-1 text-[10px] font-medium transition-colors ';
 
 export function LeftControlRack(props: LeftControlRackProps) {
-  const { state, onPatchState } = props;
-  const { surface, module, kirigami, interlocking, weaving, material } = state;
+  const { state, viewport, onPatchState, onUpdateControlPoint, onResetControlPoints, onChangeViewport } = props;
+  const { surface, module, kirigami, interlocking, weaving, selfLock, material } = state;
+  const [activeCpId, setActiveCpId] = useState<string>('P1');
+
   const surfaceSlider = slidersFor(surface, update => onPatchState({ surface: update }));
   const foldSlider = slidersFor(kirigami, update => onPatchState({ kirigami: update }));
   const ribSlider = slidersFor(interlocking, update => onPatchState({ interlocking: update }));
   const weaveSlider = slidersFor(weaving, update => onPatchState({ weaving: update }));
+  const selfLockSlider = slidersFor(selfLock, update => onPatchState({ selfLock: update }));
 
-  return <aside aria-label="设计参数" className="h-full min-h-0 w-[312px] max-w-full shrink-0 overflow-y-auto overscroll-contain border-r border-swiss-line bg-swiss-paper text-swiss-ink">
-    <Section zh="曲面构成" en="SURFACE COMPOSITION">
-      <div className="mb-2 grid grid-cols-3 gap-1.5">
-        {SURFACE_PRESETS.map(preset => {
-          const active = surface.type === preset.type;
-          return <button type="button" key={preset.type} aria-pressed={active} title={preset.description}
-            onClick={() => onPatchState({ surface: { ...preset.config } })}
-            className={card + (active ? selected + ' border-[1.5px]' : idle)}>
-            <Thumbnail kind={preset.type}/>
-            <span className="block text-[11px] font-semibold">{preset.nameZh}</span>
-            <span className="block text-[10px]">{shortNames[preset.type]}</span>
-          </button>;
-        })}
-      </div>
-      {surfaceSlider('scale', '尺寸 Scale', 180, 450, 1, ' mm')}
-      {surfaceSlider('widthRatio', '宽度比 Width', .25, 1.2, .01)}
-      {surfaceSlider('heightScale', '高度伸展 Height', .5, 1.8, .01)}
-      {surfaceSlider('twist', '扭转 Twist', -8, 8, .01)}
-      {surfaceSlider('waveAmp', '波浪振幅 Wave', 0, 1, .01)}
-      {surfaceSlider('baseFlare', '底座外扩 Base Flare', .7, 1.6, .01)}
-      {['torus', 'waveVault', 'aiShell'].includes(surface.type) && surfaceSlider('arcSpan', '开弧 Arc Span', .45, 1, .01)}
-      {surfaceSlider('tiltX', '倾角 Tilt X', -45, 45, 1, '°')}
-    </Section>
+  const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
+  const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
 
-    <Section zh="片材结构模块" en="SHEET MODULE">
-      <div className="mb-2 grid grid-cols-3 gap-1.5">
+  return <aside aria-label="设计参数" className="h-full min-h-0 w-[320px] max-w-full shrink-0 overflow-y-auto overscroll-contain border-r border-swiss-line bg-swiss-paper text-swiss-ink">
+    {/* STEP 1: SHEET STRUCTURE MODULE FIRST */}
+    <Section step="1" zh="片材结构模块" en="SHEET MODULE">
+      <div className="mb-2.5 grid grid-cols-2 gap-1.5">
         {modules.map(([type, zh, en]) => <button type="button" key={type} aria-pressed={module === type} onClick={() => onPatchState({ module: type })}
           className={card + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
-          <Thumbnail kind={type}/><span className="block text-xs font-semibold">{zh}</span><span className="text-[10px]">{en}</span>
+          <Thumbnail kind={type}/>
+          <span className="block text-xs font-semibold">{zh}</span>
+          <span className="text-[10px] opacity-80">{en}</span>
         </button>)}
       </div>
+
+      {module === 'selfLock' && <>
+        <fieldset className="mb-2">
+          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">自锁单元结构（3 种）</legend>
+          <div className="grid grid-cols-3 gap-1">
+            {SELFLOCK_PATTERN_PRESETS.map(p => (
+              <button type="button" key={p.id} aria-pressed={selfLock.pattern === p.id}
+                className={pill + 'text-center ' + (selfLock.pattern === p.id ? selected : idle)}
+                onClick={() => onPatchState({ selfLock: { pattern: p.id } })}>
+                <span className="block font-semibold">{p.nameZh}</span>
+                <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        {selfLockSlider('uCount', 'U 向单元数', 3, 14)}
+        {selfLockSlider('vCount', 'V 向单元数', 2, 10)}
+        {selfLockSlider('unitScale', '咬合尺寸比 Scale', .75, 1.35, .01)}
+        {selfLockSlider('archLift', '弧拱起翘 Arch Lift', 0, 22, .5, ' mm')}
+        {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .45, .01)}
+        {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}
+      </>}
+
+      {module === 'interlocking' && <>
+        <fieldset className="mb-2">
+          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">互锁结构体系（4 种）</legend>
+          <div className="grid grid-cols-2 gap-1">
+            {INTERLOCKING_PATTERN_PRESETS.map(p => (
+              <button type="button" key={p.id} aria-pressed={interlocking.pattern === p.id}
+                className={pill + 'text-left ' + (interlocking.pattern === p.id ? selected : idle)}
+                onClick={() => onPatchState({ interlocking: { pattern: p.id } })}>
+                <span className="block font-semibold">{p.nameZh}</span>
+                <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        {ribSlider('xSlices', interlocking.pattern === 'radial' ? '放射立肋数' : interlocking.pattern === 'waveMortise' ? '竖向龙骨数' : '主向肋片数', 2, 24)}
+        {ribSlider('zSlices', interlocking.pattern === 'radial' ? '水平环层数' : interlocking.pattern === 'waveMortise' ? '波浪横片数' : '交叉肋片数', 2, 24)}
+        {ribSlider('ribDepth', '肋深 Rib Depth', 16, 55, .1, ' mm')}
+        {ribSlider('kerfTolerance', '切缝公差 Kerf', -.2, .6, .01, ' mm')}
+        <Toggle label="减重孔" value={interlocking.lighteningHoles} change={lighteningHoles => onPatchState({ interlocking: { lighteningHoles } })}/>
+      </>}
+
       {module === 'kirigami' && <>
+        <fieldset className="mb-2">
+          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">切折镂空结构（4 种）</legend>
+          <div className="grid grid-cols-2 gap-1">
+            {KIRIGAMI_CUTOUT_PRESETS.map(p => (
+              <button type="button" key={p.id} aria-pressed={kirigami.cutoutPattern === p.id}
+                className={pill + 'text-left ' + (kirigami.cutoutPattern === p.id ? selected : idle)}
+                onClick={() => onPatchState({ kirigami: { cutoutPattern: p.id } })}>
+                <span className="block font-semibold">{p.nameZh}</span>
+                <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
         {foldSlider('uCount', 'U 向分段', 3, 48)}
         {foldSlider('vCount', 'V 向分段', 2, 24)}
         {foldSlider('foldDepth', '折脊深度 Fold Depth', 0, 30, .1, ' mm')}
@@ -153,18 +215,15 @@ export function LeftControlRack(props: LeftControlRackProps) {
           change={pct => onPatchState({ kirigami: { foldProgress: pct / 100 } })}/>
         <Toggle label="搭接耳" value={kirigami.addTabs} change={addTabs => onPatchState({ kirigami: { addTabs } })}/>
       </>}
-      {module === 'interlocking' && <>
-        {ribSlider('xSlices', 'X 向肋片数', 2, 32)}
-        {ribSlider('zSlices', 'Z 向肋片数', 2, 32)}
-        {ribSlider('ribDepth', '肋深 Rib Depth', 16, 55, .1, ' mm')}
-        {ribSlider('kerfTolerance', '切缝公差 Kerf', -.2, .6, .01, ' mm')}
-        <Toggle label="减重孔" value={interlocking.lighteningHoles} change={lighteningHoles => onPatchState({ interlocking: { lighteningHoles } })}/>
-      </>}
+
       {module === 'weaving' && <>
-        <fieldset className="my-2 flex flex-wrap gap-1"><legend className="mb-1 text-xs">编织纹样</legend>
-          {([['plain', '平纹 Plain'], ['twill', '斜纹 Twill'], ['bias', '45°斜编 Bias']] as const).map(([pattern, label]) =>
-            <button type="button" key={pattern} aria-pressed={weaving.pattern === pattern} className={pill + (weaving.pattern === pattern ? selected : idle)}
-              onClick={() => onPatchState({ weaving: { pattern } })}>{label}</button>)}
+        <fieldset className="mb-2">
+          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">编织纹样（3 种）</legend>
+          <div className="flex flex-wrap gap-1">
+            {([['plain', '平纹 Plain'], ['twill', '斜纹 Twill'], ['bias', '45°斜编 Bias']] as const).map(([pattern, label]) =>
+              <button type="button" key={pattern} aria-pressed={weaving.pattern === pattern} className={pill + (weaving.pattern === pattern ? selected : idle)}
+                onClick={() => onPatchState({ weaving: { pattern } })}>{label}</button>)}
+          </div>
         </fieldset>
         {weaveSlider('uStrips', '经向条数', 2, 32)}
         {weaveSlider('vStrips', '纬向条数', 2, 32)}
@@ -174,7 +233,87 @@ export function LeftControlRack(props: LeftControlRackProps) {
       </>}
     </Section>
 
-    <Section zh="材料与激光板幅" en="MATERIAL & LASER BED">
+    {/* STEP 2: SURFACE TOPOLOGY (3 TOPOLOGIES) & INTERACTIVE CONTROL POINTS */}
+    <Section step="2" zh="曲面构成与操控点" en="TOPOLOGY & CONTROL">
+      <div className="mb-2 grid grid-cols-3 gap-1.5">
+        {SURFACE_PRESETS.map(preset => {
+          const active = surface.type === preset.type;
+          return <button type="button" key={preset.type} aria-pressed={active} title={preset.description}
+            onClick={() => onPatchState({
+              surface: {
+                ...preset.config,
+                controlPoints: preset.config.controlPoints.map(cp => ({ ...cp })),
+              },
+            })}
+            className={card + (active ? selected + ' border-[1.5px]' : idle)}>
+            <Thumbnail kind={preset.type}/>
+            <span className="block text-[11px] font-semibold">{preset.nameZh}</span>
+            <span className="block text-[9px] opacity-75">{shortNames[preset.type]}</span>
+          </button>;
+        })}
+      </div>
+
+      {/* Interactive Control Points Sub-panel */}
+      <div className="mb-2.5 rounded-md border border-swiss-line bg-white p-2">
+        <div className="mb-1.5 flex items-center justify-between gap-1">
+          <span className="flex items-center gap-1 text-[11px] font-semibold">
+            <Move3d size={13} className="text-swiss-cobalt" />
+            自由塑形操控点
+          </span>
+          <div className="flex items-center gap-1">
+            <button type="button"
+              onClick={() => onChangeViewport({ showControlPoints: !viewport.showControlPoints })}
+              className={'rounded border px-1.5 py-0.5 text-[10px] ' + (viewport.showControlPoints ? selected : idle)}>
+              {viewport.showControlPoints ? '3D 显示中' : '已隐藏'}
+            </button>
+            <button type="button" disabled={!hasDeformation} onClick={onResetControlPoints}
+              title="将所有操控点恢复为初始拓扑形态"
+              className="inline-flex items-center gap-0.5 rounded border border-swiss-line px-1.5 py-0.5 text-[10px] hover:border-swiss-cobalt disabled:opacity-40">
+              <RotateCcw size={10} />重置
+            </button>
+          </div>
+        </div>
+        <p className="mb-1.5 text-[10px] leading-snug text-swiss-muted">
+          可直接在 3D 视口中拖动橙/蓝色球形操控点，或点选下方节点精调 X / Y / Z 偏移。
+        </p>
+        <div className="mb-2 grid grid-cols-3 gap-1">
+          {surface.controlPoints.map(cp => {
+            const moved = cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0;
+            const isSel = activeCp?.id === cp.id;
+            return (
+              <button key={cp.id} type="button" onClick={() => setActiveCpId(cp.id)}
+                className={'flex items-center justify-between rounded border px-1.5 py-1 text-[10px] ' + (isSel ? selected : idle)}>
+                <span className="font-mono font-semibold">{cp.id}</span>
+                <span className="truncate text-[9px]">{cp.label}</span>
+                {moved && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-orange-500" />}
+              </button>
+            );
+          })}
+        </div>
+        {activeCp && (
+          <div className="space-y-0.5 border-t border-swiss-line/70 pt-1.5">
+            <Slider label={`${activeCp.id} 左右 X`} value={Math.round(activeCp.dx * surface.scale)} min={-Math.round(surface.scale * 0.35)} max={Math.round(surface.scale * 0.35)} step={1} unit=" mm"
+              change={mm => onUpdateControlPoint(activeCp.id, { dx: mm / surface.scale, dy: activeCp.dy, dz: activeCp.dz })} />
+            <Slider label={`${activeCp.id} 高度 Y`} value={Math.round(activeCp.dy * surface.scale)} min={-Math.round(surface.scale * 0.35)} max={Math.round(surface.scale * 0.35)} step={1} unit=" mm"
+              change={mm => onUpdateControlPoint(activeCp.id, { dx: activeCp.dx, dy: mm / surface.scale, dz: activeCp.dz })} />
+            <Slider label={`${activeCp.id} 进深 Z`} value={Math.round(activeCp.dz * surface.scale)} min={-Math.round(surface.scale * 0.35)} max={Math.round(surface.scale * 0.35)} step={1} unit=" mm"
+              change={mm => onUpdateControlPoint(activeCp.id, { dx: activeCp.dx, dy: activeCp.dy, dz: mm / surface.scale })} />
+          </div>
+        )}
+      </div>
+
+      {surfaceSlider('scale', '尺寸 Scale', 180, 450, 1, ' mm')}
+      {surfaceSlider('widthRatio', '宽度比 Width', .25, 1.2, .01)}
+      {surfaceSlider('heightScale', '高度伸展 Height', .5, 1.8, .01)}
+      {surfaceSlider('twist', '扭转 Twist', surface.type === 'mobius' ? 1 : -4, surface.type === 'mobius' ? 3 : 4, surface.type === 'mobius' ? 1 : .05)}
+      {surfaceSlider('waveAmp', '波浪振幅 Wave', 0, 1, .01)}
+      {surfaceSlider('baseFlare', '底座外扩 Base Flare', .7, 1.6, .01)}
+      {surface.type === 'torus' && surfaceSlider('arcSpan', '开弧 Arc Span', .45, 1, .01)}
+      {surfaceSlider('tiltX', '倾角 Tilt X', -45, 45, 1, '°')}
+    </Section>
+
+    {/* STEP 3: MATERIAL & LASER BED */}
+    <Section step="3" zh="材料与激光板幅" en="MATERIAL & LASER BED">
       <div className="mb-2 grid grid-cols-4 gap-1">
         {Object.values(MATERIAL_PRESETS).map(p => {
           const texture = p.category === 'metal' ? '105deg' : '7deg';
@@ -192,12 +331,14 @@ export function LeftControlRack(props: LeftControlRackProps) {
       <fieldset className="mt-2 flex gap-1"><legend className="mb-1 text-xs">激光板幅 (mm)</legend>
         {LASER_BED_PRESETS.map(bed => {
           const active = material.bedWidth === bed.width && material.bedHeight === bed.height;
-          return <button type="button" key={bed.width} title={bed.nameZh} aria-pressed={active} className={pill + (active ? selected : idle)}
+          return <button type="button" key={bed.width} title={bed.nameZh} aria-pressed={active} className={pill + 'font-mono ' + (active ? selected : idle)}
             onClick={() => onPatchState({ material: { bedWidth: bed.width, bedHeight: bed.height } })}>{bed.width}×{bed.height}</button>;
         })}
       </fieldset>
     </Section>
-    <Section zh="2D 激光切割实时蓝图" en="2D LASER BLUEPRINT">
+
+    {/* STEP 4: 2D BLUEPRINT */}
+    <Section step="4" zh="2D 激光切割实时蓝图" en="2D LASER BLUEPRINT">
       <Blueprint output={props.output} onOpenBlueprint={props.onOpenBlueprint}/>
     </Section>
   </aside>;

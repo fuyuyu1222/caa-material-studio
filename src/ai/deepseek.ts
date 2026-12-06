@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
-import { DEFAULT_DESIGN_STATE, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
-  MaterialId, ModuleType, StabilityMetrics, SurfaceType,
+  InterlockingPattern, KirigamiCutoutPattern, MaterialId, ModuleType,
+  SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
 } from '../types/design';
 
 const official = 'https://api.deepseek.com';
@@ -22,8 +23,8 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '莫比乌斯金属折面', '稳固环面互锁拱', '海螺自由曲面编织', '对比3种结构方案',
-  '换成1.5mm桦木板并加固', '加大透光镂空节奏',
+  '三爪弧拱自锁环面', '菱格斜交桦木拱门', '波浪榫卯双曲面', '莫比乌斯蜂巢切折',
+  '对比3种结构方案', '换成1.5mm桦木板并加固',
 ].map(prompt => ({ label: prompt, prompt }));
 
 type Patch = DeepPartial<DesignState>;
@@ -37,17 +38,26 @@ interface AgentResult {
 }
 
 type Rule = readonly [min: number, max: number, integer?: boolean] | readonly string[];
-const modules = ['kirigami', 'interlocking', 'weaving'] as const;
+const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock'] as const;
 const rules: Record<string, Rule> = {
-  module: modules, type: SURFACE_PRESETS.map(p => p.type), id: Object.keys(MATERIAL_PRESETS),
-  pattern: ['plain', 'twill', 'bias'], scale: [180, 450], widthRatio: [0.25, 1.2],
-  heightScale: [0.5, 1.8], twist: [-8, 8], arcSpan: [0.45, 1], waveAmp: [0, 1],
-  waveFreq: [1, 5], baseFlare: [0.7, 1.6], tiltX: [-45, 45],
-  uCount: [3, 48, true], vCount: [2, 24, true], foldDepth: [0, 30], cutoutRatio: [0, 0.62],
-  foldProgress: [0, 1], xSlices: [2, 32, true], zSlices: [2, 32, true], ribDepth: [16, 55],
+  module: modules,
+  type: SURFACE_PRESETS.map(p => p.type),
+  id: Object.keys(MATERIAL_PRESETS),
+  'weaving.pattern': ['plain', 'twill', 'bias'],
+  'interlocking.pattern': ['waffle', 'diagrid', 'waveMortise', 'radial'],
+  'selfLock.pattern': ['tripodShell', 'crossLattice', 'hexVortex'],
+  cutoutPattern: ['diamond', 'slitLattice', 'hexCell', 'chevron'],
+  scale: [180, 450], widthRatio: [0.25, 1.2], heightScale: [0.5, 1.8],
+  twist: [-8, 8], arcSpan: [0.45, 1], waveAmp: [0, 1], waveFreq: [1, 5],
+  baseFlare: [0.7, 1.6], tiltX: [-45, 45],
+  'kirigami.uCount': [3, 48, true], 'kirigami.vCount': [2, 24, true],
+  'selfLock.uCount': [3, 14, true], 'selfLock.vCount': [2, 10, true],
+  unitScale: [0.75, 1.35], archLift: [0, 22], apertureRatio: [0, 0.45],
+  foldDepth: [0, 30], cutoutRatio: [0, 0.62], foldProgress: [0, 1],
+  xSlices: [2, 32, true], zSlices: [2, 32, true], ribDepth: [16, 55],
   kerfTolerance: [-0.2, 0.6], uStrips: [2, 32, true], vStrips: [2, 32, true],
-  stripWidth: [10, 34], weaveAmp: [1, 8], rivetDiameter: [1.5, 5], thickness: [0.5, 5],
-  bedWidth: [50, 3000], bedHeight: [50, 3000],
+  stripWidth: [10, 34], weaveAmp: [1, 8], rivetDiameter: [1.5, 5],
+  thickness: [0.5, 5], bedWidth: [50, 3000], bedHeight: [50, 3000],
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -55,54 +65,97 @@ function record(value: unknown): Record<string, unknown> {
     ? value as Record<string, unknown> : {};
 }
 
+function cleanControlPoints(input: unknown, type: SurfaceType): SurfaceControlPoint[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const defaults = createDefaultControlPoints(type);
+  return defaults.map((base, idx) => {
+    const raw = record(input[idx]);
+    const clamp = (v: unknown, lo: number, hi: number, fb: number) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+    return {
+      ...base,
+      u: clamp(raw.u, 0, 1, base.u),
+      v: clamp(raw.v, 0, 1, base.v),
+      dx: clamp(raw.dx, -0.35, 0.35, 0),
+      dy: clamp(raw.dy, -0.35, 0.35, 0),
+      dz: clamp(raw.dz, -0.35, 0.35, 0),
+      radius: clamp(raw.radius, 0.08, 0.6, base.radius),
+    };
+  });
+}
+
 // Walk the preset's known fields only. Preserve sparse patches for variant cards and later edits.
-function clean(input: unknown, shape: object, mobius: boolean): Record<string, unknown> {
+function clean(input: unknown, shape: object, surfaceType: SurfaceType, section = ''): Record<string, unknown> {
   const data = record(input);
   const result: Record<string, unknown> = {};
+  const mobius = surfaceType === 'mobius';
   for (const [key, example] of Object.entries(shape)) {
     const value = data[key];
     if (value == null) continue;
-    if (typeof example === 'object') {
-      const nested = clean(value, example, mobius);
+    if (key === 'controlPoints' && section === 'surface') {
+      const cleanedPts = cleanControlPoints(value, surfaceType);
+      if (cleanedPts) result[key] = cleanedPts;
+      continue;
+    }
+    const scopedKey = section ? `${section}.${key}` : key;
+    const rule = rules[scopedKey] ?? rules[key];
+    if (typeof example === 'object' && !Array.isArray(example)) {
+      const nested = clean(value, example, surfaceType, key);
       if (Object.keys(nested).length) result[key] = nested;
     } else if (typeof example === 'number' && typeof value === 'number' && Number.isFinite(value)) {
-      const [min, max, integer] = (key === 'twist' && mobius ? [1, 3, true] : rules[key]) as
-        readonly [number, number, boolean?];
-      result[key] = Math.min(max, Math.max(min, integer ? Math.round(value) : value));
+      const numRule = (key === 'twist' && mobius ? [1, 3, true] : rule) as
+        readonly [number, number, boolean?] | undefined;
+      if (numRule) {
+        const [min, max, integer] = numRule;
+        result[key] = Math.min(max, Math.max(min, integer ? Math.round(value) : value));
+      }
     } else if (typeof example === 'boolean' && typeof value === 'boolean') {
       result[key] = value;
     } else if (typeof value === 'string' && typeof example === 'string') {
       if (key === 'title' && value.trim()) result[key] = value.trim().slice(0, 120);
-      else if ((rules[key] as readonly string[] | undefined)?.includes(value)) result[key] = value;
+      else if (Array.isArray(rule) && (rule as readonly string[]).includes(value)) result[key] = value;
     }
   }
   return result;
 }
 
 function safePatch(base: DesignState, input: unknown): Patch {
-  const type = record(record(input).surface).type;
-  const mobius = (SURFACE_PRESETS.some(p => p.type === type) ? type : base.surface.type) === 'mobius';
-  const patch: Patch = clean(input, DEFAULT_DESIGN_STATE, mobius);
-  if (mobius && patch.surface?.type && patch.surface.twist === undefined) {
+  const incomingType = record(record(input).surface).type;
+  const resolvedType: SurfaceType = SURFACE_PRESETS.some(p => p.type === incomingType)
+    ? (incomingType as SurfaceType)
+    : base.surface.type;
+  const patch: Patch = clean(input, DEFAULT_DESIGN_STATE, resolvedType);
+  if (resolvedType === 'mobius' && patch.surface?.type && patch.surface.twist === undefined) {
     patch.surface.twist = Math.min(3, Math.max(1, Math.round(base.surface.twist)));
+  }
+  if (patch.surface?.type && patch.surface.type !== base.surface.type && !patch.surface.controlPoints) {
+    patch.surface.controlPoints = createDefaultControlPoints(resolvedType);
   }
   return patch;
 }
 
 export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
   const merge = (a: DesignState, b: Patch): DesignState => ({
-    ...a, ...b, surface: { ...a.surface, ...b.surface }, material: { ...a.material, ...b.material },
-    kirigami: { ...a.kirigami, ...b.kirigami }, interlocking: { ...a.interlocking, ...b.interlocking },
+    ...a, ...b,
+    surface: {
+      ...a.surface,
+      ...b.surface,
+      controlPoints: (b.surface?.controlPoints as SurfaceControlPoint[] | undefined) ?? a.surface.controlPoints,
+    },
+    material: { ...a.material, ...b.material },
+    kirigami: { ...a.kirigami, ...b.kirigami },
+    interlocking: { ...a.interlocking, ...b.interlocking },
     weaving: { ...a.weaving, ...b.weaving },
+    selfLock: { ...a.selfLock, ...b.selfLock },
   });
   const valid = merge(DEFAULT_DESIGN_STATE, safePatch(DEFAULT_DESIGN_STATE, base));
   return merge(valid, safePatch(valid, patch));
 }
 
 const surfaceWords: [RegExp, SurfaceType][] = [
-  [/莫比乌斯|莫比斯|m[öo]bius/i, 'mobius'], [/环面|环拱|torus|toroidal/i, 'torus'],
-  [/马鞍|双曲|鞍面|saddle|hyperbolic/i, 'saddle'], [/海螺|珊瑚|自由曲面|conch|coral|freeform|shell/i, 'aiShell'],
-  [/穹顶|波拱|波浪|vault|dome|wave/i, 'waveVault'],
+  [/莫比乌斯|莫比斯|m[öo]bius/i, 'mobius'],
+  [/环面|环拱|拱门|torus|toroidal|arch/i, 'torus'],
+  [/马鞍|双曲|鞍面|saddle|hyperbolic/i, 'saddle'],
 ];
 const materialWords: [RegExp, MaterialId][] = [
   [/黄铜|brass/i, 'brass'], [/不锈钢|stainless/i, 'stainless'], [/铝|金属|alumin[iu]*m|metal/i, 'aluminum'],
@@ -110,24 +163,48 @@ const materialWords: [RegExp, MaterialId][] = [
   [/卡纸|纸板|cardboard|cardstock/i, 'cardboard'], [/亚克力|acrylic|pmma/i, 'acrylic'],
 ];
 const moduleWords: [RegExp, ModuleType][] = [
-  [/互锁|肋片|格子|interlock|waffle|ribs/i, 'interlocking'],
-  [/编织|斜纹|平纹|菱形|weav|twill|bias/i, 'weaving'],
-  [/切割折叠|折纸|折面|镂空|kirigami|origami|pleat/i, 'kirigami'],
+  [/自锁|三爪|十字星|六瓣|互承|self.?lock|tripod|modular/i, 'selfLock'],
+  [/互锁|肋片|华夫|菱格|斜交|波浪榫|榫卯|放射环|interlock|waffle|diagrid|mortise|radial/i, 'interlocking'],
+  [/编织|斜纹|平纹|weav|twill|bias/i, 'weaving'],
+  [/切割折叠|切折|折纸|折面|蜂巢|拉花|百叶|镂空|kirigami|origami|pleat/i, 'kirigami'],
 ];
-const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织' };
+const moduleNames: Record<ModuleType, string> = {
+  kirigami: '切割折叠',
+  interlocking: '开槽互锁',
+  weaving: '条带编织',
+  selfLock: '自锁模块',
+};
 const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|variant|inspir|alternatives/i;
 
 function proposals(patch: Patch): DesignVariantProposal[] {
   return [
-    { name: '折光脊', tagline: '沿折脊排布透光孔，用折深控制侧光下的阴影。', patch: {
-      ...patch, module: 'kirigami', kirigami: { uCount: 24, foldDepth: 9, cutoutRatio: 0.42, ...patch.kirigami },
-    } },
-    { name: '穿榫骨架', tagline: '两组直肋相扣，沿主跨加密肋片。先用槽宽梯尺试配接头。', patch: {
-      ...patch, module: 'interlocking', interlocking: { xSlices: 15, zSlices: 9, ribDepth: 32, ...patch.interlocking },
-    } },
-    { name: '交错织壳', tagline: '让条带在交点上下穿行，以铆孔定位，观察带宽对壳面疏密的影响。', patch: {
-      ...patch, module: 'weaving', weaving: { pattern: 'bias', uStrips: 11, vStrips: 13, stripWidth: 14, ...patch.weaving },
-    } },
+    {
+      name: '三爪自锁壳',
+      tagline: '三爪弧拱独立片材卡槽自锁，无需胶水铆钉即可连片成形。',
+      patch: {
+        ...patch,
+        module: 'selfLock',
+        selfLock: { pattern: 'tripodShell', uCount: 7, vCount: 5, archLift: 10, ...patch.selfLock },
+      },
+    },
+    {
+      name: '菱格斜交肋',
+      tagline: '45° 斜交网格肋片对插，侧光下形成密集菱形光影渐变。',
+      patch: {
+        ...patch,
+        module: 'interlocking',
+        interlocking: { pattern: 'diagrid', xSlices: 11, zSlices: 9, ribDepth: 26, ...patch.interlocking },
+      },
+    },
+    {
+      name: '蜂巢切折面',
+      tagline: '沿折脊排布六角蜂巢镂空，控制折深与开窗节奏。',
+      patch: {
+        ...patch,
+        module: 'kirigami',
+        kirigami: { cutoutPattern: 'hexCell', uCount: 20, foldDepth: 8, cutoutRatio: 0.42, ...patch.kirigami },
+      },
+    },
   ];
 }
 
@@ -136,9 +213,10 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const edits: string[] = [];
   const type = surfaceWords.find(([re]) => re.test(prompt))?.[1];
   const preset = SURFACE_PRESETS.find(p => p.type === type);
-  // “加大波浪” edits the amplitude of the existing surface.
-  if (preset && !(type === 'waveVault' && /加大波浪|increase wave/i.test(prompt))) {
-    if (type !== state.surface.type) patch.surface = { ...preset.config, scale: state.surface.scale };
+  if (preset) {
+    if (type !== state.surface.type) {
+      patch.surface = { ...preset.config, scale: state.surface.scale, controlPoints: createDefaultControlPoints(preset.type) };
+    }
     edits.push(preset.nameZh);
   }
   const s = { ...state.surface, ...patch.surface };
@@ -156,19 +234,53 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     edits.push('放宽支脚');
   }
   if (Object.keys(surface).length) patch.surface = surface;
+
   const module = moduleWords.find(([re]) => re.test(prompt))?.[1];
   if (module) { patch.module = module; edits.push(moduleNames[module]); }
   const active = module ?? state.module;
-  if (reinforce && active === 'interlocking') patch.interlocking = { ribDepth: state.interlocking.ribDepth + 5 };
-  if (reinforce && active === 'weaving') patch.weaving = { stripWidth: state.weaving.stripWidth + 2 };
-  if (reinforce && active === 'kirigami') patch.kirigami = { foldDepth: state.kirigami.foldDepth + 2 };
+
+  // Sub-pattern recognition for all modules
+  const selfPattern: SelfLockPattern | undefined =
+    /三爪|弧拱|tripod/i.test(prompt) ? 'tripodShell'
+      : /十字|星环|cross/i.test(prompt) ? 'crossLattice'
+        : /六瓣|旋锁|互承|vortex|reciprocal/i.test(prompt) ? 'hexVortex' : undefined;
+  if (selfPattern) {
+    patch.module = 'selfLock';
+    patch.selfLock = { ...patch.selfLock, pattern: selfPattern };
+  }
+
+  const interPattern: InterlockingPattern | undefined =
+    /菱格|斜交|diagrid/i.test(prompt) ? 'diagrid'
+      : /波浪榫|榫卯|腰圆|waveMortise|mortise/i.test(prompt) ? 'waveMortise'
+        : /放射|环肋|radial/i.test(prompt) ? 'radial'
+          : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
+  if (interPattern) {
+    patch.module = 'interlocking';
+    patch.interlocking = { ...patch.interlocking, pattern: interPattern };
+  }
+
+  const kiriPattern: KirigamiCutoutPattern | undefined =
+    /拉花|切缝|slit|auxetic/i.test(prompt) ? 'slitLattice'
+      : /蜂巢|六角|hex/i.test(prompt) ? 'hexCell'
+        : /百叶|折翼|chevron|louver/i.test(prompt) ? 'chevron'
+          : /菱形窗|diamond/i.test(prompt) ? 'diamond' : undefined;
+  if (kiriPattern) {
+    patch.module = 'kirigami';
+    patch.kirigami = { ...patch.kirigami, cutoutPattern: kiriPattern };
+  }
+
+  if (reinforce && active === 'interlocking') patch.interlocking = { ...patch.interlocking, ribDepth: state.interlocking.ribDepth + 5 };
+  if (reinforce && active === 'weaving') patch.weaving = { ...patch.weaving, stripWidth: state.weaving.stripWidth + 2 };
+  if (reinforce && active === 'kirigami') patch.kirigami = { ...patch.kirigami, foldDepth: state.kirigami.foldDepth + 2 };
+  if (reinforce && active === 'selfLock') patch.selfLock = { ...patch.selfLock, unitScale: state.selfLock.unitScale + 0.08 };
   if (/透光|镂空|aperture|perforat/i.test(prompt) && active === 'kirigami') {
     patch.kirigami = { ...patch.kirigami, cutoutRatio: state.kirigami.cutoutRatio + 0.1 };
     edits.push('放大折片间的透光孔');
   }
-  const pattern = /斜纹|twill/i.test(prompt) ? 'twill' : /平纹|plain/i.test(prompt) ? 'plain'
-    : /菱形|bias/i.test(prompt) ? 'bias' : undefined;
-  if (pattern) patch.weaving = { ...patch.weaving, pattern };
+  const weavePattern = /斜纹|twill/i.test(prompt) ? 'twill' : /平纹|plain/i.test(prompt) ? 'plain'
+    : /45°|斜编|bias/i.test(prompt) ? 'bias' : undefined;
+  if (weavePattern) patch.weaving = { ...patch.weaving, pattern: weavePattern };
+
   const id = materialWords.find(([re]) => re.test(prompt))?.[1];
   const material = MATERIAL_PRESETS[id ?? state.material.id];
   const gauge = prompt.match(/(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:mm|毫米)/i);
@@ -177,18 +289,19 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     const thickness = applyDesignPatch(state, patch).material.thickness;
     edits.push(`${thickness} mm ${material.nameZh}`);
   }
+
   const safe = safePatch(state, patch);
   const craftAdvice = [material.laserNotes];
-  if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，用实物小样检验站立效果。');
+  if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，也可直接在 3D 视口拖动操控点塑形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
   if (comparison.test(prompt)) return {
-    reply: '在同一张母曲面上比较三种做法。侧光下看折面的阴影，正面看肋片的间距，再沿曲面观察编织条带的走向。选一张卡片即可试做。',
+    reply: '在同一张母曲面上比较三种代表结构：三爪自锁单元、45° 菱格斜交肋与六角蜂巢切折。点选卡片即可实时试做。',
     craftAdvice, variants: proposals(safe), engineSource: 'local',
   };
   const summary = edits.join('、');
   return {
-    reply: edits.length ? `这版采用${summary}。可以转到侧视角，观察轮廓和支脚的变化。`
-      : `当前采用${moduleNames[active]}。${stability.verdictZh} 想先调整哪一处？可以试试“压低曲面”或“加宽底座”。`,
+    reply: edits.length ? `这版采用${summary}。你也可以在 3D 视口里直接拖动操控点微调曲面轮廓。`
+      : `当前采用${moduleNames[active]}。${stability.verdictZh} 想先调整结构还是拖动操控点微调拓扑形态？`,
     craftAdvice, engineSource: 'local', ...(Object.keys(safe).length && { patch: safe, appliedSummary: summary }),
   };
 }

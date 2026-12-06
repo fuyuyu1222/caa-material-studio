@@ -42,7 +42,7 @@ function signedMargin(hull: Point2D[], p: Point2D) {
 }
 
 function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLevel']) {
-  const { material, module, interlocking, weaving } = state;
+  const { material, module, interlocking, weaving, selfLock } = state;
   const preset = MATERIAL_PRESETS[material.id];
   const warnings: string[] = [];
   switch (material.id) {
@@ -59,7 +59,10 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
     default:
       warnings.push(`${preset.nameZh}折弯后会回弹。用同厚试条测量卸载后的角度，再调整折弯行程，切后磨去锐边和毛刺。`);
   }
-  if (module === 'interlocking') {
+  if (module === 'selfLock') {
+    const slit = (material.thickness + selfLock.kerfTolerance).toFixed(2);
+    warnings.push(`自锁卡槽宽度 ${slit} mm。先切 3 片标准单元做手工咬合试装，测试拔插阻尼与拱曲回弹，再批量排版切割。`);
+  } else if (module === 'interlocking') {
     const slot = (material.thickness + interlocking.kerfTolerance).toFixed(2);
     warnings.push(`当前槽宽 ${slot} mm。先切一对十字试槽，检查槽根到外缘及减重孔之间的窄颈，必要时加深肋板或取消邻近减重孔。`);
   } else if (module === 'weaving') {
@@ -68,7 +71,7 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
     warnings.push('先切一段含两个折面的样条，标出山折和谷折，逐步折到标注角度。若开孔尖角撕裂，减小开孔比例并加宽纸桥或连接边。');
   }
   if (level !== 'stable') {
-    warnings.push('接地支撑偏窄。加宽底座或调小倾角，让重心投影移向支撑面中心，再用实物小样复查。');
+    warnings.push('接地支撑偏窄。加宽底座或拖动底部操控点扩大着地支撑面，再用实物小样复查。');
   }
   return warnings;
 }
