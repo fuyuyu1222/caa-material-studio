@@ -6,7 +6,75 @@ import { generateSelfLock } from './selfLock';
 import { evaluateStability } from './stability';
 import { buildBaseSurfaceGeometry, createSurfaceEvaluator } from './surfaces';
 import { generateWeaving } from './weaving';
-import type { AssemblyStepInfo, DesignState, Part3DMeshData, PipelineOutput } from '../types/design';
+import type {
+  AssemblyStepInfo,
+  DesignState,
+  LaserPart2D,
+  ModuleTierSummary,
+  Part3DMeshData,
+  PipelineOutput,
+} from '../types/design';
+
+const TIER_PALETTE = ['#2546F0', '#0D9488', '#D97706', '#7C3AED', '#DC2626'];
+
+function buildGenericSizeTiers(parts2D: LaserPart2D[], parts3D: Part3DMeshData[]): ModuleTierSummary[] {
+  if (!parts2D.length) return [];
+  // Group parts by quantized 2D bounding size (5mm bins) and collapse into up to 5 size tiers
+  const sorted = [...parts2D].sort((a, b) => Math.hypot(a.width, a.height) - Math.hypot(b.width, b.height));
+  const rawGroups: LaserPart2D[][] = [];
+  for (const p of sorted) {
+    const prev = rawGroups[rawGroups.length - 1];
+    if (
+      prev &&
+      Math.abs(prev[0].width - p.width) <= 4 &&
+      Math.abs(prev[0].height - p.height) <= 4
+    ) {
+      prev.push(p);
+    } else {
+      rawGroups.push([p]);
+    }
+  }
+
+  // Merge into at most 5 evenly distributed tiers so color-coding stays legible
+  const maxTiers = Math.min(5, rawGroups.length);
+  const buckets: LaserPart2D[][] = Array.from({ length: maxTiers }, () => []);
+  rawGroups.forEach((grp, idx) => {
+    const bIdx = Math.min(maxTiers - 1, Math.floor((idx * maxTiers) / rawGroups.length));
+    buckets[bIdx].push(...grp);
+  });
+
+  const idToTier = new Map<string, { tier: string; color: string }>();
+  const summaries: ModuleTierSummary[] = [];
+
+  buckets.forEach((members) => {
+    if (!members.length) return;
+    const tier = `S${summaries.length + 1}`;
+    const color = TIER_PALETTE[summaries.length % TIER_PALETTE.length];
+    const rep = members[Math.floor(members.length / 2)];
+    for (const m of members) idToTier.set(m.id, { tier, color });
+    summaries.push({
+      tier,
+      diameterMm: Math.round(Math.max(rep.width, rep.height)),
+      widthMm: Number(rep.width.toFixed(1)),
+      heightMm: Number(rep.height.toFixed(1)),
+      count: members.length,
+      color,
+      previewContours: rep.cutPolygons,
+      previewHoles: rep.cutHoles,
+      previewCircles: rep.cutCircles,
+      previewScores: rep.scoreLines,
+    });
+  });
+
+  for (const p3 of parts3D) {
+    const info = idToTier.get(p3.id);
+    if (info) {
+      p3.sizeTier = info.tier;
+      p3.tierColor = info.color;
+    }
+  }
+  return summaries;
+}
 
 function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): AssemblyStepInfo[] {
   const byStep = new Map<number, Part3DMeshData[]>();
@@ -23,11 +91,7 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
 
     if (state.module === 'selfLock') {
       const patternLabel =
-        state.selfLock.pattern === 'tripodShell'
-          ? '三爪弧拱自锁单元'
-          : state.selfLock.pattern === 'crossLattice'
-            ? '十字星环自锁单元'
-            : '六瓣互承旋锁单元';
+        state.selfLock.pattern === 'crossLattice' ? '十字星环自锁单元' : '三爪弧拱自锁单元';
       if (state.selfLock.viewMode === 'unit') {
         return {
           step: 1,
@@ -142,6 +206,10 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     moduleTiers = res.moduleTiers;
   } else {
     generated = generateWeaving(state, evaluator);
+  }
+
+  if (!moduleTiers) {
+    moduleTiers = buildGenericSizeTiers(generated.parts2D, generated.parts3D);
   }
 
   // Guarantee grounded minY === 0 across all 3D parts (especially after thickness/pleats)

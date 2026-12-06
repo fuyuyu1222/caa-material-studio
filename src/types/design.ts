@@ -8,7 +8,7 @@ export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'che
 
 export type InterlockingPattern = 'waffle' | 'diagrid' | 'waveMortise' | 'radial';
 
-export type SelfLockPattern = 'tripodShell' | 'crossLattice' | 'hexVortex';
+export type SelfLockPattern = 'tripodShell' | 'crossLattice';
 
 export type MaterialId =
   | 'aluminum'
@@ -246,6 +246,8 @@ export interface Part3DMeshData {
   centroid: [number, number, number];
   explodeDir: [number, number, number];
   accentTint?: string;
+  sizeTier?: string;
+  tierColor?: string;
 }
 
 export interface ControlHandle3D {
@@ -280,8 +282,15 @@ export interface AssemblyStepInfo {
 export interface ModuleTierSummary {
   tier: string;
   diameterMm: number;
+  widthMm: number;
+  heightMm: number;
   count: number;
   color: string;
+  /** Normalized 2D top-view contours (minX=0, minY=0) in mm for right-side legend preview */
+  previewContours: Point2D[][];
+  previewHoles: Point2D[][];
+  previewCircles?: Circle2D[];
+  previewScores: Line2D[];
 }
 
 export interface PipelineOutput {

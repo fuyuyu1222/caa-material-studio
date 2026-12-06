@@ -1,11 +1,18 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
-import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Tag } from 'lucide-react';
+import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Tag, X } from 'lucide-react';
 import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
 import { MATERIAL_PRESETS } from '../data/presets';
-import type { ControlHandle3D, MaterialPreset, Part3DMeshData, StabilityMetrics, ViewportOptions } from '../types/design';
+import type {
+  ControlHandle3D,
+  MaterialPreset,
+  ModuleTierSummary,
+  Part3DMeshData,
+  StabilityMetrics,
+  ViewportOptions,
+} from '../types/design';
 import type { Viewport3DProps } from '../types/ui';
 
 const cobalt = '#2546F0';
@@ -14,6 +21,20 @@ const stabilityColors = { stable: '#15803D', marginal: '#B77908', unstable: '#DC
 const panel = 'rounded border border-swiss-line bg-white/95';
 const directions = { ISO: [1, 0.78, 1.12], FRONT: [0, 0, 1], TOP: [0, 1, 0.00001] } as const;
 type CameraPreset = keyof typeof directions;
+type GizmoAxis = 'free' | 'x' | 'y' | 'z';
+
+const AXIS_SPECS: Array<{
+  axis: 'x' | 'y' | 'z';
+  label: string;
+  color: string;
+  hoverColor: string;
+  dir: [number, number, number];
+  rotation: [number, number, number];
+}> = [
+  { axis: 'x', label: 'X', color: '#EF4444', hoverColor: '#F87171', dir: [1, 0, 0], rotation: [0, 0, -Math.PI / 2] },
+  { axis: 'y', label: 'Y', color: '#16A34A', hoverColor: '#4ADE80', dir: [0, 1, 0], rotation: [0, 0, 0] },
+  { axis: 'z', label: 'Z', color: '#2563EB', hoverColor: '#60A5FA', dir: [0, 0, 1], rotation: [Math.PI / 2, 0, 0] },
+];
 
 const Lighting = memo(function Lighting() {
   return <>
@@ -62,8 +83,20 @@ function CameraRig({
   return <OrbitControls ref={controls} makeDefault enabled={orbitEnabled} enableDamping minDistance={12} maxDistance={20000} />;
 }
 
-function StudioPart({ part, index, material, viewport, step }: {
-  part: Part3DMeshData; index: number; material: MaterialPreset; viewport: ViewportOptions; step: number;
+function StudioPart({
+  part,
+  index,
+  material,
+  viewport,
+  step,
+  activeTier,
+}: {
+  part: Part3DMeshData;
+  index: number;
+  material: MaterialPreset;
+  viewport: ViewportOptions;
+  step: number;
+  activeTier: string | null;
 }) {
   const group = useRef<Group>(null);
   const { invalidate } = useThree();
@@ -76,33 +109,63 @@ function StudioPart({ part, index, material, viewport, step }: {
       invalidate();
     } else pos.copy(target);
   });
+
   const rivet = part.group === 'RIVET';
+  const colorBySize = viewport.showPartLabels && !rivet && Boolean(part.tierColor);
+  const isDimmedByTier = colorBySize && activeTier !== null && part.sizeTier !== activeTier;
+  const isHighlightedTier = colorBySize && activeTier !== null && part.sizeTier === activeTier;
+
   const secondary =
     part.group === 'B' ||
     (part.group === 'STRIP' && part.stepIndex === 2) ||
     (part.group === 'UNIT' && index % 2 === 1);
+
   const tint = useMemo(() => {
     if (rivet) return new Color('#9da5ad');
+    if (colorBySize && part.tierColor) {
+      return new Color(part.tierColor);
+    }
     const mix = part.group === 'UNIT' ? (secondary ? 0.28 : 0) : secondary ? 0.48 : 0;
     return new Color(part.accentTint ?? material.color).lerp(new Color(material.secondaryColor), mix);
-  }, [part.accentTint, part.group, material, secondary, rivet]);
+  }, [part.accentTint, part.tierColor, part.group, material, secondary, rivet, colorBySize]);
+
   const current = viewport.assemblyStep > 0 && viewport.assemblyStep === step;
   const future = viewport.assemblyStep > 0 && step > viewport.assemblyStep;
-  const alpha = future ? 0.12 : viewport.wireframeCompare ? 0.32 : current || rivet ? 1 : material.opacity ?? 1;
+  const alpha = isDimmedByTier
+    ? 0.16
+    : future
+      ? 0.12
+      : viewport.wireframeCompare
+        ? 0.32
+        : current || rivet || colorBySize
+          ? 1
+          : material.opacity ?? 1;
+
+  // Lower metalness slightly during color-coded simulation so metallic materials show distinct colors clearly
+  const metalness = rivet ? 0.94 : colorBySize ? Math.min(material.metalness, 0.22) : material.metalness;
+  const roughness = rivet ? 0.23 : colorBySize ? Math.max(material.roughness, 0.44) : material.roughness;
+
   return <group ref={group}>
     <mesh geometry={part.geometry}>
-      <meshStandardMaterial color={tint} metalness={rivet ? 0.94 : material.metalness}
-        roughness={rivet ? 0.23 : material.roughness} side={DoubleSide} opacity={alpha}
-        emissive={current ? cobalt : '#000000'} emissiveIntensity={0.13}
+      <meshStandardMaterial color={tint} metalness={metalness}
+        roughness={roughness} side={DoubleSide} opacity={alpha}
+        emissive={isHighlightedTier ? tint : current ? cobalt : '#000000'}
+        emissiveIntensity={isHighlightedTier ? 0.2 : 0.13}
         transparent={alpha < 1} depthWrite={alpha === 1} polygonOffset={viewport.wireframeCompare}
         polygonOffsetFactor={1} polygonOffsetUnits={1} />
     </mesh>
     {viewport.wireframeCompare && <mesh geometry={part.geometry} renderOrder={2}>
       <meshBasicMaterial wireframe color={cobalt} transparent opacity={future ? 0.12 : 0.76} depthWrite={false} />
     </mesh>}
-    {viewport.showPartLabels && !rivet && !future && (
+    {viewport.showPartLabels && !rivet && !future && !isDimmedByTier && (
       <Html position={part.centroid} center style={{ pointerEvents: 'none' }}>
-        <span className="whitespace-nowrap rounded border border-[#15803D]/40 bg-white/90 px-1 py-0.5 font-mono text-[9px] font-bold text-[#15803D] shadow-sm">
+        <span
+          className="whitespace-nowrap rounded border bg-white/95 px-1 py-0.5 font-mono text-[9px] font-bold shadow-sm"
+          style={{
+            borderColor: part.tierColor ?? '#15803D',
+            color: part.tierColor ?? '#15803D',
+          }}
+        >
           {part.id}
         </span>
       </Html>
@@ -133,6 +196,8 @@ function Support({ metrics }: { metrics: StabilityMetrics }) {
 
 interface DragState {
   id: string;
+  axis: GizmoAxis;
+  axisVec: Vector3;
   plane: Plane;
   startHit: Vector3;
   startOffset: [number, number, number];
@@ -141,17 +206,22 @@ interface DragState {
 function ControlHandlesLayer({
   handles,
   scale,
+  selectedId,
+  onSelect,
   onDragChange,
   onUpdateControlPoint,
 }: {
   handles: ControlHandle3D[];
   scale: number;
-  onDragChange: (draggingId: string | null) => void;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  onDragChange: (dragging: { id: string; axis: GizmoAxis } | null) => void;
   onUpdateControlPoint: (id: string, offset: { dx: number; dy: number; dz: number }) => void;
 }) {
   const { camera, gl, invalidate } = useThree();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [hoveredAxis, setHoveredAxis] = useState<'x' | 'y' | 'z' | null>(null);
+  const [dragging, setDragging] = useState<{ id: string; axis: GizmoAxis } | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const raycaster = useMemo(() => new Raycaster(), []);
   const ndc = useMemo(() => new Vector2(), []);
@@ -170,18 +240,29 @@ function ControlHandlesLayer({
         const delta = hit.clone().sub(drag.startHit);
         const inv = 1 / Math.max(50, scale);
         const clamp = (v: number) => Math.max(-0.35, Math.min(0.35, Number(v.toFixed(4))));
-        onUpdateControlPoint(drag.id, {
-          dx: clamp(drag.startOffset[0] + delta.x * inv),
-          dy: clamp(drag.startOffset[1] + delta.y * inv),
-          dz: clamp(drag.startOffset[2] + delta.z * inv),
-        });
+
+        if (drag.axis === 'free') {
+          onUpdateControlPoint(drag.id, {
+            dx: clamp(drag.startOffset[0] + delta.x * inv),
+            dy: clamp(drag.startOffset[1] + delta.y * inv),
+            dz: clamp(drag.startOffset[2] + delta.z * inv),
+          });
+        } else {
+          // Project pointer movement strictly onto the active manipulation axis
+          const travel = delta.dot(drag.axisVec) * inv;
+          onUpdateControlPoint(drag.id, {
+            dx: drag.axis === 'x' ? clamp(drag.startOffset[0] + travel) : drag.startOffset[0],
+            dy: drag.axis === 'y' ? clamp(drag.startOffset[1] + travel) : drag.startOffset[1],
+            dz: drag.axis === 'z' ? clamp(drag.startOffset[2] + travel) : drag.startOffset[2],
+          });
+        }
         invalidate();
       }
     }
     function onPointerUp() {
       if (!dragRef.current) return;
       dragRef.current = null;
-      setDraggingId(null);
+      setDragging(null);
       onDragChange(null);
       dom.style.cursor = 'auto';
       invalidate();
@@ -196,35 +277,65 @@ function ControlHandlesLayer({
     };
   }, [camera, gl, hit, invalidate, ndc, onDragChange, onUpdateControlPoint, raycaster, scale]);
 
-  function startDrag(handle: ControlHandle3D, e: ThreeEvent<PointerEvent>) {
+  function startDrag(handle: ControlHandle3D, axis: GizmoAxis, e: ThreeEvent<PointerEvent>) {
     e.stopPropagation();
+    onSelect(handle.id);
     const pos = new Vector3(...handle.position);
-    const camNormal = new Vector3();
-    camera.getWorldDirection(camNormal).negate();
-    const plane = new Plane().setFromNormalAndCoplanarPoint(camNormal, pos);
+    const camDir = new Vector3();
+    camera.getWorldDirection(camDir);
+
+    let axisVec = new Vector3(1, 0, 0);
+    let plane: Plane;
+
+    if (axis === 'free') {
+      plane = new Plane().setFromNormalAndCoplanarPoint(camDir.clone().negate(), pos);
+    } else {
+      axisVec =
+        axis === 'x' ? new Vector3(1, 0, 0) : axis === 'y' ? new Vector3(0, 1, 0) : new Vector3(0, 0, 1);
+      // Build a drag plane containing `axisVec` and facing the camera as directly as possible
+      const side = new Vector3().crossVectors(camDir, axisVec);
+      let planeNormal = new Vector3().crossVectors(axisVec, side);
+      if (planeNormal.lengthSq() < 1e-6) {
+        planeNormal = camDir.clone().negate();
+      } else {
+        planeNormal.normalize();
+      }
+      plane = new Plane().setFromNormalAndCoplanarPoint(planeNormal, pos);
+    }
+
     const startHit = new Vector3();
     if (!e.ray.intersectPlane(plane, startHit)) startHit.copy(pos);
     dragRef.current = {
       id: handle.id,
+      axis,
+      axisVec,
       plane,
       startHit,
       startOffset: [...handle.offset],
     };
-    setDraggingId(handle.id);
-    onDragChange(handle.id);
+    const nextDrag = { id: handle.id, axis };
+    setDragging(nextDrag);
+    onDragChange(nextDrag);
     gl.domElement.style.cursor = 'grabbing';
     invalidate();
   }
 
   const sphereRadius = Math.max(4.6, scale * 0.022);
+  const axisLen = Math.max(36, scale * 0.19);
+  const shaftRadius = Math.max(1.2, sphereRadius * 0.25);
+  const coneRadius = Math.max(3.2, sphereRadius * 0.68);
+  const coneHeight = Math.max(9.5, axisLen * 0.24);
+  const hitRadius = Math.max(5.5, sphereRadius * 1.15);
 
   return (
     <group>
       {handles.map((h) => {
-        const isDragging = draggingId === h.id;
+        const isSelected = selectedId === h.id;
+        const isDragging = dragging?.id === h.id;
         const isHovered = hoveredId === h.id;
         const moved = Math.abs(h.offset[0]) + Math.abs(h.offset[1]) + Math.abs(h.offset[2]) > 0.001;
-        const activeColor = isDragging ? '#EA580C' : moved ? handleOrange : isHovered ? '#3B82F6' : cobalt;
+        const activeColor = isDragging ? '#EA580C' : isSelected ? '#F97316' : moved ? handleOrange : isHovered ? '#3B82F6' : cobalt;
+
         return (
           <group key={h.id}>
             {moved && (
@@ -236,9 +347,11 @@ function ControlHandlesLayer({
                 </mesh>
               </>
             )}
+
+            {/* Central clickable / free-draggable control point sphere */}
             <mesh
               position={h.position}
-              renderOrder={10}
+              renderOrder={11}
               onPointerOver={(e) => {
                 e.stopPropagation();
                 setHoveredId(h.id);
@@ -250,27 +363,99 @@ function ControlHandlesLayer({
                 if (!dragRef.current) gl.domElement.style.cursor = 'auto';
                 invalidate();
               }}
-              onPointerDown={(e) => startDrag(h, e)}
+              onPointerDown={(e) => startDrag(h, 'free', e)}
             >
-              <sphereGeometry args={[sphereRadius * (isDragging ? 1.32 : isHovered ? 1.18 : 1), 20, 16]} />
+              <sphereGeometry args={[sphereRadius * (isDragging ? 1.32 : isSelected || isHovered ? 1.18 : 1), 20, 16]} />
               <meshStandardMaterial
                 color={activeColor}
                 emissive={activeColor}
-                emissiveIntensity={isDragging ? 0.55 : isHovered ? 0.35 : 0.2}
+                emissiveIntensity={isDragging ? 0.55 : isSelected || isHovered ? 0.38 : 0.2}
                 roughness={0.25}
                 metalness={0.1}
                 depthTest={false}
               />
             </mesh>
-            {/* Outer white halo ring for contrast against metal/wood */}
-            <mesh position={h.position} renderOrder={9}>
-              <sphereGeometry args={[sphereRadius * (isDragging ? 1.56 : 1.32), 18, 14]} />
-              <meshBasicMaterial color="#ffffff" transparent opacity={isDragging || isHovered ? 0.5 : 0.28} depthTest={false} />
+
+            {/* Outer halo ring for legibility */}
+            <mesh position={h.position} renderOrder={10}>
+              <sphereGeometry args={[sphereRadius * (isSelected ? 1.55 : isHovered ? 1.35 : 1.26), 18, 14]} />
+              <meshBasicMaterial color="#ffffff" transparent opacity={isSelected ? 0.55 : isHovered ? 0.45 : 0.25} depthTest={false} />
             </mesh>
-            {(isHovered || isDragging) && (
-              <Html position={[h.position[0], h.position[1] + sphereRadius * 2.1, h.position[2]]} center style={{ pointerEvents: 'none' }}>
+
+            {/* 3D RGB XYZ Manipulation Axes shown when this control point is clicked/selected */}
+            {isSelected && (
+              <group position={h.position}>
+                {AXIS_SPECS.map((spec) => {
+                  const axisActive =
+                    (isDragging && dragging?.axis === spec.axis) || hoveredAxis === spec.axis;
+                  const c = axisActive ? spec.hoverColor : spec.color;
+                  const dir = new Vector3(...spec.dir);
+                  const shaftCenter = dir.clone().multiplyScalar(axisLen * 0.5);
+                  const conePos = dir.clone().multiplyScalar(axisLen + coneHeight * 0.45);
+                  const labelPos = dir.clone().multiplyScalar(axisLen + coneHeight + 6);
+
+                  return (
+                    <group key={spec.axis}>
+                      {/* Invisible wider hit cylinder for effortless axis grabbing */}
+                      <mesh
+                        position={dir.clone().multiplyScalar(axisLen * 0.58)}
+                        rotation={spec.rotation}
+                        renderOrder={13}
+                        onPointerOver={(e) => {
+                          e.stopPropagation();
+                          setHoveredAxis(spec.axis);
+                          if (!dragRef.current) gl.domElement.style.cursor = 'pointer';
+                          invalidate();
+                        }}
+                        onPointerOut={() => {
+                          setHoveredAxis((cur) => (cur === spec.axis ? null : cur));
+                          if (!dragRef.current) gl.domElement.style.cursor = 'auto';
+                          invalidate();
+                        }}
+                        onPointerDown={(e) => startDrag(h, spec.axis, e)}
+                      >
+                        <cylinderGeometry args={[hitRadius, hitRadius, axisLen + coneHeight, 10]} />
+                        <meshBasicMaterial transparent opacity={0} depthWrite={false} depthTest={false} />
+                      </mesh>
+
+                      {/* Visible axis shaft */}
+                      <mesh position={shaftCenter} rotation={spec.rotation} renderOrder={12}>
+                        <cylinderGeometry args={[shaftRadius * (axisActive ? 1.45 : 1), shaftRadius * (axisActive ? 1.45 : 1), axisLen, 12]} />
+                        <meshBasicMaterial color={c} depthTest={false} />
+                      </mesh>
+
+                      {/* Visible arrowhead cone */}
+                      <mesh position={conePos} rotation={spec.rotation} renderOrder={12}>
+                        <coneGeometry args={[coneRadius * (axisActive ? 1.25 : 1), coneHeight, 14]} />
+                        <meshBasicMaterial color={c} depthTest={false} />
+                      </mesh>
+
+                      {/* Axis letter badge */}
+                      <Html position={[labelPos.x, labelPos.y, labelPos.z]} center style={{ pointerEvents: 'none' }}>
+                        <span
+                          className="rounded px-1 py-0.2 font-mono text-[9px] font-bold text-white shadow"
+                          style={{ backgroundColor: c }}
+                        >
+                          {spec.label}
+                        </span>
+                      </Html>
+                    </group>
+                  );
+                })}
+              </group>
+            )}
+
+            {(isHovered || isDragging || isSelected) && (
+              <Html position={[h.position[0], h.position[1] + sphereRadius * 2.4, h.position[2]]} center style={{ pointerEvents: 'none' }}>
                 <div className="whitespace-nowrap rounded bg-[#111111]/90 px-2 py-0.5 font-mono text-[10px] text-white shadow">
-                  {h.id} · {h.label} {isDragging ? '（拖动塑形中）' : '（按住拖动）'}
+                  {h.id} · {h.label}
+                  {isDragging
+                    ? dragging?.axis === 'free'
+                      ? '（自由拖动中）'
+                      : `（沿 ${dragging?.axis.toUpperCase()} 轴拖动）`
+                    : isSelected
+                      ? ` (${Math.round(h.offset[0] * scale)}, ${Math.round(h.offset[1] * scale)}, ${Math.round(h.offset[2] * scale)} mm)`
+                      : '（点击展开操控轴）'}
                 </div>
               </Html>
             )}
@@ -278,6 +463,161 @@ function ControlHandlesLayer({
         );
       })}
     </group>
+  );
+}
+
+/**
+ * Right-side vertical column displaying each size tier's color swatch, 2D top-view silhouette,
+ * piece count, and exact dimensions when Part Labels / Size Color Simulation is active.
+ */
+function SizeLegendColumn({
+  tiers,
+  isSelfLock,
+  activeTier,
+  onHoverTier,
+  onToggleTier,
+  onClose,
+}: {
+  tiers: ModuleTierSummary[];
+  isSelfLock: boolean;
+  activeTier: string | null;
+  onHoverTier: (tier: string | null) => void;
+  onToggleTier: (tier: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <aside
+      aria-label="不同尺寸零件顶视图与尺寸"
+      className={panel + ' absolute bottom-14 right-3 top-14 z-10 flex w-[176px] flex-col overflow-hidden shadow-sm'}
+    >
+      <div className="flex items-center justify-between border-b border-swiss-line bg-swiss-paper px-2.5 py-1.5">
+        <div>
+          <p className="text-[11px] font-bold text-swiss-ink">尺寸分色顶视图</p>
+          <p className="font-mono text-[9px] text-swiss-muted">共 {tiers.length} 种规格 · 点选高亮</p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          title="关闭零件分色视图"
+          className="grid h-6 w-6 place-items-center rounded text-swiss-muted hover:bg-swiss-subtle hover:text-swiss-ink"
+        >
+          <X size={13} />
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
+        {tiers.map((tier) => {
+          const w = Math.max(1, tier.widthMm);
+          const h = Math.max(1, tier.heightMm);
+          const pad = Math.max(w, h) * 0.08;
+          const isSelected = activeTier === tier.tier;
+
+          return (
+            <button
+              key={tier.tier}
+              type="button"
+              onMouseEnter={() => onHoverTier(tier.tier)}
+              onMouseLeave={() => onHoverTier(null)}
+              onClick={() => onToggleTier(tier.tier)}
+              className={
+                'block w-full rounded border bg-white p-1.5 text-left transition-all ' +
+                (isSelected ? 'ring-2 ring-offset-1' : 'border-swiss-line hover:border-swiss-ink/40')
+              }
+              style={isSelected ? { borderColor: tier.color, boxShadow: `0 0 0 1px ${tier.color}` } : undefined}
+            >
+              <div className="mb-1 flex items-center justify-between gap-1">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: tier.color }} />
+                  {tier.tier}
+                </span>
+                <span className="rounded bg-swiss-subtle px-1.5 py-0.5 font-mono text-[9px] font-semibold text-swiss-ink">
+                  ×{tier.count} 件
+                </span>
+              </div>
+
+              {/* 2D Top-View CAD Silhouette */}
+              <div className="mb-1.5 grid h-[74px] w-full place-items-center rounded border border-swiss-line/70 bg-[#FAF9F6] p-1">
+                <svg
+                  viewBox={`${-pad} ${-pad} ${w + pad * 2} ${h + pad * 2}`}
+                  className="h-full w-full"
+                  preserveAspectRatio="xMidYMid meet"
+                  role="img"
+                  aria-label={`${tier.tier} 顶视图`}
+                >
+                  <g transform={`translate(0 ${h}) scale(1 -1)`}>
+                    {tier.previewContours.map((poly, idx) => (
+                      <polygon
+                        key={`c-${idx}`}
+                        points={poly.map((p) => `${p.x},${p.y}`).join(' ')}
+                        fill={`${tier.color}28`}
+                        stroke={tier.color}
+                        strokeWidth={1.3}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
+                    {tier.previewHoles.map((hole, idx) => (
+                      <polygon
+                        key={`h-${idx}`}
+                        points={hole.map((p) => `${p.x},${p.y}`).join(' ')}
+                        fill="#FAF9F6"
+                        stroke={tier.color}
+                        strokeWidth={1.0}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
+                    {(tier.previewCircles ?? []).map((circle, idx) => (
+                      <circle
+                        key={`ci-${idx}`}
+                        cx={circle.cx}
+                        cy={circle.cy}
+                        r={circle.r}
+                        fill="#FAF9F6"
+                        stroke={tier.color}
+                        strokeWidth={0.9}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
+                    {tier.previewScores.map((line, idx) => (
+                      <line
+                        key={`s-${idx}`}
+                        x1={line.x1}
+                        y1={line.y1}
+                        x2={line.x2}
+                        y2={line.y2}
+                        stroke="#2563EB"
+                        strokeWidth={0.75}
+                        strokeDasharray="2 1.5"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
+                  </g>
+                </svg>
+              </div>
+
+              <div className="flex flex-col gap-0.5 font-mono text-[9.5px] leading-tight">
+                {isSelfLock ? (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="text-swiss-muted">外径</span>
+                      <strong style={{ color: tier.color }}>Ø {tier.diameterMm} mm</strong>
+                    </div>
+                    <div className="flex items-center justify-between text-swiss-muted">
+                      <span>展开</span>
+                      <span>{tier.widthMm} × {tier.heightMm} mm</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between">
+                    <span className="text-swiss-muted">尺寸</span>
+                    <strong style={{ color: tier.color }}>{tier.widthMm} × {tier.heightMm} mm</strong>
+                  </div>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </aside>
   );
 }
 
@@ -292,13 +632,40 @@ export function Viewport3D({
 }: Viewport3DProps) {
   const [preset, setPreset] = useState<{ name: CameraPreset; seq: number }>({ name: 'ISO', seq: 0 });
   const [expanded, setExpanded] = useState(false);
-  const [draggingCp, setDraggingCp] = useState<string | null>(null);
+  const [selectedCpId, setSelectedCpId] = useState<string | null>(null);
+  const [draggingCp, setDraggingCp] = useState<{ id: string; axis: GizmoAxis } | null>(null);
+  const [hoveredTier, setHoveredTier] = useState<string | null>(null);
+  const [pinnedTier, setPinnedTier] = useState<string | null>(null);
+
   const { stability, assemblySteps, parts3D, controlHandles, moduleTiers } = output;
   const step = assemblySteps.find(s => s.step === viewport.assemblyStep);
   const partSteps = useMemo(() => new Map(assemblySteps.flatMap(s => s.partIds.map(id => [id, s.step] as const))), [assemblySteps]);
   const hasDeformation = state.surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
   const isSelfLock = state.module === 'selfLock';
   const isSelfLockUnit = isSelfLock && state.selfLock.viewMode === 'unit';
+  const activeTier = hoveredTier ?? pinnedTier;
+
+  // Clear selected control point when switching surface or entering single-unit mode
+  useEffect(() => {
+    setSelectedCpId(null);
+  }, [state.surface.type, isSelfLockUnit]);
+
+  // Clear pinned tier when turning off part labels or changing module
+  useEffect(() => {
+    if (!viewport.showPartLabels) {
+      setPinnedTier(null);
+      setHoveredTier(null);
+    }
+  }, [viewport.showPartLabels, state.module]);
+
+  // Escape key dismisses active control-point gizmo
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setSelectedCpId(null);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const bounds = useMemo(() => {
     const box = new Box3();
@@ -312,7 +679,7 @@ export function Viewport3D({
   const cameraResetKey = `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
 
   const rail = [
-    { icon: Tag, label: '零件编号标签（对应激光雕刻）', active: viewport.showPartLabels, click: () => onChangeViewport({ showPartLabels: !viewport.showPartLabels }) },
+    { icon: Tag, label: '零件标签与尺寸分色模拟', active: viewport.showPartLabels, click: () => onChangeViewport({ showPartLabels: !viewport.showPartLabels }) },
     { icon: Move3d, label: '自由塑形操控点', active: !isSelfLockUnit && viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
     { icon: Layers, label: '母曲面线框', active: !isSelfLockUnit && viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
     { icon: Pentagon, label: '支撑范围与重心', active: !isSelfLockUnit && viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
@@ -324,16 +691,32 @@ export function Viewport3D({
     } },
   ];
 
+  const showLegendColumn = viewport.showPartLabels && moduleTiers && moduleTiers.length > 0;
+
   return <section aria-label="三维材料工作台" className="relative h-full min-h-[320px] w-full overflow-hidden bg-[#F7F7F5] font-sans">
-    <Canvas frameloop="demand" dpr={[1, 2]} camera={{ fov: 32, near: 0.5, far: 40000 }}>
+    <Canvas
+      frameloop="demand"
+      dpr={[1, 2]}
+      camera={{ fov: 32, near: 0.5, far: 40000 }}
+      onPointerMissed={() => setSelectedCpId(null)}
+    >
       <color attach="background" args={['#F7F7F5']} />
       <Lighting />
       <CameraRig bounds={bounds} preset={preset} orbitEnabled={!draggingCp} resetKey={cameraResetKey} />
       <Grid args={[stageSize, stageSize]} position-y={-1.5} cellSize={10} sectionSize={50}
         cellThickness={0.45} sectionThickness={0.65} cellColor="#dadbd6" sectionColor="#c5c7c1" fadeDistance={stageSize} />
       <ContactShadows position-y={-0.8} scale={isSelfLockUnit ? 600 : 3200} far={850} blur={1.6} opacity={0.32} resolution={1024} />
-      {parts3D.map((part, idx) => <StudioPart key={part.id} part={part} index={idx} step={partSteps.get(part.id) ?? part.stepIndex}
-        material={MATERIAL_PRESETS[state.material.id]} viewport={viewport} />)}
+      {parts3D.map((part, idx) => (
+        <StudioPart
+          key={part.id}
+          part={part}
+          index={idx}
+          step={partSteps.get(part.id) ?? part.stepIndex}
+          material={MATERIAL_PRESETS[state.material.id]}
+          viewport={viewport}
+          activeTier={activeTier}
+        />
+      ))}
       {!isSelfLockUnit && viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
         <meshBasicMaterial wireframe color={cobalt} transparent opacity={0.18} depthWrite={false} />
       </mesh>}
@@ -342,6 +725,8 @@ export function Viewport3D({
         <ControlHandlesLayer
           handles={controlHandles}
           scale={state.surface.scale}
+          selectedId={selectedCpId}
+          onSelect={setSelectedCpId}
           onDragChange={setDraggingCp}
           onUpdateControlPoint={onUpdateControlPoint}
         />
@@ -376,7 +761,15 @@ export function Viewport3D({
       {!isSelfLockUnit && viewport.showControlPoints && (
         <div className={panel + ' flex items-center gap-1.5 px-2.5 py-1 text-[11px]'}>
           <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
-          <span className="text-swiss-muted">{draggingCp ? `拖动 ${draggingCp} 塑形中…` : '拖动 3D 球形操控点自由塑形'}</span>
+          <span className="text-swiss-muted">
+            {draggingCp
+              ? draggingCp.axis === 'free'
+                ? `自由拖动 ${draggingCp.id} 中…`
+                : `沿 ${draggingCp.axis.toUpperCase()} 轴微调 ${draggingCp.id} 中…`
+              : selectedCpId
+                ? `已选 ${selectedCpId}：拖红 X / 绿 Y / 蓝 Z 操控轴精调`
+                : '点击 3D 控制点展开 XYZ 操控轴'}
+          </span>
           {hasDeformation && (
             <button type="button" onClick={onResetControlPoints}
               className="ml-1 inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1.5 py-0.5 text-[10px] font-semibold text-swiss-ink hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">
@@ -391,6 +784,18 @@ export function Viewport3D({
           className="px-2 py-1.5 hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">{['透视', '正视', '俯视'][i]} {name}</button>)}
       </div>
     </div>
+
+    {/* Right vertical column: Color-coded Top-View & Dimensions per size tier */}
+    {showLegendColumn && (
+      <SizeLegendColumn
+        tiers={moduleTiers!}
+        isSelfLock={isSelfLock}
+        activeTier={pinnedTier}
+        onHoverTier={setHoveredTier}
+        onToggleTier={(t) => setPinnedTier((cur) => (cur === t ? null : t))}
+        onClose={() => onChangeViewport({ showPartLabels: false })}
+      />
+    )}
 
     <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col items-start gap-2">
       {(expanded || step) && <div className={panel + ' pointer-events-auto w-full max-w-sm self-center p-3 text-xs'}>
@@ -422,7 +827,7 @@ export function Viewport3D({
                 {moduleTiers.map(t => (
                   <span key={t.tier} className="inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1 py-0.5 text-[9px]">
                     <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
-                    {t.tier}:Ø{t.diameterMm}×{t.count}
+                    {t.tier}:{isSelfLock ? `Ø${t.diameterMm}` : `${t.widthMm}×${t.heightMm}`}×{t.count}
                   </span>
                 ))}
               </span>

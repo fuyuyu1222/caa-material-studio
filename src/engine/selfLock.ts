@@ -217,54 +217,6 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
       holeRadius = waistRadius * clamp(apertureRatio * 1.38, 0.16, 0.58);
       holes.push(regularPolygon(4, holeRadius, Math.PI / 4, true));
     }
-  } else {
-    // 'hexVortex': 6 chiral swept blades with guaranteed non-overlapping sectors
-    const blades = 6;
-    waistRadius = R * clamp(0.68 - waistCurve * 0.44, 0.30, 0.54);
-    const bladeHalfW = clamp(Math.max(sw * 1.65, R * armWidth * 0.42), sw * 1.6, waistRadius * 0.43);
-    const notchDepth = clamp(2 * bladeHalfW * slitDepth * 1.38, sw * 1.25, bladeHalfW * 0.92);
-    const rSlit = clamp(R * 0.74, waistRadius + sw * 1.5, R * 0.85);
-    const sweep = 0.14; // chiral twist within the 60° sector
-
-    for (let k = 0; k < blades; k++) {
-      const aBase = (Math.PI * 2 * k) / blades;
-      const aBlade = aBase + sweep;
-      const dir = new Vector2(Math.cos(aBlade), Math.sin(aBlade));
-      const perp = new Vector2(-Math.sin(aBlade), Math.cos(aBlade));
-
-      // Leading root -> swept leading edge -> blade tip
-      const pRootL = dir.clone().multiplyScalar(waistRadius * 1.04).addScaledVector(perp, -bladeHalfW * 0.88);
-      const pLeadMid = dir.clone().multiplyScalar(R * 0.74).addScaledVector(perp, -bladeHalfW * 0.78);
-      const pTipL = dir.clone().multiplyScalar(R * 0.97).addScaledVector(perp, -bladeHalfW * 0.42);
-      const pTip = dir.clone().multiplyScalar(R * 1.02).addScaledVector(perp, bladeHalfW * 0.12);
-      const pTipR = dir.clone().multiplyScalar(R * 0.95).addScaledVector(perp, bladeHalfW * 0.76);
-
-      // Trailing edge with chiral interlocking hook slit
-      const pSlitA = dir.clone().multiplyScalar(rSlit + sw * 0.5).addScaledVector(perp, bladeHalfW * 0.86);
-      const pSlitInA = pSlitA.clone().addScaledVector(perp, -notchDepth);
-      const pSlitInB = dir.clone().multiplyScalar(rSlit - sw * 0.5).addScaledVector(perp, bladeHalfW * 0.86 - notchDepth);
-      const pSlitB = dir.clone().multiplyScalar(rSlit - sw * 0.5).addScaledVector(perp, bladeHalfW * 0.90);
-      const pRootR = dir.clone().multiplyScalar(waistRadius * 1.04).addScaledVector(perp, bladeHalfW * 0.92);
-
-      outer.push(
-        pRootL, pLeadMid, pTipL, pTip, pTipR,
-        pSlitA, pSlitInA, pSlitInB, pSlitB, pRootR,
-      );
-
-      // Concave valley between blades
-      const aValley = aBase + sweep + Math.PI / blades;
-      outer.push(polar(waistRadius * 0.94, aValley));
-
-      // Radial score crease along blade spine
-      const sc0 = dir.clone().multiplyScalar(waistRadius * 0.82);
-      const sc1 = dir.clone().multiplyScalar(R * 0.86);
-      scores.push({ x1: sc0.x, y1: sc0.y, x2: sc1.x, y2: sc1.y });
-    }
-
-    if (apertureRatio > 0.04) {
-      holeRadius = waistRadius * clamp(apertureRatio * 1.42, 0.16, 0.58);
-      holes.push(regularPolygon(6, holeRadius, 0, true));
-    }
   }
 
   if (signedArea(outer) < 0) outer.reverse();
@@ -567,15 +519,15 @@ function resolveBalancedCounts(
  * Generates self-interlocking modular units:
  * - viewMode === 'unit': Single sculptural module prototype centered at origin for form-finding.
  * - viewMode === 'surface': Connected manifold mesh (triangular bipartite for tripodShell,
- *   quad checkerboard for crossLattice, 6-valent reciprocal lattice for hexVortex) quantized
- *   into 3–5 standardized fabrication sizes (M1..Mk) with surface-conforming interlocking geometry.
+ *   quad checkerboard for crossLattice) quantized into 3–5 standardized fabrication sizes
+ *   (M1..Mk) with surface-conforming interlocking geometry.
  */
 export function generateSelfLock(
   state: DesignState,
   evaluator: SurfaceEvaluator = createSurfaceEvaluator(state.surface),
 ): SelfLockGenerationResult {
   const cfg = state.selfLock;
-  const pattern: SelfLockPattern = cfg.pattern || 'tripodShell';
+  const pattern: SelfLockPattern = cfg.pattern === 'crossLattice' ? 'crossLattice' : 'tripodShell';
   const viewMode = cfg.viewMode === 'unit' ? 'unit' : 'surface';
   const armWidth = bounded(cfg.armWidth, 0.18, 0.42, 0.28);
   const waistCurve = bounded(cfg.waistCurve, 0.28, 0.72, 0.46);
@@ -616,6 +568,8 @@ export function generateSelfLock(
     const geom = thickenSheet(vertices3D, faces, thickness, false);
     const part3D = meshPart(id, 'UNIT', 1, geom);
     part3D.label = `${id} · Ø${diameterMm}mm`;
+    part3D.sizeTier = 'M1';
+    part3D.tierColor = TIER_COLORS[0];
     part3D.explodeDir = [0, 1, 0];
 
     return {
@@ -625,8 +579,14 @@ export function generateSelfLock(
         {
           tier: 'M1',
           diameterMm,
+          widthMm: Number(part2D.width.toFixed(1)),
+          heightMm: Number(part2D.height.toFixed(1)),
           count: 1,
           color: TIER_COLORS[0],
+          previewContours: part2D.cutPolygons,
+          previewHoles: part2D.cutHoles,
+          previewCircles: part2D.cutCircles,
+          previewScores: part2D.scoreLines,
         },
       ],
     };
@@ -790,68 +750,6 @@ export function generateSelfLock(
         });
       }
     }
-  } else {
-    // 'hexVortex': 6-valent staggered triangular lattice for reciprocal vortex interlocking
-    const vMargin = periodicV ? 0 : 0.05;
-    const vSpan = 1 - 2 * vMargin;
-    const uMargin = periodicU ? 0 : 0.04;
-    const uSpan = 1 - 2 * uMargin;
-
-    const nodeUV = (i: number, j: number): [number, number] => {
-      const shift = (((j % 2) + 2) % 2) * 0.5;
-      const u = periodicU ? (i + shift) / nu : uMargin + ((i + shift) / (nu + 0.5)) * uSpan;
-      const v = periodicV ? (j + 0.5) / nv : vMargin + ((j + 0.5) / nv) * vSpan;
-      return [u, v];
-    };
-
-    for (let j = 0; j < nv; j++) {
-      for (let i = 0; i < nu; i++) {
-        const [uC, vC] = nodeUV(i, j);
-        const centerSample = sampleExt(uC, vC);
-        const odd = j % 2 === 1;
-        const neighborOffsets: [number, number][] = odd
-          ? [[1, 0], [1, 1], [0, 1], [-1, 0], [0, -1], [1, -1]]
-          : [[1, 0], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1]];
-
-        const midpoints = neighborOffsets.map(([di, dj]) => {
-          const [un, vn] = nodeUV(i + di, j + dj);
-          const pn = sampleExt(un, vn, centerSample.normal).pos;
-          return centerSample.pos.clone().add(pn).multiplyScalar(0.5);
-        });
-        const dists = midpoints.map((m) => m.distanceTo(centerSample.pos));
-        const maxD = Math.max(...dists);
-        const meanD = dists.reduce((s, d) => s + d, 0) / dists.length;
-        const idealRadius = Math.max(10, (0.3 * meanD + 0.7 * maxD) * 1.24 * unitScale);
-
-        const tangentU = centerSample.du.clone().normalize();
-        if (tangentU.lengthSq() < 1e-8) tangentU.set(1, 0, 0);
-        const tangentV = new Vector3().crossVectors(centerSample.normal, tangentU).normalize();
-        const orthoU = new Vector3().crossVectors(tangentV, centerSample.normal).normalize();
-
-        const alpha = alignAngleToTargets(centerSample.pos, orthoU, tangentV, midpoints, 6);
-        const cA = Math.cos(alpha), sA = Math.sin(alpha);
-        const axisX = orthoU.clone().multiplyScalar(cA).addScaledVector(tangentV, sA);
-        const axisY = orthoU.clone().multiplyScalar(-sA).addScaledVector(tangentV, cA);
-
-        const triColor = (i + 2 * j) % 3;
-        cells.push({
-          u: uC,
-          v: vC,
-          pos: centerSample.pos,
-          normal: centerSample.normal,
-          axisX,
-          axisY,
-          duVec: centerSample.du,
-          dvVec: centerSample.dv,
-          idealRadius,
-          parity: triColor,
-          layerOffsetSign: triColor === 0 ? 1 : triColor === 1 ? 0 : -1,
-          rowOrder: j,
-          colOrder: i,
-          neighborCount: 6,
-        });
-      }
-    }
   }
 
   // Quantize all surface cells into 3–5 standardized fabrication diameters (M1..Mk)
@@ -879,6 +777,7 @@ export function generateSelfLock(
   const parts3D: Part3DMeshData[] = [];
   const tierCounts = new Array<number>(tierRadii.length).fill(0);
   const tierRunningIndex = new Array<number>(tierRadii.length).fill(0);
+  const tierRepresentative2D = new Array<LaserPart2D | undefined>(tierRadii.length);
 
   // Order cells cleanly by row & column so assembly IDs flow naturally across the shell
   const orderedIndices = cells
@@ -891,6 +790,7 @@ export function generateSelfLock(
     const cell = cells[idx];
     const tierIdx = assignments[idx];
     const tierName = `M${tierIdx + 1}`;
+    const tierColor = TIER_COLORS[tierIdx % TIER_COLORS.length];
     const diameterMm = tierDiametersMm[tierIdx];
     const tierR = tierRadii[tierIdx];
     tierCounts[tierIdx]++;
@@ -904,6 +804,7 @@ export function generateSelfLock(
 
     // 1) Flat 1:1 laser cutting part with crisp ASCII engraving (e.g. M1-01 / D48)
     const part2D = buildLaserUnitPart(id, diameterMm, stepIndex, spec);
+    if (!tierRepresentative2D[tierIdx]) tierRepresentative2D[tierIdx] = part2D;
     parts2D.push(part2D);
 
     // 2) Surface-conforming 3D curved/arched unit mesh so arms genuinely hug curvature & lock into neighbors
@@ -948,6 +849,8 @@ export function generateSelfLock(
     const geom = thickenSheet(vertices3D, triangulated.faces, thickness, false);
     const part3D = meshPart(id, 'UNIT', stepIndex, geom);
     part3D.label = `${id} · Ø${diameterMm}mm`;
+    part3D.sizeTier = tierName;
+    part3D.tierColor = tierColor;
     part3D.explodeDir = cell.normal
       .clone()
       .multiplyScalar(0.85)
@@ -957,12 +860,21 @@ export function generateSelfLock(
     parts3D.push(part3D);
   }
 
-  const moduleTiers: ModuleTierSummary[] = tierDiametersMm.map((diameterMm, i) => ({
-    tier: `M${i + 1}`,
-    diameterMm,
-    count: tierCounts[i],
-    color: TIER_COLORS[i % TIER_COLORS.length],
-  }));
+  const moduleTiers: ModuleTierSummary[] = tierDiametersMm.map((diameterMm, i) => {
+    const rep = tierRepresentative2D[i];
+    return {
+      tier: `M${i + 1}`,
+      diameterMm,
+      widthMm: Number((rep?.width ?? diameterMm).toFixed(1)),
+      heightMm: Number((rep?.height ?? diameterMm).toFixed(1)),
+      count: tierCounts[i],
+      color: TIER_COLORS[i % TIER_COLORS.length],
+      previewContours: rep?.cutPolygons ?? [],
+      previewHoles: rep?.cutHoles ?? [],
+      previewCircles: rep?.cutCircles ?? [],
+      previewScores: rep?.scoreLines ?? [],
+    };
+  });
 
   return { parts2D, parts3D, moduleTiers };
 }

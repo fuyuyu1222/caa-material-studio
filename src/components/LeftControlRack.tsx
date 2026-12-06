@@ -185,8 +185,8 @@ export function LeftControlRack(props: LeftControlRackProps) {
         </div>
 
         <fieldset className="mb-2">
-          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">自锁单元结构（3 种）</legend>
-          <div className="grid grid-cols-3 gap-1">
+          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">自锁单元结构（2 种）</legend>
+          <div className="grid grid-cols-2 gap-1.5">
             {SELFLOCK_PATTERN_PRESETS.map(p => (
               <button type="button" key={p.id} aria-pressed={selfLock.pattern === p.id}
                 className={pill + 'text-center ' + (selfLock.pattern === p.id ? selected : idle)}

@@ -45,7 +45,7 @@ const rules: Record<string, Rule> = {
   id: Object.keys(MATERIAL_PRESETS),
   'weaving.pattern': ['plain', 'twill', 'bias'],
   'interlocking.pattern': ['waffle', 'diagrid', 'waveMortise', 'radial'],
-  'selfLock.pattern': ['tripodShell', 'crossLattice', 'hexVortex'],
+  'selfLock.pattern': ['tripodShell', 'crossLattice'],
   'selfLock.viewMode': ['unit', 'surface'],
   cutoutPattern: ['diamond', 'slitLattice', 'hexCell', 'chevron'],
   scale: [180, 450], widthRatio: [0.25, 1.2], heightScale: [0.5, 1.8],
@@ -166,7 +166,7 @@ const materialWords: [RegExp, MaterialId][] = [
   [/卡纸|纸板|cardboard|cardstock/i, 'cardboard'], [/亚克力|acrylic|pmma/i, 'acrylic'],
 ];
 const moduleWords: [RegExp, ModuleType][] = [
-  [/自锁|三爪|十字星|六瓣|互承|self.?lock|tripod|modular/i, 'selfLock'],
+  [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
   [/互锁|肋片|华夫|菱格|斜交|波浪榫|榫卯|放射环|interlock|waffle|diagrid|mortise|radial/i, 'interlocking'],
   [/编织|斜纹|平纹|weav|twill|bias/i, 'weaving'],
   [/切割折叠|切折|折纸|折面|蜂巢|拉花|百叶|镂空|kirigami|origami|pleat/i, 'kirigami'],
@@ -245,8 +245,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   // Sub-pattern recognition for all modules
   const selfPattern: SelfLockPattern | undefined =
     /三爪|弧拱|tripod/i.test(prompt) ? 'tripodShell'
-      : /十字|星环|cross/i.test(prompt) ? 'crossLattice'
-        : /六瓣|旋锁|互承|vortex|reciprocal/i.test(prompt) ? 'hexVortex' : undefined;
+      : /十字|星环|cross/i.test(prompt) ? 'crossLattice' : undefined;
   if (selfPattern) {
     patch.module = 'selfLock';
     patch.selfLock = { ...patch.selfLock, pattern: selfPattern };

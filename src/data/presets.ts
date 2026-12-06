@@ -149,7 +149,6 @@ export const INTERLOCKING_PATTERN_PRESETS: Array<{ id: InterlockingPattern; name
 export const SELFLOCK_PATTERN_PRESETS: Array<{ id: SelfLockPattern; nameZh: string; nameEn: string }> = [
   { id: 'tripodShell', nameZh: '三爪弧拱自锁', nameEn: 'Tripod Shell' },
   { id: 'crossLattice', nameZh: '十字星环自锁', nameEn: 'Cross Lock' },
-  { id: 'hexVortex', nameZh: '六瓣互承旋锁', nameEn: 'Reciprocal Hex' },
 ];
 
 export const LASER_BED_PRESETS = [
@@ -221,7 +220,7 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('波浪榫卯 · 双曲面插接屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveMortise' }),
   recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell' }),
   recipe('交织鞍脊 · 胡桃木斜编曲面', 'saddle', 'weaving', 'walnut'),
-  recipe('互承旋锁 · 莫比乌斯六瓣自锁', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'hexVortex', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),
+  recipe('十字星环 · 莫比乌斯自锁壳体', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'crossLattice', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),
 ];
 
 export const DEFAULT_DESIGN_STATE = WORKSHOP_RECIPES[0];
