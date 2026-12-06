@@ -23,7 +23,7 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '三爪弧拱自锁环面', '菱格斜交桦木拱门', '波浪榫卯双曲面', '莫比乌斯蜂巢切折',
+  '三爪弧拱自锁环面', '斜交华夫格桦木拱门', '正交华夫格双曲面', '莫比乌斯蜂巢切折',
   '对比3种结构方案', '换成1.5mm桦木板并加固',
 ].map(prompt => ({ label: prompt, prompt }));
 
@@ -44,7 +44,7 @@ const rules: Record<string, Rule> = {
   type: SURFACE_PRESETS.map(p => p.type),
   id: Object.keys(MATERIAL_PRESETS),
   'weaving.pattern': ['plain', 'twill', 'bias'],
-  'interlocking.pattern': ['waffle', 'diagrid', 'waveMortise', 'radial'],
+  'interlocking.pattern': ['waffle', 'diagrid'],
   'selfLock.pattern': ['tripodShell', 'crossLattice'],
   'selfLock.viewMode': ['unit', 'surface'],
   cutoutPattern: ['diamond', 'slitLattice', 'hexCell', 'chevron'],
@@ -167,7 +167,7 @@ const materialWords: [RegExp, MaterialId][] = [
 ];
 const moduleWords: [RegExp, ModuleType][] = [
   [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
-  [/互锁|肋片|华夫|菱格|斜交|波浪榫|榫卯|放射环|interlock|waffle|diagrid|mortise|radial/i, 'interlocking'],
+  [/互锁|肋片|华夫|斜交|菱格|interlock|waffle|diagrid/i, 'interlocking'],
   [/编织|斜纹|平纹|weav|twill|bias/i, 'weaving'],
   [/切割折叠|切折|折纸|折面|蜂巢|拉花|百叶|镂空|kirigami|origami|pleat/i, 'kirigami'],
 ];
@@ -191,8 +191,8 @@ function proposals(patch: Patch): DesignVariantProposal[] {
       },
     },
     {
-      name: '菱格斜交肋',
-      tagline: '45° 斜交网格肋片对插，侧光下形成密集菱形光影渐变。',
+      name: '斜交华夫格',
+      tagline: '45° 斜交华夫格肋片对插，侧光下形成密集菱形光影渐变。',
       patch: {
         ...patch,
         module: 'interlocking',
@@ -260,10 +260,8 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   }
 
   const interPattern: InterlockingPattern | undefined =
-    /菱格|斜交|diagrid/i.test(prompt) ? 'diagrid'
-      : /波浪榫|榫卯|腰圆|waveMortise|mortise/i.test(prompt) ? 'waveMortise'
-        : /放射|环肋|radial/i.test(prompt) ? 'radial'
-          : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
+    /斜交|菱格|diagrid/i.test(prompt) ? 'diagrid'
+      : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
   if (interPattern) {
     patch.module = 'interlocking';
     patch.interlocking = { ...patch.interlocking, pattern: interPattern };
@@ -305,7 +303,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，也可直接在 3D 视口拖动操控点塑形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
   if (comparison.test(prompt)) return {
-    reply: '在同一张母曲面上比较三种代表结构：三爪自锁单元、45° 菱格斜交肋与六角蜂巢切折。点选卡片即可实时试做。',
+    reply: '在同一张母曲面上比较三种代表结构：三爪自锁单元、45° 斜交华夫格与六角蜂巢切折。点选卡片即可实时试做。',
     craftAdvice, variants: proposals(safe), engineSource: 'local',
   };
   const summary = edits.join('、');

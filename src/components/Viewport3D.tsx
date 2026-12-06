@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
-import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Tag, X } from 'lucide-react';
+import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
 import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
 import { MATERIAL_PRESETS } from '../data/presets';
@@ -467,12 +467,64 @@ function ControlHandlesLayer({
 }
 
 /**
+ * Architectural 3D bounding-box dimension guide (W × H × D mm) rendered around the model.
+ */
+function DimensionBox3D({ bounds, boundingBoxMm }: { bounds: Box3; boundingBoxMm: [number, number, number] }) {
+  if (bounds.isEmpty()) return null;
+  const { min, max } = bounds;
+  const [w, h, d] = boundingBoxMm.map(n => Math.round(n));
+  const maxDim = Math.max(w, h, d, 40);
+  const gap = Math.max(8, maxDim * 0.06);
+  const tick = Math.max(3, maxDim * 0.022);
+  const lineCol = '#2546F0';
+
+  const yFloor = Math.max(0.4, min.y + 0.4);
+  const zFront = max.z + gap;
+  const xRight = max.x + gap;
+
+  return (
+    <group>
+      {/* X Width line (front-bottom) */}
+      <Line points={[[min.x, yFloor, zFront], [max.x, yFloor, zFront]]} color={lineCol} lineWidth={1.4} />
+      <Line points={[[min.x, yFloor, zFront - tick], [min.x, yFloor, zFront + tick]]} color={lineCol} lineWidth={1.4} />
+      <Line points={[[max.x, yFloor, zFront - tick], [max.x, yFloor, zFront + tick]]} color={lineCol} lineWidth={1.4} />
+      <Html position={[(min.x + max.x) / 2, yFloor, zFront + tick * 1.4]} center style={{ pointerEvents: 'none' }}>
+        <span className="whitespace-nowrap rounded border border-swiss-cobalt/40 bg-white/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-swiss-cobalt shadow-sm">
+          宽 {w} mm
+        </span>
+      </Html>
+
+      {/* Z Depth line (right-bottom) */}
+      <Line points={[[xRight, yFloor, min.z], [xRight, yFloor, max.z]]} color={lineCol} lineWidth={1.4} />
+      <Line points={[[xRight - tick, yFloor, min.z], [xRight + tick, yFloor, min.z]]} color={lineCol} lineWidth={1.4} />
+      <Line points={[[xRight - tick, yFloor, max.z], [xRight + tick, yFloor, max.z]]} color={lineCol} lineWidth={1.4} />
+      <Html position={[xRight + tick * 1.6, yFloor, (min.z + max.z) / 2]} center style={{ pointerEvents: 'none' }}>
+        <span className="whitespace-nowrap rounded border border-swiss-cobalt/40 bg-white/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-swiss-cobalt shadow-sm">
+          深 {d} mm
+        </span>
+      </Html>
+
+      {/* Y Height line (right-front vertical) */}
+      <Line points={[[xRight, min.y, max.z], [xRight, max.y, max.z]]} color="#111111" lineWidth={1.4} />
+      <Line points={[[xRight - tick, min.y, max.z], [xRight + tick, min.y, max.z]]} color="#111111" lineWidth={1.4} />
+      <Line points={[[xRight - tick, max.y, max.z], [xRight + tick, max.y, max.z]]} color="#111111" lineWidth={1.4} />
+      <Html position={[xRight + tick * 1.6, (min.y + max.y) / 2, max.z]} center style={{ pointerEvents: 'none' }}>
+        <span className="whitespace-nowrap rounded border border-swiss-line bg-white/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-swiss-ink shadow-sm">
+          高 {h} mm
+        </span>
+      </Html>
+    </group>
+  );
+}
+
+/**
  * Right-side vertical column displaying each size tier's color swatch, 2D top-view silhouette,
  * piece count, and exact dimensions when Part Labels / Size Color Simulation is active.
  */
 function SizeLegendColumn({
   tiers,
   isSelfLock,
+  boundingBoxMm,
   activeTier,
   onHoverTier,
   onToggleTier,
@@ -480,6 +532,7 @@ function SizeLegendColumn({
 }: {
   tiers: ModuleTierSummary[];
   isSelfLock: boolean;
+  boundingBoxMm: [number, number, number];
   activeTier: string | null;
   onHoverTier: (tier: string | null) => void;
   onToggleTier: (tier: string) => void;
@@ -494,6 +547,9 @@ function SizeLegendColumn({
         <div>
           <p className="text-[11px] font-bold text-swiss-ink">尺寸分色顶视图</p>
           <p className="font-mono text-[9px] text-swiss-muted">共 {tiers.length} 种规格 · 点选高亮</p>
+          <p className="mt-0.5 font-mono text-[9px] font-semibold text-swiss-cobalt">
+            整体 {boundingBoxMm.map(n => Math.round(n)).join('×')} mm
+          </p>
         </div>
         <button
           type="button"
@@ -632,12 +688,14 @@ export function Viewport3D({
 }: Viewport3DProps) {
   const [preset, setPreset] = useState<{ name: CameraPreset; seq: number }>({ name: 'ISO', seq: 0 });
   const [expanded, setExpanded] = useState(false);
+  const [showDimensions, setShowDimensions] = useState(true);
   const [selectedCpId, setSelectedCpId] = useState<string | null>(null);
   const [draggingCp, setDraggingCp] = useState<{ id: string; axis: GizmoAxis } | null>(null);
   const [hoveredTier, setHoveredTier] = useState<string | null>(null);
   const [pinnedTier, setPinnedTier] = useState<string | null>(null);
 
   const { stability, assemblySteps, parts3D, controlHandles, moduleTiers } = output;
+  const [bbW, bbH, bbD] = stability.boundingBoxMm.map(n => Math.round(n));
   const step = assemblySteps.find(s => s.step === viewport.assemblyStep);
   const partSteps = useMemo(() => new Map(assemblySteps.flatMap(s => s.partIds.map(id => [id, s.step] as const))), [assemblySteps]);
   const hasDeformation = state.surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
@@ -680,6 +738,7 @@ export function Viewport3D({
 
   const rail = [
     { icon: Tag, label: '零件标签与尺寸分色模拟', active: viewport.showPartLabels, click: () => onChangeViewport({ showPartLabels: !viewport.showPartLabels }) },
+    { icon: Ruler, label: '3D 整体尺寸标尺', active: showDimensions, click: () => setShowDimensions(v => !v) },
     { icon: Move3d, label: '自由塑形操控点', active: !isSelfLockUnit && viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
     { icon: Layers, label: '母曲面线框', active: !isSelfLockUnit && viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
     { icon: Pentagon, label: '支撑范围与重心', active: !isSelfLockUnit && viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
@@ -717,6 +776,7 @@ export function Viewport3D({
           activeTier={activeTier}
         />
       ))}
+      {showDimensions && <DimensionBox3D bounds={bounds} boundingBoxMm={stability.boundingBoxMm} />}
       {!isSelfLockUnit && viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
         <meshBasicMaterial wireframe color={cobalt} transparent opacity={0.18} depthWrite={false} />
       </mesh>}
@@ -790,6 +850,7 @@ export function Viewport3D({
       <SizeLegendColumn
         tiers={moduleTiers!}
         isSelfLock={isSelfLock}
+        boundingBoxMm={stability.boundingBoxMm}
         activeTier={pinnedTier}
         onHoverTier={setHoveredTier}
         onToggleTier={(t) => setPinnedTier((cur) => (cur === t ? null : t))}
@@ -807,33 +868,69 @@ export function Viewport3D({
           <input aria-label="爆炸间距" className="swiss-slider" type="range" min={0} max={1} step={0.01}
             value={viewport.explodedFactor} onChange={e => onChangeViewport({ explodedFactor: Number(e.target.value) })} /></label>
       </div>}
-      <div className={panel + ' flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 text-[10px]'}>
-        {isSelfLockUnit ? (
-          <>
-            <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
-            <strong>单模块原型打样</strong>
-            <span className="font-mono">{stability.boundingBoxMm.map(n => Math.round(n)).join(' × ')} mm</span>
-            <span className="text-swiss-muted">调整单件臂宽 / 收弧 / 弧拱 / 卡槽后，点击「② 曲面构成」自动互锁成面</span>
-          </>
-        ) : (
-          <>
-            <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
-            <strong>{stability.verdictZh}</strong>
-            <span className="font-mono">{stability.boundingBoxMm.map(n => Math.round(n)).join(' × ')} mm</span>
-            <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>
-            <span className="font-mono">支撑 {stability.supportAreaCm2.toFixed(1)} cm²</span>
-            {moduleTiers && moduleTiers.length > 0 && (
-              <span className="inline-flex flex-wrap items-center gap-1 border-l border-swiss-line pl-2 font-mono">
-                {moduleTiers.map(t => (
-                  <span key={t.tier} className="inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1 py-0.5 text-[9px]">
-                    <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
-                    {t.tier}:{isSelfLock ? `Ø${t.diameterMm}` : `${t.widthMm}×${t.heightMm}`}×{t.count}
-                  </span>
-                ))}
-              </span>
-            )}
-          </>
-        )}
+
+      <div className="flex max-w-full flex-wrap items-center gap-2">
+        {/* Interactive Overall Dimension Parameter Pill right inside the 3D Preview */}
+        <div className={panel + ' pointer-events-auto flex flex-wrap items-center gap-2 px-2.5 py-1.5 text-[10px] shadow-sm'}>
+          <label className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1 font-semibold text-swiss-ink">
+              <Ruler size={12} className="text-swiss-cobalt" />
+              整体尺寸
+            </span>
+            <input
+              type="range"
+              aria-label="整体尺寸"
+              className="swiss-slider w-24"
+              min={180}
+              max={450}
+              step={1}
+              value={state.surface.scale}
+              onChange={(e) => onPatchState({ surface: { scale: e.currentTarget.valueAsNumber } })}
+            />
+            <span className="min-w-[2.9rem] text-right font-mono font-bold tabular-nums text-swiss-cobalt">
+              {Math.round(state.surface.scale)} mm
+            </span>
+          </label>
+          <span className="border-l border-swiss-line pl-2 font-mono text-swiss-ink">
+            宽 {bbW} × 高 {bbH} × 深 {bbD} mm
+          </span>
+          <button
+            type="button"
+            aria-pressed={showDimensions}
+            onClick={() => setShowDimensions(v => !v)}
+            className={'rounded border px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors ' + (showDimensions ? 'border-swiss-cobalt bg-swiss-cobaltSoft text-swiss-cobalt' : 'border-swiss-line text-swiss-muted hover:border-swiss-cobalt')}
+          >
+            3D 标尺
+          </button>
+        </div>
+
+        {/* Stability & Part Summary Bar */}
+        <div className={panel + ' pointer-events-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 text-[10px]'}>
+          {isSelfLockUnit ? (
+            <>
+              <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
+              <strong>单模块原型打样</strong>
+              <span className="text-swiss-muted">调好单件参数后点击「② 曲面构成」自动互锁成面</span>
+            </>
+          ) : (
+            <>
+              <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
+              <strong>{stability.verdictZh}</strong>
+              <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>
+              <span className="font-mono">支撑 {stability.supportAreaCm2.toFixed(1)} cm²</span>
+              {moduleTiers && moduleTiers.length > 0 && (
+                <span className="inline-flex flex-wrap items-center gap-1 border-l border-swiss-line pl-2 font-mono">
+                  {moduleTiers.map(t => (
+                    <span key={t.tier} className="inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1 py-0.5 text-[9px]">
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
+                      {t.tier}:{isSelfLock ? `Ø${t.diameterMm}` : `${t.widthMm}×${t.heightMm}`}×{t.count}
+                    </span>
+                  ))}
+                </span>
+              )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   </section>;

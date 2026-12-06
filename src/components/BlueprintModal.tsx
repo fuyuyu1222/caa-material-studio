@@ -9,7 +9,7 @@ const layers = ['CUT', 'SCORE', 'ENGRAVE'] as const;
 const button = 'rounded border border-swiss-line bg-white px-3 py-1.5 hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-40';
 const iconButton = button + ' grid h-8 w-8 place-items-center !p-0';
 
-function Inspector({ output, state, onClose, onExportDXF, onExportSVG }: BlueprintModalProps) {
+function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExportSVG }: BlueprintModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [selectedSheet, setSheet] = useState(0);
@@ -18,6 +18,7 @@ function Inspector({ output, state, onClose, onExportDXF, onExportSVG }: Bluepri
   const [visible, setVisible] = useState({ CUT: true, SCORE: true, ENGRAVE: true });
   const layout = output.nestedLayout;
   const { bedWidth, bedHeight, sheetCount, overflowParts } = layout;
+  const [bbW, bbH, bbD] = output.stability.boundingBoxMm.map(n => Math.round(n));
   const sheet = Math.min(selectedSheet, Math.max(0, sheetCount - 1));
   const placements = useMemo(() => layout.placements.filter(p => p.sheetIndex === sheet)
     .map(p => ({ part: p.part, drawing: placedLaserGeometry(p) })), [layout.placements, sheet]);
@@ -45,8 +46,16 @@ function Inspector({ output, state, onClose, onExportDXF, onExportSVG }: Bluepri
     className="m-auto h-[92dvh] max-h-[96dvh] w-[96vw] max-w-[1440px] overflow-hidden rounded-md border border-swiss-line bg-white p-0 text-swiss-ink backdrop:bg-black/25">
     <div className="flex h-full flex-col font-sans text-xs">
       <header className="flex items-center justify-between gap-4 border-b border-swiss-line px-5 py-4">
-        <div><h2 id="blueprint-heading" className="text-xl font-semibold tracking-tight">激光展开图 / Blueprint</h2>
-          <p className="mt-1 text-swiss-muted">{state.title} · {bedWidth} × {bedHeight} mm</p></div>
+        <div>
+          <h2 id="blueprint-heading" className="text-xl font-semibold tracking-tight">激光展开图 / Blueprint</h2>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-swiss-muted">
+            <span>{state.title}</span>
+            <span>·</span>
+            <span className="font-mono font-semibold text-swiss-ink">整体尺寸 {bbW} × {bbH} × {bbD} mm</span>
+            <span>·</span>
+            <span className="font-mono">板幅 {bedWidth} × {bedHeight} mm</span>
+          </p>
+        </div>
         <button className={iconButton} aria-label="关闭蓝图" onClick={onClose}><X size={16} /></button>
       </header>
       {overflowParts.length > 0 && <div role="alert" className="flex max-h-20 gap-2 overflow-auto border-b border-amber-200 bg-amber-50 px-5 py-2 text-amber-900">
@@ -76,6 +85,24 @@ function Inspector({ output, state, onClose, onExportDXF, onExportSVG }: Bluepri
             className={'shrink-0 rounded border px-3 py-1.5 font-mono ' + (i === sheet ? 'border-swiss-cobalt bg-swiss-cobalt text-white' : 'border-swiss-line')}
             onClick={() => { setSheet(i); setPart(''); fit(); }}>Sheet {i + 1}</button>)}
         </div>
+        {onPatchState && (
+          <label className="flex items-center gap-2 rounded border border-swiss-line bg-swiss-paper px-2.5 py-1 text-[11px]">
+            <span className="shrink-0 font-semibold text-swiss-ink">整体尺寸</span>
+            <input
+              type="range"
+              aria-label="整体尺寸"
+              className="swiss-slider w-28"
+              min={180}
+              max={450}
+              step={1}
+              value={state.surface.scale}
+              onChange={(e) => onPatchState({ surface: { scale: e.currentTarget.valueAsNumber } })}
+            />
+            <span className="min-w-[3.4rem] text-right font-mono text-[11px] font-semibold tabular-nums text-swiss-cobalt">
+              {Math.round(state.surface.scale)} mm
+            </span>
+          </label>
+        )}
         <div className="flex gap-1" role="group" aria-label="预览图层">
           {layers.map(layer => <button key={layer} aria-pressed={visible[layer]} onClick={() => setVisible(v => ({ ...v, [layer]: !v[layer] }))}
             className={button + ' flex items-center gap-1.5 font-mono'} style={{ opacity: visible[layer] ? 1 : 0.5 }}>

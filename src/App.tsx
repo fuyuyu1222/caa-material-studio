@@ -442,6 +442,7 @@ export default function App() {
         open={blueprintOpen}
         state={designState}
         output={output}
+        onPatchState={handlePatchState}
         onClose={() => setBlueprintOpen(false)}
         onExportDXF={handleExportDXF}
         onExportSVG={handleExportSVG}

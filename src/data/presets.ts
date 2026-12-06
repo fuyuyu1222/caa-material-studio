@@ -140,10 +140,8 @@ export const KIRIGAMI_CUTOUT_PRESETS: Array<{ id: KirigamiCutoutPattern; nameZh:
 ];
 
 export const INTERLOCKING_PATTERN_PRESETS: Array<{ id: InterlockingPattern; nameZh: string; nameEn: string }> = [
-  { id: 'waffle', nameZh: '正交华夫格', nameEn: 'Waffle' },
-  { id: 'diagrid', nameZh: '菱格斜交', nameEn: 'Diagrid' },
-  { id: 'waveMortise', nameZh: '波浪榫卯', nameEn: 'Wave Mortise' },
-  { id: 'radial', nameZh: '放射环肋', nameEn: 'Radial Ring' },
+  { id: 'waffle', nameZh: '正交华夫格', nameEn: 'Orthogonal Waffle' },
+  { id: 'diagrid', nameZh: '斜交华夫格', nameEn: 'Diagrid Waffle' },
 ];
 
 export const SELFLOCK_PATTERN_PRESETS: Array<{ id: SelfLockPattern; nameZh: string; nameEn: string }> = [
@@ -216,8 +214,8 @@ function recipe(
 
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪弧拱 · 自锁模块原型', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
-  recipe('光影菱格 · 桦木斜交互锁拱', 'torus', 'interlocking', 'birch', { interlockingPattern: 'diagrid' }),
-  recipe('波浪榫卯 · 双曲面插接屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveMortise' }),
+  recipe('斜交华夫格 · 桦木互锁拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'diagrid' }),
+  recipe('正交华夫格 · 亚克力双曲屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waffle' }),
   recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell' }),
   recipe('交织鞍脊 · 胡桃木斜编曲面', 'saddle', 'weaving', 'walnut'),
   recipe('十字星环 · 莫比乌斯自锁壳体', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'crossLattice', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),

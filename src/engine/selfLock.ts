@@ -541,7 +541,7 @@ export function generateSelfLock(
   // MODE 1: SINGLE MODULE PROTOTYPE (单模块造型)
   // -------------------------------------------------------------------------
   if (viewMode === 'unit') {
-    const unitRadius = 44; // 88 mm diameter clear showcase prototype
+    const unitRadius = Math.round(bounded(state.surface.scale * 0.17, 30, 78, 44));
     const diameterMm = Math.round(unitRadius * 2);
     const id = 'M1-01';
     const spec = buildUnit2D({

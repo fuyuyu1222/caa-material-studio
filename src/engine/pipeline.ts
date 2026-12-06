@@ -127,39 +127,19 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
     if (state.module === 'interlocking') {
       const isA = groupParts.every((p) => p.group === 'A');
       const pattern = state.interlocking.pattern;
-      if (pattern === 'waveMortise') {
-        return {
-          step: index + 1,
-          title: isA ? `竖向龙骨榫舌组 S（${partIds.length} 片）立架` : `波浪穿榫横片组 W（${partIds.length} 片）嵌套`,
-          description: isA
-            ? '按 S1 → Sn 平行立起竖向龙骨肋片，确认上下阶梯肩槽与中间榫舌方向一致。'
-            : '将波浪片 W1 → Wm 中央腰圆形榫眼套入龙骨榫舌并落位锁紧，形成起伏光影格栅。',
-          partIds,
-        };
-      }
       if (pattern === 'diagrid') {
         return {
           step: index + 1,
-          title: isA ? `45° 右斜向肋组 DA（${partIds.length} 片）排布` : `45° 左斜向肋组 DB（${partIds.length} 片）对插`,
+          title: isA ? `斜交华夫格 · 45° 右斜肋组 DA（${partIds.length} 片）排布` : `斜交华夫格 · 45° 左斜肋组 DB（${partIds.length} 片）对插`,
           description: isA
-            ? '按编号斜向排布第一组 45° 菱格主肋片，形成交叉承重骨架基准。'
-            : '将第二组 45° 斜向肋片沿半搭接槽口斜插锁合，形成稳定菱形镂空网格。',
-          partIds,
-        };
-      }
-      if (pattern === 'radial') {
-        return {
-          step: index + 1,
-          title: isA ? `放射立肋组 R（${partIds.length} 片）定位` : `水平环肋组 C（${partIds.length} 层）锁环`,
-          description: isA
-            ? '围绕中心轴按角度排布放射立肋片，对齐水平槽口高度。'
-            : '由下至上将水平环肋片嵌入放射立肋卡槽，逐层锁死空间轮廓。',
+            ? '按编号斜向排布第一组 45° 斜交华夫格主肋片，形成交叉承重骨架基准。'
+            : '将第二组 45° 斜交华夫格肋片沿半搭接槽口斜插锁合，形成稳定菱形镂空网格。',
           partIds,
         };
       }
       return {
         step: index + 1,
-        title: isA ? `主肋片组 A（${partIds.length} 片）排布` : `交叉肋片组 B（${partIds.length} 片）对插锁合`,
+        title: isA ? `正交华夫格 · 主肋组 A（${partIds.length} 片）排布` : `正交华夫格 · 交叉肋组 B（${partIds.length} 片）对插锁合`,
         description: isA
           ? '按 A1 → An 顺序平行立起 X 向平面肋片，注意槽口朝向与标尺间距。'
           : '将 B1 → Bm 肋片沿半搭接槽口垂直插接至 A 组主肋，轻压贴合后整体自锁承重。',

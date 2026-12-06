@@ -6,7 +6,7 @@ export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock';
 
 export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'chevron';
 
-export type InterlockingPattern = 'waffle' | 'diagrid' | 'waveMortise' | 'radial';
+export type InterlockingPattern = 'waffle' | 'diagrid';
 
 export type SelfLockPattern = 'tripodShell' | 'crossLattice';
 

@@ -63,6 +63,7 @@ export interface BlueprintModalProps {
   open: boolean;
   state: DesignState;
   output: PipelineOutput;
+  onPatchState?: (patch: DeepPartial<DesignState>) => void;
   onClose: () => void;
   onExportDXF: (sheetIndex: number) => void;
   onExportSVG: (sheetIndex: number) => void;
