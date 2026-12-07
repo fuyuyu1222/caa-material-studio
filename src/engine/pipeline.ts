@@ -92,6 +92,17 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
     if (state.module === 'selfLock') {
       const patternLabel =
         state.selfLock.pattern === 'crossLattice' ? '十字星环自锁单元' : '三爪弧拱自锁单元';
+      if (state.selfLock.pattern === 'tripodShell') {
+        const unit = state.selfLock.viewMode === 'unit';
+        return {
+          step: index + 1,
+          title: unit ? `${patternLabel} · 单模块造型打样` : `${patternLabel} · 第 ${index + 1} 批互锁（${partIds.length} 件）`,
+          description: '沿三条蓝色内凹弧形折痕逐步向下折翻边，使中央三叶壳面自然拱起。' +
+            (unit ? '试切多片，将三只拱脚按同一旋向搭入邻片翻边的卡槽，检查槽宽与板厚的配合。'
+              : '按绿色编号取件，保持相同旋向，将三只拱脚依次搭入邻片翻边的卡槽，并由本片翻边承接另三侧邻片，形成三向旋风互承咬合。'),
+          partIds,
+        };
+      }
       if (state.selfLock.viewMode === 'unit') {
         return {
           step: 1,

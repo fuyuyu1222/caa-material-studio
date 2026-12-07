@@ -210,7 +210,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
           <p className="mb-1 text-[10px] font-semibold text-swiss-muted">单模块造型参数</p>
           {selfLockSlider('armWidth', '臂宽比 Arm Width', .18, .42, .01)}
           {selfLockSlider('waistCurve', '腰部收弧 Waist', .28, .72, .01)}
-          {selfLockSlider('archLift', '弧拱起翘 Arch Lift', 0, 22, .5, ' mm')}
+          {selfLockSlider('archLift', '折痕起拱 Fold Arch', 0, 22, .5, ' mm')}
           {selfLockSlider('slitDepth', '卡槽深度 Slit', .16, .38, .01)}
           {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .42, .01)}
           {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}

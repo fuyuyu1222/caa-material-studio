@@ -22,6 +22,7 @@ interface UnitSculptParams {
 }
 
 interface Unit2DSpec {
+  tripod?: TripodMesh;
   outer: Vector2[];
   holes: Vector2[][];
   scores: LaserPart2D['scoreLines'];
@@ -68,6 +69,149 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+interface TripodStrip {
+  crease: number;
+  outward: Vector2;
+  offsets: { index: number; distance: number }[];
+}
+
+interface TripodMesh {
+  points: Vector2[];
+  faces: number[];
+  strips: TripodStrip[];
+}
+
+function buildTripod(params: UnitSculptParams): Unit2DSpec {
+  const { radius: R, armWidth, waistCurve, apertureRatio } = params;
+  const halfW = R * clamp(armWidth * .44, .09, .19);
+  const waistRadius = R * clamp(.56 - waistCurve * .40, .22, .45);
+  const flangeW = R * clamp(.14 + armWidth * .34, .16, .28);
+  const bridge = flangeW * (1 - clamp(params.slitDepth * 2, .30, .70));
+  const holeRadius = apertureRatio > .04 ? waistRadius * clamp(apertureRatio * 1.45, .16, .58) : 0;
+  const holes = holeRadius ? [regularPolygon(6, holeRadius, 0, true)] : [];
+  const outer: Vector2[] = [], points: Vector2[] = [], rim: number[] = [];
+  const faces: number[] = [], strips: TripodStrip[] = [];
+  const scores: Unit2DSpec['scores'] = [];
+  const vertex = (p: Vector2) => points.push(p) - 1;
+  function quad(a: number, b: number, c: number, d: number) {
+    if (a !== b && b !== c && c !== a) faces.push(a, b, c);
+    if (a !== c && c !== d && d !== a) faces.push(a, c, d);
+  }
+
+  // A quadratic in the bisector frame. Its endpoints are the adjacent foot corners.
+  const tipX = Math.sqrt(R * R - halfW * halfW);
+  const sag = tipX / 2 + Math.sqrt(3) * halfW / 2 - waistRadius;
+  const span = Math.sqrt(3) * tipX / 2 - halfW / 2;
+  function section(t: number) {
+    const q = 2 * t - 1;
+    const p = new Vector2(waistRadius + sag * q * q, span * q);
+    const n = new Vector2(span, -2 * sag * q).normalize();
+    return { p, n };
+  }
+  const lip = (t: number) => {
+    const { p, n } = section(t);
+    return p.addScaledVector(n, flangeW);
+  };
+  // Solve the chord width at the mouth, including the curvature of the offset edge.
+  const slotCenter = lip(.04).distanceTo(lip(.36)) >= params.slotWidth ? .20 : .25;
+  let lo = 0, hi = slotCenter - .036;
+  for (let i = 0; i < 40; i++) {
+    const h = (lo + hi) / 2;
+    if (lip(slotCenter - h).distanceTo(lip(slotCenter + h)) < params.slotWidth) lo = h;
+    else hi = h;
+  }
+  const left = slotCenter - hi, right = slotCenter + hi;
+  const stops = [0, .035, left, right, .5, 1 - right, 1 - left, .965, 1];
+  const counts = [1, 2, 1, 4, 4, 1, 2, 1];
+  const stations = [0];
+  counts.forEach((n, j) => {
+    for (let i = 1; i <= n; i++) stations.push(stops[j] + (stops[j + 1] - stops[j]) * i / n);
+  });
+  const origin = new Vector2();
+  for (let k = 0; k < 3; k++) {
+    const angle = k * 2 * Math.PI / 3;
+    const foot = polar(tipX, angle);
+    rim.push(vertex(foot));
+    outer.push(foot);
+    const rows = stations.map((t, j) => {
+      const { p, n } = section(t);
+      p.rotateAround(origin, angle + Math.PI / 3);
+      n.rotateAround(origin, angle + Math.PI / 3);
+      const crease = vertex(p);
+      rim.push(crease);
+      const strip: TripodStrip = { crease, outward: n, offsets: [] };
+      strips.push(strip);
+      if (j === 0 || j === stations.length - 1) return [crease, crease, crease];
+      return [crease, ...[bridge, flangeW].map(distance => {
+        const index = vertex(p.clone().addScaledVector(n, distance));
+        strip.offsets.push({ index, distance });
+        return index;
+      })];
+    });
+    outer.push(points[rows[0][0]]);
+    for (let j = 0; j < rows.length - 1; j++) {
+      const a = rows[j], b = rows[j + 1];
+      const p = points[a[0]], q = points[b[0]];
+      scores.push({ x1: p.x, y1: p.y, x2: q.x, y2: q.y });
+      quad(b[0], a[0], a[1], b[1]);
+      const mid = (stations[j] + stations[j + 1]) / 2;
+      const mirrored = Math.min(mid, 1 - mid);
+      const slot = mirrored > left && mirrored < right;
+      if (!slot) quad(b[1], a[1], a[2], b[2]);
+      if (slot) outer.push(points[a[1]], points[b[1]]);
+      outer.push(points[b[2]]);
+    }
+  }
+
+  // Six concentric rows share the exact rim indices with the flange strips.
+  let ring = rim;
+  const center = holeRadius ? -1 : vertex(new Vector2());
+  for (let layer = 5; layer >= (holeRadius ? 0 : 1); layer--) {
+    const inner = rim.map(i => {
+      const p = points[i];
+      const sector = Math.PI / 3;
+      const angle = Math.atan2(p.y, p.x);
+      const offset = ((angle % sector + sector) % sector) - sector / 2;
+      const start = holeRadius * Math.cos(sector / 2) / Math.cos(offset);
+      return vertex(p.clone().multiplyScalar(layer / 6 + (1 - layer / 6) * start / p.length()));
+    });
+    ring.forEach((a, j) => {
+      const next = (j + 1) % ring.length;
+      quad(inner[j], a, ring[next], inner[next]);
+    });
+    ring = inner;
+  }
+  if (!holeRadius) ring.forEach((a, j) => faces.push(center, a, ring[(j + 1) % ring.length]));
+  return { outer, holes, scores, radius: R, waistRadius, holeRadius, tripod: { points, faces, strips } };
+}
+
+function foldTripod(mesh: TripodMesh, R: number, archLift: number) {
+  const phi = clamp(archLift / 20, 0, 1) * 82 * Math.PI / 180;
+  const sin = Math.sin(phi), shrink = .07 * sin * sin, height = R * .30 * sin;
+  const vertices = mesh.points.map(p => {
+    const rn = Math.min(1, p.length() / R);
+    const scale = 1 - shrink * rn * rn;
+    return new Vector3(p.x * scale, p.y * scale, height * (1 - rn ** 1.85));
+  });
+  for (const { crease, outward, offsets } of mesh.strips) {
+    const p = mesh.points[crease], r = p.length(), rn = r / R;
+    const radial = p.clone().divideScalar(r);
+    const scale = 1 - shrink * rn * rn;
+    const dr = 1 - 3 * shrink * rn * rn;
+    const dz = -height / R * 1.85 * rn ** .85;
+    const normal = new Vector3(-dz * radial.x, -dz * radial.y, dr).normalize();
+    const tangent = new Vector2(-outward.y, outward.x);
+    const dot = tangent.dot(radial);
+    tangent.multiplyScalar(scale).addScaledVector(radial, (dr - scale) * dot);
+    const direction = new Vector3(tangent.x, tangent.y, dz * dot).cross(normal).normalize()
+      .multiplyScalar(Math.cos(phi)).addScaledVector(normal, -sin);
+    for (const { index, distance } of offsets) {
+      vertices[index].copy(vertices[crease]).addScaledVector(direction, distance);
+    }
+  }
+  return vertices;
+}
+
 /**
  * Generates a guaranteed-simple (non-self-intersecting) 2D laser-cut self-interlocking module
  * with exact kerf-compensated locking slits, fold score lines, and optional central aperture.
@@ -85,80 +229,8 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
   let waistRadius = R * 0.42;
   let holeRadius = 0;
 
-  if (pattern === 'tripodShell') {
-    const arms = 3;
-    const halfW = clamp(Math.max(sw * 2.15, R * armWidth * 0.62), sw * 2.0, R * 0.25);
-    waistRadius = R * clamp(0.76 - waistCurve * 0.68, 0.24, 0.56);
-    const rRoot = Math.max(waistRadius * 1.12, halfW * 1.38);
-    const notchDepth = clamp(2 * halfW * slitDepth * 1.45, sw * 1.35, halfW * 0.92);
-
-    // Chiral staggered side locking slits right in the neighbor overlap band [0.62R .. 0.82R]
-    const rSlitL = clamp(R * 0.78, rRoot + sw * 1.5, R * 0.86);
-    const rSlitR = clamp(R * 0.65, rRoot + sw * 1.2, rSlitL - sw * 1.5);
-    const flapR = R * 0.89;
-    const armStartAngle = Math.min(0.68, Math.asin(Math.min(0.86, halfW / Math.max(halfW * 1.18, rRoot))));
-
-    for (let k = 0; k < arms; k++) {
-      const a0 = (Math.PI * 2 * k) / arms;
-      const dir = new Vector2(Math.cos(a0), Math.sin(a0));
-      const perp = new Vector2(-Math.sin(a0), Math.cos(a0));
-
-      // Root on left side of arm k
-      const pRootL = polar(rRoot, a0 - armStartAngle);
-      // Left side locking slit (chiral half-lap)
-      const pSlitLA = dir.clone().multiplyScalar(rSlitL - sw * 0.5).addScaledVector(perp, -halfW * 0.96);
-      const pSlitLInA = pSlitLA.clone().addScaledVector(perp, notchDepth);
-      const pSlitLInB = dir.clone().multiplyScalar(rSlitL + sw * 0.5).addScaledVector(perp, -halfW * 0.96 + notchDepth);
-      const pSlitLB = dir.clone().multiplyScalar(rSlitL + sw * 0.5).addScaledVector(perp, -halfW * 0.94);
-
-      // Arched foot tip
-      const pTipL = dir.clone().multiplyScalar(R * 0.985).addScaledVector(perp, -halfW * 0.86);
-      const pTipMid = dir.clone().multiplyScalar(R * 1.02);
-      const pTipR = dir.clone().multiplyScalar(R * 0.985).addScaledVector(perp, halfW * 0.86);
-
-      // Right side secondary opposing locking slit
-      const pSlitRA = dir.clone().multiplyScalar(rSlitR + sw * 0.5).addScaledVector(perp, halfW * 0.96);
-      const pSlitRInA = pSlitRA.clone().addScaledVector(perp, -notchDepth * 0.86);
-      const pSlitRInB = dir.clone().multiplyScalar(rSlitR - sw * 0.5).addScaledVector(perp, halfW * 0.96 - notchDepth * 0.86);
-      const pSlitRB = dir.clone().multiplyScalar(rSlitR - sw * 0.5).addScaledVector(perp, halfW * 0.98);
-      const pRootR = polar(rRoot, a0 + armStartAngle);
-
-      outer.push(
-        pRootL,
-        pSlitLA, pSlitLInA, pSlitLInB, pSlitLB,
-        pTipL, pTipMid, pTipR,
-        pSlitRA, pSlitRInA, pSlitRInB, pSlitRB,
-        pRootR,
-      );
-
-      // Folded locking foot score line (blue)
-      const scoreL = dir.clone().multiplyScalar(flapR).addScaledVector(perp, -halfW * 0.82);
-      const scoreR = dir.clone().multiplyScalar(flapR).addScaledVector(perp, halfW * 0.82);
-      scores.push({ x1: scoreL.x, y1: scoreL.y, x2: scoreR.x, y2: scoreR.y });
-
-      // Smooth concave waist curve between arm k and arm k+1
-      const aFrom = a0 + armStartAngle;
-      const aTo = a0 + (Math.PI * 2) / arms - armStartAngle;
-      const waistSamples = 6;
-      for (let s = 1; s < waistSamples; s++) {
-        const t = s / waistSamples;
-        const a = aFrom + t * (aTo - aFrom);
-        const r = rRoot - (rRoot - waistRadius) * Math.sin(Math.PI * t);
-        outer.push(polar(r, a));
-      }
-
-      // Subtle pre-tension arch score line from center toward waist
-      const aMid = a0 + Math.PI / arms;
-      const sc0 = polar(waistRadius * 0.44, aMid);
-      const sc1 = polar(waistRadius * 0.9, aMid);
-      scores.push({ x1: sc0.x, y1: sc0.y, x2: sc1.x, y2: sc1.y });
-    }
-
-    if (apertureRatio > 0.04) {
-      holeRadius = waistRadius * clamp(apertureRatio * 1.45, 0.16, 0.58);
-      holes.push(regularPolygon(6, holeRadius, Math.PI / 6, true));
-    }
-  } else if (pattern === 'crossLattice') {
+  if (pattern === 'tripodShell') return buildTripod(params);
+  if (pattern === 'crossLattice') {
     const arms = 4;
     const halfW = clamp(Math.max(sw * 2.1, R * armWidth * 0.56), sw * 2.0, R * 0.22);
     waistRadius = R * clamp(0.74 - waistCurve * 0.56, 0.28, 0.56);
@@ -400,6 +472,7 @@ function alignAngleToTargets(
 function quantizeRadiiIntoTiers(
   rawRadii: number[],
   requestedK: number,
+  preserveTierCount = false,
 ): { assignments: number[]; tierRadii: number[]; tierDiametersMm: number[] } {
   const n = rawRadii.length;
   if (n === 0) return { assignments: [], tierRadii: [], tierDiametersMm: [] };
@@ -473,6 +546,19 @@ function quantizeRadiiIntoTiers(
     }
   }
 
+  if (preserveTierCount && merged.length < effectiveK) {
+    // Near-uniform pitches can round to the same millimetre. Retain each requested
+    // fabrication class with a nonempty rank band and the nearest distinct diameter.
+    const order = rawRadii.map((_, i) => i).sort((a, b) => rawRadii[a] - rawRadii[b]);
+    merged.length = 0;
+    for (let k = 0; k < effectiveK; k++) {
+      const members = order.slice(Math.floor(n * k / effectiveK), Math.floor(n * (k + 1) / effectiveK));
+      const representative = members[Math.floor(.72 * members.length)];
+      const diameterMm = Math.max(20, Math.round(2 * rawRadii[representative]), (merged[k - 1]?.diameterMm ?? 0) + 1);
+      merged.push({ members, diameterMm, radius: diameterMm / 2 });
+    }
+  }
+
   const finalAssignments = new Array<number>(n).fill(0);
   merged.forEach((tier, tierIdx) => {
     for (const memberIdx of tier.members) {
@@ -495,6 +581,7 @@ function resolveBalancedCounts(
   evaluator: SurfaceEvaluator,
   rawU: number,
   rawV: number,
+  triangular = false,
 ): { nu: number; nv: number } {
   const samples = 24;
   let lenU = 0;
@@ -502,6 +589,12 @@ function resolveBalancedCounts(
   for (let i = 0; i < samples; i++) {
     lenU += evaluator.pointAt(i / samples, 0.5).distanceTo(evaluator.pointAt((i + 1) / samples, 0.5));
     lenV += evaluator.pointAt(0.5, i / samples).distanceTo(evaluator.pointAt(0.5, (i + 1) / samples));
+  }
+  if (triangular) {
+    // Equilateral rows have altitude sqrt(3)/2 times their horizontal pitch.
+    const ratio = lenU * Math.sqrt(3) / (2 * Math.max(1, lenV));
+    const nu = clamp(Math.round(Math.sqrt(rawU * rawV * ratio)), 3, 18);
+    return { nu, nv: clamp(Math.round(rawU * rawV / nu), 2, 12) };
   }
   const cellAspect = (lenU / Math.max(1, rawU)) / Math.max(1e-3, lenV / Math.max(1, rawV));
   if (cellAspect >= 0.52 && cellAspect <= 1.92) {
@@ -518,7 +611,7 @@ function resolveBalancedCounts(
 /**
  * Generates self-interlocking modular units:
  * - viewMode === 'unit': Single sculptural module prototype centered at origin for form-finding.
- * - viewMode === 'surface': Connected manifold mesh (triangular bipartite for tripodShell,
+ * - viewMode === 'surface': Connected manifold mesh (staggered triangular lattice for tripodShell,
  *   quad checkerboard for crossLattice) quantized into 3–5 standardized fabrication sizes
  *   (M1..Mk) with surface-conforming interlocking geometry.
  */
@@ -532,10 +625,10 @@ export function generateSelfLock(
   const armWidth = bounded(cfg.armWidth, 0.18, 0.42, 0.28);
   const waistCurve = bounded(cfg.waistCurve, 0.28, 0.72, 0.46);
   const slitDepth = bounded(cfg.slitDepth, 0.16, 0.38, 0.26);
-  const archLift = bounded(cfg.archLift, 0, 22, 10);
-  const apertureRatio = bounded(cfg.apertureRatio, 0, 0.42, 0.12);
+  const archLift = bounded(cfg.archLift, 0, 22, pattern === 'tripodShell' ? 15 : 10);
+  const apertureRatio = bounded(cfg.apertureRatio, 0, 0.42, pattern === 'tripodShell' ? 0 : 0.12);
   const thickness = bounded(state.material.thickness, 0.05, 20, 1);
-  const slotWidth = Math.max(0.45, thickness + (Number.isFinite(cfg.kerfTolerance) ? cfg.kerfTolerance : 0.12));
+  const slotWidth = Math.max(pattern === 'tripodShell' ? .01 : .45, thickness + (Number.isFinite(cfg.kerfTolerance) ? cfg.kerfTolerance : 0.12));
 
   // -------------------------------------------------------------------------
   // MODE 1: SINGLE MODULE PROTOTYPE (单模块造型)
@@ -555,17 +648,25 @@ export function generateSelfLock(
     });
 
     const part2D = buildLaserUnitPart(id, diameterMm, 1, spec);
-    const { pts2D, faces } = triangulateUnitWithDome(spec);
+    const geom = (() => {
+      if (spec.tripod) {
+        const vertices = foldTripod(spec.tripod, unitRadius, archLift).map(p => new Vector3(p.x, p.z, p.y));
+        const geometry = thickenSheet(vertices, [...spec.tripod.faces].reverse(), thickness, false);
+        geometry.translate(0, -geometry.boundingBox!.min.y, 0);
+        return geometry;
+      }
+      const { pts2D, faces } = triangulateUnitWithDome(spec);
 
-    // Rest the single arched module horizontally on the XZ ground plane (Y up)
-    const vertices3D = pts2D.map((pt) => {
-      const rNorm = Math.min(1.06, pt.length() / unitRadius);
-      // Arched dome profile: center arches upward, foot tips dip slightly to stand cleanly on y=0
-      const domeY = archLift * Math.max(0, 1 - rNorm * rNorm);
-      return new Vector3(pt.x, domeY, pt.y);
-    });
+      // Rest the single arched module horizontally on the XZ ground plane (Y up)
+      const vertices3D = pts2D.map((pt) => {
+        const rNorm = Math.min(1.06, pt.length() / unitRadius);
+        // Arched dome profile: center arches upward, foot tips dip slightly to stand cleanly on y=0
+        const domeY = archLift * Math.max(0, 1 - rNorm * rNorm);
+        return new Vector3(pt.x, domeY, pt.y);
+      });
 
-    const geom = thickenSheet(vertices3D, faces, thickness, false);
+      return thickenSheet(vertices3D, faces, thickness, false);
+    })();
     const part3D = meshPart(id, 'UNIT', 1, geom);
     part3D.label = `${id} · Ø${diameterMm}mm`;
     part3D.sizeTier = 'M1';
@@ -597,11 +698,16 @@ export function generateSelfLock(
   // -------------------------------------------------------------------------
   const rawU = Math.round(bounded(cfg.uCount, 3, 14, 6));
   const rawV = Math.round(bounded(cfg.vCount, 2, 10, 4));
-  const balanced = resolveBalancedCounts(evaluator, rawU, rawV);
+  const balanced = resolveBalancedCounts(evaluator, rawU, rawV, pattern === 'tripodShell');
   const periodicU = state.surface.type === 'mobius';
   const periodicV = state.surface.type === 'torus';
   const nu = balanced.nu;
-  const nv = periodicV && pattern !== 'crossLattice' && balanced.nv % 2 === 1 ? balanced.nv + 1 : balanced.nv;
+  let nv = balanced.nv;
+  if (pattern === 'tripodShell') {
+    if (periodicV) nv = Math.max(4, nv + nv % 2);
+    // Across a half twist row j meets row nv-1-j. Their half-cell shifts must agree.
+    if (periodicU && Math.round(state.surface.twist) % 2 && nv % 2 === 0) nv++;
+  }
   const unitScale = bounded(cfg.unitScale, 0.95, 1.35, 1.16);
   const sizeClasses = Math.round(bounded(cfg.sizeClasses, 3, 5, 4));
   const sampleExt = createExtendedSampler(state, evaluator);
@@ -609,88 +715,24 @@ export function generateSelfLock(
   const cells: SurfaceCell[] = [];
 
   if (pattern === 'tripodShell') {
-    // Build a staggered bipartite triangular manifold mesh:
-    // Every interior edge is shared between one Up-triangle (parity 0) and one Down-triangle (parity 1).
-    const vMargin = periodicV ? 0 : 0.03;
-    const vSpan = 1 - 2 * vMargin;
-    const uMargin = periodicU ? 0 : 0.02;
-    const uSpan = 1 - 2 * uMargin;
-
-    const uvOfVertex = (row: number, col: number): [number, number] => {
-      const shift = (row % 2) * 0.5;
-      const u = periodicU ? (col + shift) / nu : uMargin + ((col + shift) / (nu + 0.5)) * uSpan;
-      const v = periodicV ? row / nv : vMargin + (row / nv) * vSpan;
-      return [u, v];
-    };
-
-    const addTriangleCell = (
-      uvA: [number, number],
-      uvB: [number, number],
-      uvC: [number, number],
-      parity: number,
-      rowOrder: number,
-      colOrder: number,
-    ) => {
-      const uC = (uvA[0] + uvB[0] + uvC[0]) / 3;
-      const vC = (uvA[1] + uvB[1] + uvC[1]) / 3;
-      const centerSample = sampleExt(uC, vC);
-      const pA = sampleExt(uvA[0], uvA[1], centerSample.normal).pos;
-      const pB = sampleExt(uvB[0], uvB[1], centerSample.normal).pos;
-      const pC = sampleExt(uvC[0], uvC[1], centerSample.normal).pos;
-
-      // Exact 3 shared edge midpoints on the manifold triangle
-      const midpoints = [
-        pA.clone().add(pB).multiplyScalar(0.5),
-        pB.clone().add(pC).multiplyScalar(0.5),
-        pC.clone().add(pA).multiplyScalar(0.5),
-      ];
-      const dists = midpoints.map((m) => m.distanceTo(centerSample.pos));
-      const maxD = Math.max(...dists);
-      const meanD = dists.reduce((s, d) => s + d, 0) / dists.length;
-      // Arm must reach comfortably past every shared edge midpoint so side slits at ~0.72-0.78R engage
-      const idealRadius = Math.max(10, (0.3 * meanD + 0.7 * maxD) * 1.24 * unitScale);
-
-      const tangentU = centerSample.du.clone().normalize();
-      if (tangentU.lengthSq() < 1e-8) tangentU.set(1, 0, 0);
-      const tangentV = new Vector3().crossVectors(centerSample.normal, tangentU).normalize();
-      const orthoU = new Vector3().crossVectors(tangentV, centerSample.normal).normalize();
-
-      const alpha = alignAngleToTargets(centerSample.pos, orthoU, tangentV, midpoints, 3);
-      const cA = Math.cos(alpha), sA = Math.sin(alpha);
-      const axisX = orthoU.clone().multiplyScalar(cA).addScaledVector(tangentV, sA);
-      const axisY = orthoU.clone().multiplyScalar(-sA).addScaledVector(tangentV, cA);
-
-      cells.push({
-        u: uC,
-        v: vC,
-        pos: centerSample.pos,
-        normal: centerSample.normal,
-        axisX,
-        axisY,
-        duVec: centerSample.du,
-        dvVec: centerSample.dv,
-        idealRadius,
-        parity,
-        layerOffsetSign: parity === 0 ? 1 : -1,
-        rowOrder,
-        colOrder,
-        neighborCount: 3,
-      });
-    };
-
-    for (let j = 0; j < nv; j++) {
-      for (let i = 0; i < nu; i++) {
-        if (j % 2 === 0) {
-          // Up-triangle ▲ (parity 0): (j, i), (j, i+1), (j+1, i)
-          addTriangleCell(uvOfVertex(j, i), uvOfVertex(j, i + 1), uvOfVertex(j + 1, i), 0, j, i * 2);
-          // Down-triangle ▼ (parity 1): (j, i+1), (j+1, i+1), (j+1, i)
-          addTriangleCell(uvOfVertex(j, i + 1), uvOfVertex(j + 1, i + 1), uvOfVertex(j + 1, i), 1, j, i * 2 + 1);
-        } else {
-          // Down-triangle ▼ (parity 1): (j, i), (j+1, i+1), (j+1, i)
-          addTriangleCell(uvOfVertex(j, i), uvOfVertex(j + 1, i + 1), uvOfVertex(j + 1, i), 1, j, i * 2);
-          // Up-triangle ▲ (parity 0): (j, i), (j, i+1), (j+1, i+1)
-          addTriangleCell(uvOfVertex(j, i), uvOfVertex(j, i + 1), uvOfVertex(j + 1, i + 1), 0, j, i * 2 + 1);
-        }
+    const du = 1 / nu, dv = 1 / nv;
+    const twist = 22 * Math.PI / 180;
+    for (let row = 0; row < nv; row++) {
+      for (let col = 0; col < nu; col++) {
+        const u = (col + .25 + .5 * (row % 2)) * du, v = (row + .5) * dv;
+        const sample = sampleExt(u, v);
+        const neighbors = [[-1, 0], [1, 0], [-.5, -1], [.5, -1], [-.5, 1], [.5, 1]]
+          .map(([x, y]) => [u + x * du, v + y * dv])
+          .filter(([a, b]) => (periodicU || (a >= 0 && a <= 1)) && (periodicV || (b >= 0 && b <= 1)));
+        const spacing = neighbors.reduce((sum, [a, b]) => sum + sample.pos.distanceTo(sampleExt(a, b).pos), 0)
+          / neighbors.length;
+        const axisX = sample.du.clone().normalize().applyAxisAngle(sample.normal, twist);
+        cells.push({
+          u, v, pos: sample.pos, normal: sample.normal, axisX,
+          axisY: new Vector3().crossVectors(sample.normal, axisX),
+          duVec: sample.du, dvVec: sample.dv, idealRadius: spacing * .78 * unitScale,
+          rowOrder: row, colOrder: col, parity: 0, layerOffsetSign: 0, neighborCount: neighbors.length,
+        });
       }
     }
   } else if (pattern === 'crossLattice') {
@@ -756,6 +798,7 @@ export function generateSelfLock(
   const { assignments, tierRadii, tierDiametersMm } = quantizeRadiiIntoTiers(
     cells.map((c) => c.idealRadius),
     sizeClasses,
+    pattern === 'tripodShell',
   );
 
   // Pre-build the 2D spec & dome triangulation once per size tier (all parts in M_k share identical 2D cut geometry!)
@@ -769,6 +812,8 @@ export function generateSelfLock(
       slitDepth,
       apertureRatio,
     });
+    if (spec.tripod) return { spec, folded: foldTripod(spec.tripod, r, archLift),
+      triangulated: { pts2D: spec.tripod.points, faces: spec.tripod.faces } };
     const triangulated = triangulateUnitWithDome(spec);
     return { spec, triangulated };
   });
@@ -800,7 +845,7 @@ export function generateSelfLock(
     const id = `${tierName}-${seqStr}`;
     const stepIndex = 1 + Math.min(3, Math.floor((4 * cell.rowOrder) / totalRows));
 
-    const { spec, triangulated } = tierSpecs[tierIdx];
+    const { spec, triangulated, folded } = tierSpecs[tierIdx];
 
     // 1) Flat 1:1 laser cutting part with crisp ASCII engraving (e.g. M1-01 / D48)
     const part2D = buildLaserUnitPart(id, diameterMm, stepIndex, spec);
@@ -816,7 +861,12 @@ export function generateSelfLock(
     const canProjectToSurface = Math.abs(det) > 1e-5;
 
     const layerLift = cell.layerOffsetSign * thickness * 0.56;
-    const vertices3D = triangulated.pts2D.map((pt) => {
+    const vertices3D = folded ? folded.map(p => {
+      const reach = clamp((Math.hypot(p.x, p.y) / tierR - .65) / .35, 0, 1);
+      const lead = (1 + Math.sin(3 * Math.atan2(p.y, p.x))) / 2;
+      return cell.pos.clone().addScaledVector(cell.axisX, p.x).addScaledVector(cell.axisY, p.y)
+        .addScaledVector(cell.normal, p.z + thickness * reach * reach * lead * clamp(archLift / 20, 0, 1));
+    }) : triangulated.pts2D.map((pt) => {
       const rNorm = Math.min(1.1, pt.length() / Math.max(1, tierR));
       const domeOffset = archLift * Math.max(0, 1 - rNorm * rNorm) + layerLift;
 
