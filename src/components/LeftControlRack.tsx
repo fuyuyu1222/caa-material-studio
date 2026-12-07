@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ArrowRight, Move3d, RotateCcw } from 'lucide-react';
 import {
+  ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
   LASER_BED_PRESETS,
@@ -11,7 +12,7 @@ import {
   SURFACE_PRESETS,
 } from '../data/presets';
 import { placedLaserGeometry } from '../engine/nesting';
-import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveSelfLockJoinMode, type ModuleType, type SurfaceType } from '../types/design';
+import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode, type ModuleType, type SurfaceType } from '../types/design';
 import type { LeftControlRackProps } from '../types/ui';
 
 const modules = [
@@ -19,6 +20,7 @@ const modules = [
   ['interlocking', '开槽互锁', 'Interlock'],
   ['kirigami', '切割折叠', 'Kirigami'],
   ['weaving', '条带编织', 'Weaving'],
+  ['origami', '折纸成型', 'Origami'],
 ] as const;
 
 const shortNames: Record<SurfaceType, string> = {
@@ -28,6 +30,7 @@ const shortNames: Record<SurfaceType, string> = {
 };
 
 const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
+  origami: <><path d="M3 17 25 3 47 17 25 31ZM3 17l22 5 22-5M25 3v19"/><path strokeDasharray="2 2" d="m3 17 22-5 22 5M25 22v9"/></>,
   mobius: <>
     <path d="M5 19C7 9 24 3 39 8C49 12 46 23 36 27C25 32 17 21 11 17C8 15 6 17 5 19ZM5 19C3 24 9 28 16 27L24 24M14 16C24 9 37 10 42 16M20 20C29 28 39 24 44 18"/>
   </>,
@@ -145,7 +148,7 @@ const ribLabels = {
 };
 
 function PresetSelector<T extends string>({ label, presets, value, change }: {
-  label: string; presets: { id: T; nameZh: string; nameEn: string }[]; value: T; change: (id: T) => void;
+  label: string; presets: readonly { id: T; nameZh: string; nameEn: string; code?: string }[]; value: T; change: (id: T) => void;
 }) {
   return <fieldset className="mb-2">
     <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">{label}</legend>
@@ -154,12 +157,62 @@ function PresetSelector<T extends string>({ label, presets, value, change }: {
         <button type="button" key={p.id} aria-pressed={value === p.id}
           className={pill + (presets.length === 3 ? '!px-0.5 whitespace-nowrap ' : '') + 'text-center ' + (value === p.id ? selected : idle)}
           onClick={() => change(p.id)}>
-          <span className="block font-semibold">{p.nameZh}</span>
+          <span className="block font-semibold">{p.code && p.code + ' · '}{p.nameZh}</span>
           <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
         </button>
       ))}
     </div>
   </fieldset>;
+}
+
+function OrigamiControls({ state, onPatchState }: Pick<LeftControlRackProps, 'state' | 'onPatchState'>) {
+  const { origami, material } = state;
+  const { pattern } = origami;
+  const slider = slidersFor(origami, update => onPatchState({ origami: update }));
+  const activeHinge = resolveOrigamiHingeMode(origami.hingeMode, material.thickness);
+  const repeats: Record<typeof pattern, [number, number, number]> = {
+    cylindricalV: [12, 36, 2], gatheredAccordion: [8, 28, 2], spiralPleat: [8, 28, 1],
+    knifePleat: [6, 20, 2], vFoldSpan: [4, 16, 2], xFormSpan: [4, 16, 2],
+    glideChevron: [4, 16, 2], waterbomb: [4, 16, 2],
+  };
+  return <>
+    <PresetSelector label="折纸形态（8 种）" presets={ORIGAMI_PATTERN_PRESETS} value={pattern}
+      change={id => onPatchState({ origami: { pattern: id, ...ORIGAMI_PATTERN_PRESETS.find(p => p.id === id)?.defaults } })}/>
+    {pattern === 'knifePleat' && <PresetSelector label="刀折形态变体（4 种）" presets={ORIGAMI_KNIFE_VARIANTS}
+      value={origami.knifeVariant} change={knifeVariant => onPatchState({ origami: { knifeVariant } })}/>}
+    <PresetSelector label="成型工艺（折痕 / 齿榫）" presets={ORIGAMI_HINGE_PRESETS} value={origami.hingeMode}
+      change={hingeMode => onPatchState({ origami: { hingeMode } })}/>
+    <p role="status" className="mb-2 text-[10px] text-swiss-muted">{activeHinge === 'scoreCrease'
+      ? '当前生效：薄材激光折痕（整张片材 · 导出 SCORE 折痕线）'
+      : '当前生效：厚材齿状榫卯（拆分为独立刚性折板 · 互补齿榫）'}</p>
+    <div className="rounded border border-swiss-line bg-white p-2">
+      <h3 className="text-xs font-semibold">折纸参数（Crane 折展）</h3>
+      <Slider label="折展进度 Fold Progress" value={Math.round(origami.foldProgress * 100)} min={0} max={100} step={1} unit="%"
+        change={pct => onPatchState({ origami: { foldProgress: pct / 100 } })}/>
+      {pattern === 'vFoldSpan' && slider('pleatAngle', 'V 折夹角 V-Angle', 55, 120, 1, '°')}
+      {pattern === 'xFormSpan' && slider('pleatAngle', 'X 折夹角 X-Angle', 55, 135, 1, '°')}
+      {pattern === 'cylindricalV' && slider('pleatAngle', 'V 折夹角 V-Angle', 55, 110, 1, '°')}
+      {pattern === 'spiralPleat' && slider('pleatAngle', '斜折角 Skew Angle', 45, 80, 1, '°')}
+      {pattern === 'glideChevron' && slider('pleatAngle', '错折角 Chevron Angle', 45, 80, 1, '°')}
+      {slider('cols', '折数 Repeats', ...repeats[pattern])}
+      {pattern === 'vFoldSpan' && slider('rows', 'V 折道数 V-Rows (1/2/3)', 1, 3, 1)}
+      {pattern === 'xFormSpan' && slider('rows', '拱向折数 Rows', 3, 10, 1)}
+      {pattern === 'cylindricalV' && slider('rows', '环向层数 Tiers', 2, 3, 1)}
+      {pattern === 'glideChevron' && slider('rows', '纵向排数 Rows', 2, 10, 2)}
+      {pattern === 'waterbomb' && slider('rows', '纵向排数 Rows', 3, 8, 1)}
+      {pattern === 'waterbomb' && slider('curvature', '柔性卷曲 Curvature', 0, 1, 0.05)}
+      {pattern === 'gatheredAccordion' && slider('curvature', '两端收束 Gather', 0.2, 1, 0.05)}
+      {pattern === 'knifePleat' && slider('curvature', '收束弧度 Gather', 0.2, 1, 0.05)}
+      {slider('sheetWidth', '板幅宽 Sheet W', 120, 560, 10, ' mm')}
+      {slider('sheetHeight', '板幅高 Sheet H', 80, 380, 10, ' mm')}
+      <Slider label="板厚 Thickness" value={material.thickness} min={.3} max={5} step={.1} unit=" mm"
+        change={thickness => onPatchState({ material: { thickness } })}/>
+      {activeHinge === 'fingerJoint' && <>
+        {slider('fingerTeeth', '榫齿数 Teeth', 3, 7, 2)}
+        {slider('kerfTolerance', '齿榫公差 Kerf', -.1, .4, .02, ' mm')}
+      </>}
+    </div>
+  </>;
 }
 
 export function LeftControlRack(props: LeftControlRackProps) {
@@ -195,13 +248,14 @@ export function LeftControlRack(props: LeftControlRackProps) {
           onClick={() => onPatchState(type === 'selfLock' && module !== 'selfLock'
             ? { module: type, selfLock: { viewMode: 'unit' } }
             : { module: type })}
-          className={card + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
+          className={card + (type === 'origami' ? 'col-span-2 flex items-center justify-center gap-3 py-2 [&>svg]:mx-0 ' : '') + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
           <Thumbnail kind={type}/>
           <span className="block text-xs font-semibold">{zh}</span>
           <span className="text-[10px] opacity-80">{en}</span>
         </button>)}
       </div>
 
+      {module === 'origami' && <OrigamiControls state={state} onPatchState={onPatchState}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}
         <div className="mb-2 grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1" role="group" aria-label="自锁工作阶段">
@@ -367,7 +421,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>
 
     {/* STEP 2: SURFACE TOPOLOGY (3 TOPOLOGIES) & INTERACTIVE CONTROL POINTS */}
-    <Section step="2" zh="曲面构成与操控点" en="TOPOLOGY & CONTROL">
+    {module !== 'origami' && <Section step="2" zh="曲面构成与操控点" en="TOPOLOGY & CONTROL">
       {isSelfLockUnit && (
         <div className="mb-2 rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 px-2 py-1 text-[10px] text-swiss-cobalt">
           点选下方任一曲面拓扑，将自动以当前自锁模块构成整体曲面。
@@ -449,10 +503,10 @@ export function LeftControlRack(props: LeftControlRackProps) {
       {surfaceSlider('baseFlare', '底座外扩 Base Flare', .7, 1.6, .01)}
       {surface.type === 'torus' && surfaceSlider('arcSpan', '开弧 Arc Span', .45, 1, .01)}
       {surfaceSlider('tiltX', '倾角 Tilt X', -45, 45, 1, '°')}
-    </Section>
+    </Section>}
 
     {/* STEP 3: MATERIAL & LASER BED */}
-    <Section step="3" zh="材料与激光板幅" en="MATERIAL & LASER BED">
+    <Section step={module === 'origami' ? '2' : '3'} zh="材料与激光板幅" en="MATERIAL & LASER BED">
       <div className="mb-2 grid grid-cols-4 gap-1">
         {Object.values(MATERIAL_PRESETS).map(p => {
           const texture = p.category === 'metal' ? '105deg' : '7deg';
@@ -477,7 +531,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>
 
     {/* STEP 4: 2D BLUEPRINT */}
-    <Section step="4" zh="2D 激光切割实时蓝图" en="2D LASER BLUEPRINT">
+    <Section step={module === 'origami' ? '3' : '4'} zh="2D 激光切割实时蓝图" en="2D LASER BLUEPRINT">
       <Blueprint output={props.output} onOpenBlueprint={props.onOpenBlueprint}/>
     </Section>
   </aside>;

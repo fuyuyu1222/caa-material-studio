@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
 import { DEEPSEEK_PROMPT_CHIPS, isDeepSeekConfigured } from '../ai/deepseek';
-import { MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type { AgentMessage, DesignVariantProposal } from '../types/design';
 import type { RightAgentDeckProps } from '../types/ui';
 
 const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-swiss-cobaltHover';
 const outline = 'rounded-md border border-swiss-line bg-white px-2 py-1.5 text-xs hover:border-swiss-lineStrong hover:bg-swiss-subtle';
-const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织', selfLock: '自锁模块' };
+const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织', selfLock: '自锁模块', origami: '折纸成型' };
 const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
 const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
 
@@ -125,7 +125,7 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
                 <span className={'shrink-0 rounded px-2 py-0.5 text-xs ' + levelColors[s.stabilityLevel]}>{levels[s.stabilityLevel]}</span>
               </div>
               <div className="flex flex-wrap gap-1 text-[11px]">
-                {[SURFACE_PRESETS.find(p => p.type === s.state.surface.type)?.nameZh ?? s.state.surface.type,
+                {[s.state.module === 'origami' ? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh : SURFACE_PRESETS.find(p => p.type === s.state.surface.type)?.nameZh ?? s.state.surface.type,
                   moduleNames[s.state.module], MATERIAL_PRESETS[s.state.material.id].nameZh].map(tag =>
                   <span key={tag} className="rounded bg-swiss-subtle px-1.5 py-0.5">{tag}</span>)}
               </div>

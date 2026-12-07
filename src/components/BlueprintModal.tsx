@@ -16,6 +16,9 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
   const [zoom, setZoom] = useState(1);
   const [selectedPart, setPart] = useState('');
   const [visible, setVisible] = useState({ CUT: true, SCORE: true, ENGRAVE: true });
+  const origami = state.module === 'origami';
+  const sliderLabel = origami ? '板幅宽' : '整体尺寸';
+  const sliderValue = origami ? state.origami.sheetWidth : state.surface.scale;
   const layout = output.nestedLayout;
   const { bedWidth, bedHeight, sheetCount, overflowParts } = layout;
   const [bbW, bbH, bbD] = output.stability.boundingBoxMm.map(n => Math.round(n));
@@ -87,19 +90,19 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
         </div>
         {onPatchState && (
           <label className="flex items-center gap-2 rounded border border-swiss-line bg-swiss-paper px-2.5 py-1 text-[11px]">
-            <span className="shrink-0 font-semibold text-swiss-ink">整体尺寸</span>
+            <span className="shrink-0 font-semibold text-swiss-ink">{sliderLabel}</span>
             <input
               type="range"
-              aria-label="整体尺寸"
+              aria-label={sliderLabel}
               className="swiss-slider w-28"
-              min={180}
-              max={450}
-              step={1}
-              value={state.surface.scale}
-              onChange={(e) => onPatchState({ surface: { scale: e.currentTarget.valueAsNumber } })}
+              min={origami ? 120 : 180}
+              max={origami ? 560 : 450}
+              step={origami ? 10 : 1}
+              value={sliderValue}
+              onChange={(e) => onPatchState(origami ? { origami: { sheetWidth: e.currentTarget.valueAsNumber } } : { surface: { scale: e.currentTarget.valueAsNumber } })}
             />
             <span className="min-w-[3.4rem] text-right font-mono text-[11px] font-semibold tabular-nums text-swiss-cobalt">
-              {Math.round(state.surface.scale)} mm
+              {Math.round(sliderValue)} mm
             </span>
           </label>
         )}

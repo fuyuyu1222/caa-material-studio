@@ -45,7 +45,7 @@ export function normalizePart(part: LaserPart2D) {
 }
 
 /** Symmetric skins about the neutral sheet. Only free edges get side walls, including holes. */
-export function thickenSheet(points: Vector3[], triangles: number[], thickness: number, faceted = false) {
+export function thickenSheet(points: Vector3[], triangles: number[], thickness: number, faceted = false, skinOffsets?: Vector3[]) {
   const normals = points.map(() => new Vector3());
   const faces: number[] = [];
   const edges = new Map<number, [number, number]>();
@@ -62,6 +62,7 @@ export function thickenSheet(points: Vector3[], triangles: number[], thickness: 
     }
   }
   const offsets = normals.map(n => n.normalize().multiplyScalar(thickness / 2));
+  if (skinOffsets) offsets.forEach(offset => skinOffsets.push(offset));
   const positions: number[] = [], indices: number[] = [];
   const skin = faceted ? faces : points.map((_, i) => i);
   function vertex(i: number, sign: number) {

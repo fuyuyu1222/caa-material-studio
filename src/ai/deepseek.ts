@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
-import { resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
-  InterlockingPattern, KirigamiCutoutPattern, MaterialId, ModuleType,
+  InterlockingPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
   SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
 } from '../types/design';
 
@@ -39,9 +39,14 @@ interface AgentResult {
 }
 
 type Rule = readonly [min: number, max: number, integer?: boolean] | readonly string[];
-const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock'] as const;
+const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami'] as const;
 const rules: Record<string, Rule> = {
   module: modules,
+  'origami.pattern': ORIGAMI_PATTERN_PRESETS.map(p => p.id),
+  'origami.knifeVariant': ORIGAMI_KNIFE_VARIANTS.map(p => p.id),
+  'origami.hingeMode': ORIGAMI_HINGE_PRESETS.map(p => p.id),
+  cols: [2, 48, true], rows: [1, 24, true], sheetWidth: [20, 3000], sheetHeight: [20, 3000],
+  pleatAngle: [45, 135], curvature: [0, 1], fingerTeeth: [3, 7, true], 'origami.kerfTolerance': [-0.2, 0.5],
   type: SURFACE_PRESETS.map(p => p.type),
   id: Object.keys(MATERIAL_PRESETS),
   'weaving.pattern': ['plain', 'twill', 'bias'],
@@ -160,10 +165,12 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
     kirigami: { ...a.kirigami, ...b.kirigami },
     interlocking: { ...a.interlocking, ...b.interlocking },
     weaving: { ...a.weaving, ...b.weaving },
+    origami: { ...a.origami, ...b.origami },
     selfLock: { ...a.selfLock, ...b.selfLock },
   });
   const valid = merge(DEFAULT_DESIGN_STATE, safePatch(DEFAULT_DESIGN_STATE, base));
   const next = merge(valid, safePatch(valid, patch));
+  next.origami.fingerTeeth |= 1;
   next.selfLock.joinMode = resolveSelfLockJoinMode(next.selfLock.pattern, next.selfLock.joinMode);
   return next;
 }
@@ -180,6 +187,16 @@ const materialWords: [RegExp, MaterialId][] = [
 ];
 const baffleWords = /错位|叠鳞|人字插接|鳞片|鱼鳞|瓦片|斜插|shingle|scale|staggered|baffle/i;
 const waveTenonWords = /波浪编织|编织穿榫|龙骨穿榫|wave[\s-]*weave|波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
+const foldWords: [RegExp, OrigamiPattern][] = [
+  [/环形\s*V|灯筒|cylindrical\s*v/i, 'cylindricalV'],
+  [/V\s*折|v[\s-]*fold/i, 'vFoldSpan'],
+  [/X\s*折|Yoshimura|x[\s-]*form/i, 'xFormSpan'],
+  [/刀折|knife/i, 'knifePleat'],
+  [/风琴荚|收束风琴|gathered\s*(accordion|pod)/i, 'gatheredAccordion'],
+  [/螺旋斜折|spiral/i, 'spiralPleat'],
+  [/滑移波纹|glide/i, 'glideChevron'],
+  [/水雷|waterbomb/i, 'waterbomb'],
+];
 const origamiWords: [RegExp, SelfLockPattern][] = [
   [/折角|星冠|origami[\s-]*crown|crown[\s-]*origami|corner[\s-]*folded star/i, 'origamiCrown'],
   [/星穹|折拱|星形折纸|origami[\s-]*star|star[\s-]*origami/i, 'origamiStar'],
@@ -189,12 +206,14 @@ const moduleWords: [RegExp, ModuleType][] = [
   [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
   [/互锁|肋片|华夫|斜交|菱格|interlock|waffle|diagrid/i, 'interlocking'],
   [/编织|斜纹|平纹|weav|twill|bias/i, 'weaving'],
-  [/切割折叠|切折|折纸|折面|蜂巢|拉花|百叶|镂空|kirigami|origami|pleat/i, 'kirigami'],
+  [/折纸|origami|pleat/i, 'origami'],
+  [/切割折叠|切折|折面|蜂巢|拉花|百叶|镂空|kirigami/i, 'kirigami'],
 ];
 const moduleNames: Record<ModuleType, string> = {
   kirigami: '切割折叠',
   interlocking: '开槽互锁',
   weaving: '条带编织',
+  origami: '折纸',
   selfLock: '自锁模块',
 };
 const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|variant|inspir|alternatives/i;
@@ -260,15 +279,29 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
 
   const structurePrompt = prompt.replace(/加大波浪|卡槽自锁/g, '');
   const origami = origamiWords.find(([re]) => re.test(structurePrompt))?.[1];
-  const module = origami ? 'selfLock' : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
+  const fold = foldWords.find(([re]) => re.test(structurePrompt))?.[1];
+  const hingeMode = /齿状榫卯|齿榫|finger[\s-]*joint/i.test(prompt) ? 'fingerJoint'
+    : /激光折痕|压痕/i.test(prompt) ? 'scoreCrease' : undefined;
+  const module = fold ? 'origami' : origami ? 'selfLock' : hingeMode ? 'origami' : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
   if (module) { patch.module = module; edits.push(moduleNames[module]); }
+  if (module === 'origami') {
+    const preset = ORIGAMI_PATTERN_PRESETS.find(p => p.id === fold);
+    if (preset) {
+      patch.origami = { pattern: preset.id, ...preset.defaults };
+      edits.push(preset.nameZh);
+    }
+    if (hingeMode) {
+      patch.origami = { ...patch.origami, hingeMode };
+      edits.push(ORIGAMI_HINGE_PRESETS.find(p => p.id === hingeMode)!.nameZh);
+    }
+  }
   const active = module ?? state.module;
 
   // Sub-pattern recognition for all modules
   const selfPattern: SelfLockPattern | undefined = origami ?? (
     /三爪|弧拱|tripod/i.test(prompt) ? 'tripodShell'
       : /十字|星环|cross/i.test(prompt) ? 'crossLattice' : undefined);
-  if (selfPattern) {
+  if (selfPattern && module !== 'origami') {
     patch.module = 'selfLock';
     patch.selfLock = { ...patch.selfLock, pattern: selfPattern };
     if (origami) edits.push(SELFLOCK_PATTERN_PRESETS.find(p => p.id === origami)!.nameZh);
@@ -292,7 +325,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : baffleWords.test(structurePrompt) ? 'staggeredBaffle'
       : /斜交|菱格|diagrid/i.test(prompt) ? 'diagrid'
       : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
-  if (interPattern && !origami) {
+  if (interPattern && !origami && module !== 'origami') {
     patch.module = 'interlocking';
     patch.interlocking = { ...patch.interlocking, pattern: interPattern };
     edits.push(INTERLOCKING_PATTERN_PRESETS.find(p => p.id === interPattern)!.nameZh);
@@ -303,7 +336,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : /蜂巢|六角|hex/i.test(prompt) ? 'hexCell'
         : /百叶|折翼|chevron|louver/i.test(prompt) ? 'chevron'
           : /菱形窗|diamond/i.test(prompt) ? 'diamond' : undefined;
-  if (kiriPattern && !origami) {
+  if (kiriPattern && !origami && module !== 'origami') {
     patch.module = 'kirigami';
     patch.kirigami = { ...patch.kirigami, cutoutPattern: kiriPattern };
   }
@@ -353,7 +386,10 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
 
   const safe = safePatch(state, patch);
   const craftAdvice = [material.laserNotes];
-  if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，也可直接在 3D 视口拖动操控点塑形。');
+  if (active === 'origami') {
+    const mode = resolveOrigamiHingeMode(patch.origami?.hingeMode ?? state.origami.hingeMode, patch.material?.thickness ?? state.material.thickness);
+    craftAdvice.push(mode === 'scoreCrease' ? '先用边料试刻，再按橙色山折与绿色谷折预压。' : '先试切一对互补齿榫，确认松紧和二面角再组装。');
+  } else if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，也可直接在 3D 视口拖动操控点塑形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
   if (comparison.test(prompt)) return {
     reply: '在同一张母曲面上比较三种代表结构：三爪自锁单元、45° 斜交华夫格与六角蜂巢切折。点选卡片即可实时试做。',
@@ -361,7 +397,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
   const summary = edits.join('、');
   return {
-    reply: edits.length ? `这版采用${summary}。你也可以在 3D 视口里直接拖动操控点微调曲面轮廓。`
+    reply: active === 'origami' ? `当前采用${summary || '折纸成型'}。可调节折展进度查看折面与接缝。` : edits.length ? `这版采用${summary}。你也可以在 3D 视口里直接拖动操控点微调曲面轮廓。`
       : `当前采用${moduleNames[active]}。${stability.verdictZh} 想先调整结构还是拖动操控点微调拓扑形态？`,
     craftAdvice, engineSource: 'local', ...(Object.keys(safe).length && { patch: safe, appliedSummary: summary }),
   };

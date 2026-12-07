@@ -1,6 +1,6 @@
 import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
 import type {
-  DesignState,
+  DesignState, OrigamiConfig, OrigamiPattern,
   InterlockingPattern,
   KirigamiCutoutPattern,
   MaterialId,
@@ -171,6 +171,38 @@ export const SELFLOCK_PATTERN_PRESETS: Array<{ id: SelfLockPattern; nameZh: stri
   { id: 'origamiCrown', nameZh: '折角星冠自锁', nameEn: 'Crown Origami' },
 ];
 
+export const ORIGAMI_PATTERN_PRESETS: { id: OrigamiPattern; nameZh: string; nameEn: string; code: string; defaults: Partial<OrigamiConfig> }[] = [
+  { id: 'vFoldSpan', nameZh: 'V 折拱跨', nameEn: 'V-Fold Span', code: '5.2',
+    defaults: { cols: 10, rows: 2, pleatAngle: 90, sheetWidth: 260, sheetHeight: 220, foldProgress: 0.78, curvature: 0.5 } },
+  { id: 'xFormSpan', nameZh: 'X 折穹拱', nameEn: 'X-Form Span', code: '5.1',
+    defaults: { cols: 8, rows: 6, pleatAngle: 90, sheetWidth: 260, sheetHeight: 260, foldProgress: 0.78, curvature: 0.5 } },
+  { id: 'cylindricalV', nameZh: '环形 V 折筒', nameEn: 'Cylindrical V', code: '4.6',
+    defaults: { cols: 24, rows: 2, pleatAngle: 78, sheetWidth: 420, sheetHeight: 150, foldProgress: 0.85, curvature: 0.8 } },
+  { id: 'knifePleat', nameZh: '收束刀折翼', nameEn: 'Knife Pleats', code: '3.2.2',
+    defaults: { cols: 12, rows: 1, pleatAngle: 75, sheetWidth: 280, sheetHeight: 140, foldProgress: 0.82, curvature: 0.75, knifeVariant: 'centerFan' } },
+  { id: 'gatheredAccordion', nameZh: '双端风琴荚', nameEn: 'Gathered Pod', code: '3.2.1',
+    defaults: { cols: 16, rows: 1, pleatAngle: 80, sheetWidth: 260, sheetHeight: 220, foldProgress: 0.85, curvature: 0.85 } },
+  { id: 'spiralPleat', nameZh: '螺旋斜折带', nameEn: 'Spiral Pleat', code: '3.1.1',
+    defaults: { cols: 18, rows: 1, pleatAngle: 68, sheetWidth: 340, sheetHeight: 90, foldProgress: 0.78, curvature: 0.5 } },
+  { id: 'glideChevron', nameZh: '滑移波纹折', nameEn: 'Glide Chevron', code: '1.2.4_2',
+    defaults: { cols: 8, rows: 6, pleatAngle: 62, sheetWidth: 260, sheetHeight: 240, foldProgress: 0.75, curvature: 0.45 } },
+  { id: 'waterbomb', nameZh: '水雷柔性折', nameEn: 'Waterbomb', code: '1.2.4_1',
+    defaults: { cols: 8, rows: 5, pleatAngle: 90, sheetWidth: 280, sheetHeight: 210, foldProgress: 0.78, curvature: 0.75 } },
+];
+
+export const ORIGAMI_KNIFE_VARIANTS = [
+  { id: 'centerFan', code: '3.2.2_1', nameZh: '中心收束扇', nameEn: 'Center Fan' },
+  { id: 'edgeSpiral', code: '3.2.2_2', nameZh: '边缘螺旋梯', nameEn: 'Edge Spiral' },
+  { id: 'bowtie', code: '3.2.2_3', nameZh: '镜像蝶翼', nameEn: 'Mirrored Bowtie' },
+  { id: 'edgeWave', code: '3.2.2_4', nameZh: '镜像浪拱', nameEn: 'Mirrored Wave' },
+] as const;
+
+export const ORIGAMI_HINGE_PRESETS = [
+  { id: 'auto', nameZh: '自动匹配', nameEn: 'Auto ≤1.5mm' },
+  { id: 'scoreCrease', nameZh: '激光折痕', nameEn: 'Score Crease' },
+  { id: 'fingerJoint', nameZh: '齿状榫卯', nameEn: 'Finger Joint' },
+] as const;
+
 export const LASER_BED_PRESETS = [
   { nameZh: '良渚桌面机', width: 600, height: 400 },
   { nameZh: '标准工业机', width: 900, height: 600 },
@@ -183,6 +215,7 @@ function recipe(
   module: ModuleType,
   id: MaterialId,
   overrides?: {
+    origamiPattern?: OrigamiPattern;
     kirigamiJoin?: KirigamiJoinMode;
     kirigamiPattern?: KirigamiCutoutPattern;
     interlockingPattern?: InterlockingPattern;
@@ -202,6 +235,12 @@ function recipe(
       controlPoints: preset.config.controlPoints.map((cp) => ({ ...cp })),
     },
     module,
+    origami: {
+      pattern: overrides?.origamiPattern ?? 'vFoldSpan', hingeMode: 'auto', knifeVariant: 'centerFan',
+      fingerTeeth: 5, kerfTolerance: 0.12, cols: 10, rows: 2, pleatAngle: 90,
+      sheetWidth: 260, sheetHeight: 220, foldProgress: 0.78, curvature: 0.5,
+      ...ORIGAMI_PATTERN_PRESETS.find(p => p.id === overrides?.origamiPattern)?.defaults,
+    },
     kirigami: {
       uCount: 18, vCount: 6, foldDepth: 5, cutoutRatio: 0.34,
       cutoutPattern: overrides?.kirigamiPattern ?? 'diamond',
@@ -249,6 +288,8 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('十字星环 · 莫比乌斯自锁壳体', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'crossLattice', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),
   recipe('星穹折拱 · 卡纸单元', 'saddle', 'selfLock', 'cardboard', { selfLockPattern: 'origamiStar', selfLockViewMode: 'unit' }),
   recipe('折角星冠 · 卡纸单元', 'torus', 'selfLock', 'cardboard', { selfLockPattern: 'origamiCrown', selfLockViewMode: 'unit' }),
+  recipe('折纸拱穹 · 卡纸 X 折跨', 'torus', 'origami', 'cardboard', { origamiPattern: 'xFormSpan' }),
+  recipe('环形 V 折灯筒 · 桦木齿榫', 'torus', 'origami', 'birch', { origamiPattern: 'cylindricalV' }),
 ];
 
 export const DEFAULT_DESIGN_STATE = WORKSHOP_RECIPES[0];

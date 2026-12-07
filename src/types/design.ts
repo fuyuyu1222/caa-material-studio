@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 
 export type SurfaceType = 'mobius' | 'torus' | 'saddle';
 
-export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock';
+export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami';
 
 export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'chevron';
 
@@ -168,6 +168,44 @@ export interface ViewportOptions {
   assemblyStep: number; // 1..totalSteps, or 0 for all
 }
 
+export type OrigamiPattern = 'vFoldSpan' | 'xFormSpan' | 'cylindricalV' | 'knifePleat'
+  | 'gatheredAccordion' | 'spiralPleat' | 'glideChevron' | 'waterbomb';
+export type OrigamiKnifeVariant = 'centerFan' | 'edgeSpiral' | 'bowtie' | 'edgeWave';
+export type OrigamiHingeMode = 'auto' | 'scoreCrease' | 'fingerJoint';
+
+export interface OrigamiConfig {
+  pattern: OrigamiPattern;
+  hingeMode: OrigamiHingeMode;
+  /** 0 = flat sheet, 1 = fully folded. */
+  foldProgress: number;
+  sheetWidth: number;
+  sheetHeight: number;
+  cols: number;
+  rows: number;
+  /** Characteristic crease angle in degrees. */
+  pleatAngle: number;
+  knifeVariant: OrigamiKnifeVariant;
+  /** Global bend or gather intensity (0–1). */
+  curvature: number;
+  /** Requested odd segment count (3, 5 or 7). */
+  fingerTeeth: number;
+  /** Kerf fit adjustment in millimetres. */
+  kerfTolerance: number;
+}
+
+export interface OrigamiCrease3D {
+  p1: [number, number, number];
+  p2: [number, number, number];
+  /** Displacements from neutral endpoints to the visible sheet skin. */
+  offsets?: [[number, number, number], [number, number, number]];
+  kind: 'M' | 'V';
+}
+
+export function resolveOrigamiHingeMode(hingeMode: OrigamiHingeMode | undefined, thickness: number) {
+  if (hingeMode === 'scoreCrease' || hingeMode === 'fingerJoint') return hingeMode;
+  return thickness > 1.5 ? 'fingerJoint' : 'scoreCrease';
+}
+
 export interface DesignState {
   title: string;
   surface: SurfaceConfig;
@@ -175,6 +213,7 @@ export interface DesignState {
   kirigami: KirigamiConfig;
   interlocking: InterlockingConfig;
   weaving: WeavingConfig;
+  origami: OrigamiConfig;
   selfLock: SelfLockConfig;
   material: MaterialConfig;
 }
@@ -315,6 +354,7 @@ export interface ModuleTierSummary {
 }
 
 export interface PipelineOutput {
+  origamiCreases3D?: OrigamiCrease3D[];
   interlockingGrid?: { xRows: number; zRows: number };
   selfLockJointFit?: SelfLockJointFit;
   baseSurfaceGeometry: THREE.BufferGeometry;

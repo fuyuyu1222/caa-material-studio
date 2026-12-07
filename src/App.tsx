@@ -11,7 +11,7 @@ import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
 import { TopInstrumentBar } from './components/TopInstrumentBar';
 import { Viewport3D } from './components/Viewport3D';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
 import { runDesignPipeline } from './engine/pipeline';
 import { exportLayoutToDXF } from './exporters/dxf';
 import { exportLayoutToSVG } from './exporters/svg';
@@ -82,7 +82,7 @@ const WELCOME_MESSAGE: AgentMessage = {
   timestamp: Date.now(),
   engineSource: 'local',
   content:
-    '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选定「自锁模块 / 开槽互锁 / 切割折叠 / 条带编织」及具体子结构；② 再选择「莫比乌斯环 / 环面拱门 / 双曲面」三大拓扑，并直接在 3D 视口拖动球形操控点自由塑形；也可以随时用自然语言和我共创方案。',
+    '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选定「自锁模块 / 开槽互锁 / 切割折叠 / 条带编织 / 折纸成型」及具体子结构。折纸可直接调节折展进度。其他模块可选择「莫比乌斯环 / 环面拱门 / 双曲面」三大拓扑，并直接在 3D 视口拖动球形操控点自由塑形；也可以随时用自然语言和我共创方案。',
   craftAdvice: [
     '良渚激光切割提示：导出 DXF / SVG 已按 1:1 毫米比例自动分红（全切）、蓝（折痕）、绿（编号雕刻）三层。',
     '拖动 3D 操控点后，站立承重检测与 2D 激光切割排版都会实时同步更新。',
@@ -161,6 +161,7 @@ export default function App() {
         !patch.title &&
         (patch.surface?.type !== undefined ||
           patch.module !== undefined ||
+          patch.origami?.pattern !== undefined ||
           patch.material?.id !== undefined ||
           patch.selfLock?.viewMode !== undefined)
       ) {
@@ -176,6 +177,10 @@ export default function App() {
                 ? '开槽互锁'
                 : '条带编织';
         const matName = MATERIAL_PRESETS[next.material.id]?.nameZh ?? next.material.id;
+        if (next.module === 'origami') {
+          const pattern = ORIGAMI_PATTERN_PRESETS.find(p => p.id === next.origami.pattern);
+          return { ...next, title: `${matName} · ${pattern?.nameZh ?? next.origami.pattern}折纸` };
+        }
         return {
           ...next,
           title:
@@ -268,7 +273,7 @@ export default function App() {
           deepseekSettings,
         );
         if (res.patch && Object.keys(res.patch).length > 0) {
-          setDesignState((prev) => applyDesignPatch(prev, res.patch!));
+          handlePatchState(res.patch);
         }
         const assistantMsg: AgentMessage = {
           id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -296,15 +301,15 @@ export default function App() {
         setIsThinking(false);
       }
     },
-    [deepseekSettings, designState, isThinking, messages, output.stability],
+    [deepseekSettings, designState, handlePatchState, isThinking, messages, output.stability],
   );
 
   const handleApplyVariant = useCallback(
     (variant: DesignVariantProposal) => {
-      setDesignState((prev) => applyDesignPatch(prev, variant.patch));
+      handlePatchState(variant.patch);
       showToast(`已应用方案：${variant.name}`);
     },
-    [showToast],
+    [handlePatchState, showToast],
   );
 
   const handleSaveSnapshot = useCallback(() => {

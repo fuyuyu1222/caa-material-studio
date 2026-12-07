@@ -1,4 +1,6 @@
+import { BufferGeometry } from 'three';
 import { groundParts } from './geometry';
+import { generateOrigami } from './origami';
 import { generateInterlocking } from './interlocking';
 import { generateKirigami } from './kirigami';
 import { nestLaserParts } from './nesting';
@@ -79,6 +81,12 @@ function buildGenericSizeTiers(parts2D: LaserPart2D[], parts3D: Part3DMeshData[]
 }
 
 function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): AssemblyStepInfo[] {
+  if (state.module === 'origami' && parts3D[0]?.id === 'O-SHEET') {
+    return [
+      { step: 1, partIds: ['O-SHEET'], title: '切割与刻痕', description: '激光切割外框与山/谷折痕。先在边料上试刻，再按 SCORE 折痕线加工。' },
+      { step: 2, partIds: ['O-SHEET'], title: '预压与折展', description: '沿山谷折痕预压并逐步折展成型，依次调整相邻折面。' },
+    ];
+  }
   const byStep = new Map<number, Part3DMeshData[]>();
   for (const part of parts3D) {
     const list = byStep.get(part.stepIndex) ?? [];
@@ -96,6 +104,12 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
     const groupParts = byStep.get(step) ?? [];
     const partIds = groupParts.map((p) => p.id);
 
+    if (state.module === 'origami') {
+      const instructions = ['从第一对相邻折板开始，检查凸齿与凹槽的配合。', '沿已有接缝继续干装，保留调整余量。',
+        '依次接入下一组折板，核对各接缝二面角。', '补齐最后一组，复核整体折角后少量点胶固定。'];
+      return { step, partIds, title: `齿榫折板 · 第 ${step} 组`,
+        description: `${partIds[0]}–${partIds[partIds.length - 1]}：${instructions[index]}` };
+    }
     if (state.module === 'selfLock') {
       const { pattern, invertFold, viewMode } = state.selfLock;
       const join = resolveSelfLockJoinMode(pattern, state.selfLock.joinMode);
@@ -208,15 +222,17 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
 }
 
 export function runDesignPipeline(state: DesignState): PipelineOutput {
-  const evaluator = createSurfaceEvaluator(state.surface);
-  const baseSurfaceGeometry = buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator);
+  const evaluator = state.module === 'origami' ? undefined : createSurfaceEvaluator(state.surface);
+  const baseSurfaceGeometry = evaluator ? buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator) : new BufferGeometry();
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'interlockingGrid'>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiCreases3D' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
+  } else if (state.module === 'origami') {
+    generated = generateOrigami(state);
   } else if (state.module === 'interlocking') {
     generated = generateInterlocking(state, evaluator);
   } else if (state.module === 'selfLock') {
@@ -243,10 +259,11 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   );
   const stability = evaluateStability(generated.parts3D, state, selfLockJointFit);
   const assemblySteps = buildAssemblySteps(state, generated.parts3D);
-  const controlHandles = evaluator.controlHandles();
+  const controlHandles = evaluator?.controlHandles() ?? [];
 
   return {
     baseSurfaceGeometry,
+    ...(generated.origamiCreases3D && { origamiCreases3D: generated.origamiCreases3D }),
     ...(generated.interlockingGrid && { interlockingGrid: generated.interlockingGrid }),
     ...(selfLockJointFit && { selfLockJointFit }),
     parts3D: generated.parts3D,

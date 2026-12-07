@@ -1,4 +1,4 @@
-import { resolveSelfLockJoinMode } from '../types/design';
+import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/design';
 import { hardwareMaterial } from '../data/hardwareMaterial';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
@@ -6,8 +6,9 @@ import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitContro
 import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
 import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
-import { MATERIAL_PRESETS } from '../data/presets';
+import { ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
 import type {
+  OrigamiCrease3D,
   ControlHandle3D,
   MaterialPreset,
   ModuleTierSummary,
@@ -85,8 +86,29 @@ function CameraRig({
   return <OrbitControls ref={controls} makeDefault enabled={orbitEnabled} enableDamping minDistance={12} maxDistance={20000} />;
 }
 
+function CreaseOverlay({ creases }: { creases: OrigamiCrease3D[] }) {
+  const lines = useMemo(() => {
+    const groups = { M: [] as number[], V: [] as number[] };
+    for (const { p1, p2, kind, offsets } of creases) {
+      if (!offsets) continue;
+      // Follow both physical skins so an orbit can reveal either side of the sheet.
+      for (const side of [-1.02, 1.02]) {
+        for (const [i, endpoint] of [p1, p2].entries()) {
+          groups[kind].push(...endpoint.map((value, axis) => value + side * offsets[i][axis]));
+        }
+      }
+    }
+    return { M: new Float32Array(groups.M), V: new Float32Array(groups.V) };
+  }, [creases]);
+  return <>{(['M', 'V'] as const).map(kind => <lineSegments key={kind} renderOrder={3}>
+    <bufferGeometry><bufferAttribute attach="attributes-position" args={[lines[kind], 3]}/></bufferGeometry>
+    <lineBasicMaterial color={kind === 'M' ? '#EA580C' : '#0D9488'} depthTest depthWrite={false} toneMapped={false}/>
+  </lineSegments>)}</>;
+}
+
 function StudioPart({
   part,
+  creases,
   index,
   material,
   viewport,
@@ -94,6 +116,7 @@ function StudioPart({
   activeTier,
 }: {
   part: Part3DMeshData;
+  creases?: OrigamiCrease3D[];
   index: number;
   material: MaterialPreset;
   viewport: ViewportOptions;
@@ -149,6 +172,7 @@ function StudioPart({
   const roughness = hardware ? hardware.roughness : colorBySize ? Math.max(material.roughness, 0.44) : material.roughness;
 
   return <group ref={group}>
+    {creases && creases.length > 0 && <CreaseOverlay creases={creases}/>}
     <mesh geometry={part.geometry}>
       <meshStandardMaterial color={tint} metalness={metalness}
         roughness={roughness} side={DoubleSide} opacity={alpha}
@@ -704,12 +728,16 @@ export function Viewport3D({
   const hasDeformation = state.surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
   const isSelfLock = state.module === 'selfLock';
   const isSelfLockUnit = isSelfLock && state.selfLock.viewMode === 'unit';
+  const isOrigami = state.module === 'origami';
+  const hideSurfaceGuides = isSelfLockUnit || isOrigami;
+  const activeHinge = resolveOrigamiHingeMode(state.origami.hingeMode, state.material.thickness);
   const activeTier = hoveredTier ?? pinnedTier;
 
   // Clear selected control point when switching surface or entering single-unit mode
   useEffect(() => {
     setSelectedCpId(null);
-  }, [state.surface.type, isSelfLockUnit]);
+    setDraggingCp(null);
+  }, [state.surface.type, hideSurfaceGuides]);
 
   // Clear pinned tier when turning off part labels or changing module
   useEffect(() => {
@@ -737,14 +765,16 @@ export function Viewport3D({
     return box;
   }, [parts3D]);
   const stageSize = Math.max(isSelfLockUnit ? 180 : 300, ...stability.boundingBoxMm) * 3;
-  const cameraResetKey = `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
+  const cameraResetKey = isOrigami ? `origami:${state.origami.pattern}` : `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
 
   const rail = [
     { icon: Tag, label: '零件标签与尺寸分色模拟', active: viewport.showPartLabels, click: () => onChangeViewport({ showPartLabels: !viewport.showPartLabels }) },
     { icon: Ruler, label: '3D 整体尺寸标尺', active: showDimensions, click: () => setShowDimensions(v => !v) },
-    { icon: Move3d, label: '自由塑形操控点', active: !isSelfLockUnit && viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
-    { icon: Layers, label: '母曲面线框', active: !isSelfLockUnit && viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
-    { icon: Pentagon, label: '支撑范围与重心', active: !isSelfLockUnit && viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
+    ...(!hideSurfaceGuides ? [
+      { icon: Move3d, label: '自由塑形操控点', active: !hideSurfaceGuides && viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
+      { icon: Layers, label: '母曲面线框', active: !hideSurfaceGuides && viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
+      { icon: Pentagon, label: '支撑范围与重心', active: !hideSurfaceGuides && viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
+    ] : []),
     { icon: Boxes, label: '虚实线框对照', active: viewport.wireframeCompare, click: () => onChangeViewport({ wireframeCompare: !viewport.wireframeCompare }) },
     { icon: Maximize2, label: '爆炸视图', active: viewport.explodedFactor > 0, click: () => onChangeViewport({ explodedFactor: viewport.explodedFactor > 0 ? 0 : 1 }) },
     { icon: ListOrdered, label: '装配步骤', active: expanded || !!step, click: () => {
@@ -772,19 +802,20 @@ export function Viewport3D({
         <StudioPart
           key={part.id}
           part={part}
+          creases={isOrigami && activeHinge === 'scoreCrease' ? output.origamiCreases3D : undefined}
           index={idx}
-          step={partSteps.get(part.id) ?? part.stepIndex}
+          step={isOrigami && activeHinge === 'scoreCrease' ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
           material={MATERIAL_PRESETS[state.material.id]}
           viewport={viewport}
           activeTier={activeTier}
         />
       ))}
       {showDimensions && <DimensionBox3D bounds={bounds} boundingBoxMm={stability.boundingBoxMm} />}
-      {!isSelfLockUnit && viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
+      {!hideSurfaceGuides && viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
         <meshBasicMaterial wireframe color={cobalt} transparent opacity={0.18} depthWrite={false} />
       </mesh>}
-      {!isSelfLockUnit && viewport.showStabilityOverlay && <Support metrics={stability} />}
-      {!isSelfLockUnit && viewport.showControlPoints && (
+      {!hideSurfaceGuides && viewport.showStabilityOverlay && <Support metrics={stability} />}
+      {!hideSurfaceGuides && viewport.showControlPoints && (
         <ControlHandlesLayer
           handles={controlHandles}
           scale={state.surface.scale}
@@ -821,7 +852,7 @@ export function Viewport3D({
     </div>
 
     <div className="absolute right-3 top-3 flex items-center gap-2">
-      {!isSelfLockUnit && viewport.showControlPoints && (
+      {!hideSurfaceGuides && viewport.showControlPoints && (
         <div className={panel + ' flex items-center gap-1.5 px-2.5 py-1 text-[11px]'}>
           <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
           <span className="text-swiss-muted">
@@ -878,23 +909,23 @@ export function Viewport3D({
           <label className="flex shrink-0 items-center gap-1.5">
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
               <Ruler size={12} className="shrink-0 text-swiss-cobalt" />
-              整体尺寸
+              {isOrigami ? '折展' : '整体尺寸'}
             </span>
             <input
               type="range"
-              aria-label="整体尺寸"
+              aria-label={isOrigami ? '折展' : '整体尺寸'}
               className="swiss-slider !w-20 shrink-0"
-              min={180}
-              max={450}
+              min={isOrigami ? 0 : 180}
+              max={isOrigami ? 100 : 450}
               step={1}
-              value={state.surface.scale}
-              onChange={(e) => onPatchState({ surface: { scale: e.currentTarget.valueAsNumber } })}
+              value={isOrigami ? Math.round(state.origami.foldProgress * 100) : state.surface.scale}
+              onChange={(e) => onPatchState(isOrigami ? { origami: { foldProgress: e.currentTarget.valueAsNumber / 100 } } : { surface: { scale: e.currentTarget.valueAsNumber } })}
             />
             <span className="min-w-[2.9rem] shrink-0 whitespace-nowrap text-right font-mono font-bold tabular-nums text-swiss-cobalt">
-              {Math.round(state.surface.scale)} mm
+              {isOrigami ? Math.round(state.origami.foldProgress * 100) + '%' : Math.round(state.surface.scale) + ' mm'}
             </span>
           </label>
-          {isSelfLock && (
+          {(isSelfLock || isOrigami) && (
             <label className="flex shrink-0 items-center gap-1.5 border-l border-swiss-line pl-2">
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
                 <Layers size={12} className="shrink-0 text-swiss-cobalt" />
@@ -945,6 +976,8 @@ export function Viewport3D({
           ) : (
             <>
               <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
+              {isOrigami && <><strong>{ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
+                <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整张片材' : `厚材齿状榫卯 · ${output.parts2D.length} 块折板`}</span></>}
               <strong>{stability.verdictZh}</strong>
               <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>
               <span className="font-mono">支撑 {stability.supportAreaCm2.toFixed(1)} cm²</span>

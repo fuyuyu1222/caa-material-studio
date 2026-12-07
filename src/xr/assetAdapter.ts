@@ -1,4 +1,4 @@
-import { resolveSelfLockJoinMode } from '../types/design';
+import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/design';
 import { Box3, Color, Mesh, MeshStandardMaterial, Vector3 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { applyDesignPatch } from '../ai/deepseek';
@@ -32,6 +32,9 @@ function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPart
     return `铆钉 / 定位销 Ø${state.weaving.rivetDiameter.toFixed(1)} mm`;
   }
   const thickness = state.material.thickness;
+  if (state.module === 'origami') {
+    return resolveOrigamiHingeMode(state.origami.hingeMode, thickness) === 'fingerJoint' ? '按编号试配互补齿榫' : '沿山谷线压折';
+  }
   if (state.module === 'interlocking') {
     const slotW = Math.max(0.2, thickness + state.interlocking.kerfTolerance);
     return `板厚 ${thickness.toFixed(1)} mm · 槽宽 ${slotW.toFixed(2)} mm`;
