@@ -47,6 +47,7 @@ export interface XRPartItem {
   centroidMeters: [number, number, number];
   /** Normalized explosion / insertion guide direction */
   explodeDir: [number, number, number];
+  hardwareKind?: 'metal' | 'cord';
   accentTint?: string;
   sizeTier?: string;
   tierColor?: string;

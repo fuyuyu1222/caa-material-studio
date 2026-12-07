@@ -7,6 +7,8 @@ import type {
   MaterialPreset,
   ModuleType,
   SelfLockPattern,
+  SelfLockJoinMode,
+  KirigamiJoinMode,
   SurfaceConfig,
   SurfaceControlPoint,
   SurfaceType,
@@ -147,6 +149,21 @@ export const INTERLOCKING_PATTERN_PRESETS: Array<{ id: InterlockingPattern; name
   { id: 'waveTenon', nameZh: '波浪编织穿榫', nameEn: 'Wave Weave Tenon' },
 ];
 
+export const SELFLOCK_JOIN_PRESETS: Array<{ id: SelfLockJoinMode; nameZh: string; nameEn: string }> = [
+  { id: 'slot', nameZh: '开槽自锁', nameEn: 'Slot Lock' },
+  { id: 'pinch', nameZh: '金属夹扣', nameEn: 'Metal Pinch' },
+  { id: 'cord', nameZh: '绳索绑扎', nameEn: 'Cord Lace' },
+  { id: 'rivet', nameZh: '铆钉/鸡眼', nameEn: 'Brass Rivet' },
+];
+
+export const KIRIGAMI_JOIN_PRESETS: Array<{ id: KirigamiJoinMode; nameZh: string; nameEn: string }> = [
+  { id: 'tabSlot', nameZh: '插舌卡槽', nameEn: 'Tab & Slot' },
+  { id: 'pinch', nameZh: '金属夹扣', nameEn: 'Metal Pinch' },
+  { id: 'rivet', nameZh: '铆钉搭接', nameEn: 'Rivet Lap' },
+  { id: 'cord', nameZh: '绳索缝合', nameEn: 'Cord Stitch' },
+  { id: 'glueTab', nameZh: '胶粘折耳', nameEn: 'Glue Tab' },
+];
+
 export const SELFLOCK_PATTERN_PRESETS: Array<{ id: SelfLockPattern; nameZh: string; nameEn: string }> = [
   { id: 'tripodShell', nameZh: '三爪弧拱自锁', nameEn: 'Tripod Shell' },
   { id: 'crossLattice', nameZh: '十字星环自锁', nameEn: 'Cross Lock' },
@@ -166,6 +183,7 @@ function recipe(
   module: ModuleType,
   id: MaterialId,
   overrides?: {
+    kirigamiJoin?: KirigamiJoinMode;
     kirigamiPattern?: KirigamiCutoutPattern;
     interlockingPattern?: InterlockingPattern;
     lighteningHoles?: boolean;
@@ -186,6 +204,7 @@ function recipe(
     kirigami: {
       uCount: 18, vCount: 6, foldDepth: 5, cutoutRatio: 0.34,
       cutoutPattern: overrides?.kirigamiPattern ?? 'diamond',
+      joinMode: overrides?.kirigamiJoin ?? 'tabSlot',
       foldProgress: 1, addTabs: true,
     },
     interlocking: {
@@ -197,6 +216,7 @@ function recipe(
     },
     selfLock: {
       pattern: overrides?.selfLockPattern ?? 'tripodShell',
+      joinMode: 'slot',
       invertFold: false,
       viewMode: overrides?.selfLockViewMode ?? 'surface',
       armWidth: 0.28,
@@ -223,7 +243,7 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪弧拱 · 自锁模块原型', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
   recipe('鳞片斜插 · 桦木光影拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'staggeredBaffle', lighteningHoles: false }),
   recipe('波浪编织穿榫 · 亚克力双曲屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveTenon', lighteningHoles: false }),
-  recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell' }),
+  recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell', kirigamiJoin: 'rivet' }),
   recipe('交织鞍脊 · 胡桃木斜编曲面', 'saddle', 'weaving', 'walnut'),
   recipe('十字星环 · 莫比乌斯自锁壳体', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'crossLattice', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),
   recipe('星穹折拱 · 卡纸单元', 'saddle', 'selfLock', 'cardboard', { selfLockPattern: 'origamiStar', selfLockViewMode: 'unit' }),

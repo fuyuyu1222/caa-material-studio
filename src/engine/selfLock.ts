@@ -1,4 +1,4 @@
-import { Vector2, Vector3 } from 'three';
+import { ShapeUtils, Vector2, Vector3 } from 'three';
 import { isOrigamiPattern } from '../types/design';
 import type {
   DesignState,
@@ -6,8 +6,10 @@ import type {
   ModuleTierSummary,
   Part3DMeshData,
   SelfLockJointFit,
+  SelfLockJoinMode,
   SelfLockPattern,
 } from '../types/design';
+import { seamHardware, type HardwareSite } from './joinHardware';
 import { bounded, meshPart, newLaserPart, normalizePart, thickenSheet } from './geometry';
 import { buildOrigamiUnit, origamiMinimumRadius, type OrigamiLabelBox } from './selfLockOrigami';
 import { createSurfaceEvaluator, type SurfaceEvaluator } from './surfaces';
@@ -15,7 +17,9 @@ import { createSurfaceEvaluator, type SurfaceEvaluator } from './surfaces';
 const TIER_COLORS = ['#2546F0', '#0D9488', '#D97706', '#7C3AED', '#DC2626'];
 
 interface UnitSculptParams {
+  thickness: number;
   pattern: SelfLockPattern;
+  joinMode: SelfLockJoinMode;
   radius: number;
   slotWidth: number;
   archLift: number;
@@ -27,12 +31,14 @@ interface UnitSculptParams {
 
 interface Unit2DSpec {
   mesh: CurvedMesh;
+  circles: LaserPart2D['cutCircles'];
   outer: Vector2[];
   holes: Vector2[][];
   scores: LaserPart2D['scoreLines'];
   radius: number;
   holeRadius: number;
   sites: JointSites[];
+  hardwareSites: Map<Vector3, HardwareSite>;
   pitchFactor: number;
   twist: number;
 }
@@ -264,6 +270,9 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
   const { radius: R, apertureRatio, slotWidth } = params;
   const { N, angleStep, beta, waistRadius, halfW, flangeW, tipX, section, frame, joint, room, arc, atArc } = curvedUnitProfile(params);
   const { lead, trail, cheekLo, cheekHi, bridge, middle, leadDepth, trailDepth } = joint;
+  const slotted = params.joinMode === 'slot';
+  const circles: LaserPart2D['cutCircles'] = [];
+  const holeRadii = new Map<number, number>();
   const origin = new Vector2();
   const holeRadius = waistRadius * clamp(apertureRatio * 1.45, 0, .58);
   const holes = holeRadius ? [regularPolygon(N, holeRadius, 0, true)] : [];
@@ -317,6 +326,7 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
   };
   const bands = stations.slice(1).map((b, j) => {
     const t = (stations[j] + b) / 2;
+    if (!slotted) return [true, true, true];
     return [true, t < outerLo || t > outerHi,
       (t < innerLo || t > innerHi) && (t < leadLo || t > leadHi) && (t < trailLo || t > trailHi)];
   });
@@ -347,6 +357,7 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
       const a = rows[j], b = rows[j + 1];
       const p = points[a[0]], q = points[b[0]];
       scores.push({ x1: p.x, y1: p.y, x2: q.x, y2: q.y });
+      if (!slotted) continue;
       bands[j].forEach((solid, level) => {
         if (solid) quad(b[level], a[level], a[level + 1], b[level + 1]);
       });
@@ -359,15 +370,55 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
       }
     };
     outer.push(points[rows[0][0]]);
-    trace(0, leadLo, 3);
-    trace(leadLo, leadHi, 2);
-    trace(leadHi, innerLo, 3);
-    trace(innerLo, outerLo, 2);
-    trace(outerLo, outerHi, 1);
-    trace(outerHi, innerHi, 2);
-    trace(innerHi, trailLo, 3);
-    trace(trailLo, trailHi, 2);
-    trace(trailHi, 1, 3);
+    if (!slotted) {
+      trace(0, 1, 3);
+      // Each consecutive pair of mating stations owns a separate flange patch.
+      // Subdivide between holes so the curved flange retains its sampled bend.
+      const contacts = [lead, cheekLo, cheekHi, trail].sort((a,b)=>a-b);
+      const spans = contacts.map((t,i) => {
+        const left = i ? (contacts[i-1]+t)/2 : 0, right = i+1<contacts.length ? (contacts[i+1]+t)/2 : 1;
+        const begin = stations.findIndex(x=>x >= (left+t)/2), end = stations.findIndex(x=>x >= (right+t)/2);
+        return {t,begin,end};
+      });
+      let start = 0;
+      for (const {t,begin,end} of spans) {
+        for (let j=start;j<begin;j++) quad(rows[j+1][0],rows[j][0],rows[j][3],rows[j+1][3]);
+        const patchRows = rows.slice(begin,end+1);
+        const loop = [...patchRows.map(r=>r[3]),...patchRows.map(r=>r[0]).reverse()];
+        const {p,n}=section(t);
+        p.rotateAround(origin,rotation); n.rotateAround(origin,rotation);
+        const center=p.clone().addScaledVector(n,flangeW/2);
+        const radius=Math.min(1.4,flangeW*.2, ...loop.map((index,i)=>{
+          const a=points[index], d=points[loop[(i+1)%loop.length]].clone().sub(a);
+          return center.distanceTo(a.clone().addScaledVector(d,clamp(center.clone().sub(a).dot(d)/d.lengthSq(),0,1)))*.55;
+        }));
+        holeRadii.set(t,radius);
+        circles.push({cx:center.x,cy:center.y,r:radius});
+        const tangent = new Vector2(-n.y,n.x);
+        const ring = regularPolygon(16,radius).map(q=>center.clone().add(q));
+        const ids=ring.map(q=>{
+          const delta=q.clone().sub(center);
+          const crease=vertex(p.clone().addScaledVector(tangent,delta.dot(tangent)));
+          const index=vertex(q);
+          strips.push({crease,outward:n,offsets:[{index,distance:flangeW/2+delta.dot(n)}]});
+          return index;
+        });
+        const all=[...loop,...ids];
+        for(const tri of ShapeUtils.triangulateShape(loop.map(i=>points[i]),[ring])) faces.push(...tri.map(i=>all[i]));
+        start=end;
+      }
+      for(let j=start;j<stations.length-1;j++) quad(rows[j+1][0],rows[j][0],rows[j][3],rows[j+1][3]);
+    } else {
+      trace(0, leadLo, 3);
+      trace(leadLo, leadHi, 2);
+      trace(leadHi, innerLo, 3);
+      trace(innerLo, outerLo, 2);
+      trace(outerLo, outerHi, 1);
+      trace(outerHi, innerHi, 2);
+      trace(innerHi, trailLo, 3);
+      trace(trailLo, trailHi, 2);
+      trace(trailHi, 1, 3);
+    }
     outer.push(points[rows[rows.length - 1][0]]);
   }
 
@@ -403,8 +454,23 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
     const { crease, direction } = frame(t);
     return crease.addScaledVector(direction, distance).applyAxisAngle(new Vector3(0, 0, 1), angle);
   };
+  const hardwareSites = new Map<Vector3, HardwareSite>();
+  const hardwareContact = (t: number, angle: number) => {
+    const point = site(t, flangeW/2, angle);
+    const outward = site(t, flangeW, angle).sub(point).normalize();
+    const tangent = site(t+.00001, flangeW/2, angle).sub(site(t-.00001, flangeW/2, angle));
+    const normal = outward.clone().cross(tangent).normalize();
+    if (normal.z < 0) normal.negate();
+    const cord = params.joinMode === 'cord';
+    const contact = cord ? site(t, flangeW, angle) : point.clone();
+    const radial = new Vector3(point.x,point.y,0).normalize();
+    contact.addScaledVector(radial,(cord ? Math.max(1.2,params.thickness*.6) : params.thickness)/2);
+    hardwareSites.set(contact,{point,normal,outward,radius:holeRadii.get(t)!,rimDistance:flangeW/2});
+    return contact;
+  };
   const lockSite = (t: number, depth: number, angle: number) => {
     const { crease, direction } = frame(t);
+    if (!slotted) return hardwareContact(t,angle);
     const contact = joint.flat ? depth : (joint.z - crease.z) / direction.z;
     return site(t, clamp(contact, depth, flangeW), angle);
   };
@@ -414,11 +480,11 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
       right: lockSite(trail, trailDepth, (k - 1) * angleStep),
     },
     portal: {
-      left: site(cheekLo, midDepth(cheekLo), k * angleStep),
-      right: site(cheekHi, midDepth(cheekHi), k * angleStep),
+      left: slotted ? site(cheekLo, midDepth(cheekLo), k * angleStep) : hardwareContact(cheekLo,k * angleStep),
+      right: slotted ? site(cheekHi, midDepth(cheekHi), k * angleStep) : hardwareContact(cheekHi,k * angleStep),
     },
   }));
-  return { outer, holes, scores, radius: R, holeRadius, sites, pitchFactor: joint.pitchFactor, twist: joint.twist, mesh: { points, faces, strips } };
+  return { outer, holes, circles, scores, radius: R, holeRadius, sites, hardwareSites, pitchFactor: joint.pitchFactor, twist: joint.twist, mesh: { points, faces, strips } };
 }
 
 function foldedSurface(R: number, archLift: number) {
@@ -466,7 +532,7 @@ function buildLaserUnitPart(
   id: string,
   diameterMm: number,
   stepIndex: number,
-  spec: Pick<Unit2DSpec, 'outer' | 'holes' | 'scores' | 'radius' | 'holeRadius'> & { labelBox?: OrigamiLabelBox },
+  spec: Pick<Unit2DSpec, 'outer' | 'holes' | 'circles' | 'scores' | 'radius' | 'holeRadius'> & { labelBox?: OrigamiLabelBox },
 ): LaserPart2D {
   const part2D = newLaserPart(id, 'UNIT', stepIndex);
   part2D.label = `${id} · Ø${diameterMm}mm`;
@@ -474,6 +540,7 @@ function buildLaserUnitPart(
   for (const hole of spec.holes) {
     part2D.cutHoles.push(hole.map((p) => ({ x: p.x, y: p.y })));
   }
+  part2D.cutCircles.push(...spec.circles);
   part2D.scoreLines.push(...spec.scores);
 
   const R = spec.radius;
@@ -770,12 +837,12 @@ function fitArrayJoints(cells: SurfaceCell[], sites: JointSites[][], nu: number,
       cell.axisY.crossVectors(cell.normal, cell.axisX);
     });
   }
-  if (origami) {
+  {
     let maxRootGapMm = 0;
     for (const { a, b, lock, cheek } of links) {
       maxRootGapMm = Math.max(maxRootGapMm, placePoint(cells[a], lock).distanceTo(placePoint(cells[b], cheek)));
     }
-    return { jointCount: links.length / 2, maxRootGapMm, maxSpanMismatchMm };
+    return { links, fit: {jointCount: links.length / 2, maxRootGapMm, maxSpanMismatchMm} };
   }
 }
 
@@ -802,8 +869,9 @@ export function generateSelfLock(
   const thickness = bounded(state.material.thickness, 0.3, 5, 1);
   const kerf = Number.isFinite(cfg.kerfTolerance) ? cfg.kerfTolerance : .12;
   const slotWidth = Math.max(.01, thickness + kerf);
-  const shape = { pattern, slotWidth, archLift, armWidth, waistCurve, slitDepth, apertureRatio };
-  const minRadius = isOrigamiPattern(pattern) ? origamiMinimumRadius(pattern, waistCurve, slotWidth)
+  const joinMode = cfg.joinMode ?? 'slot';
+  const shape = { joinMode, thickness, pattern, slotWidth, archLift, armWidth, waistCurve, slitDepth, apertureRatio };
+  const minRadius = isOrigamiPattern(pattern) ? origamiMinimumRadius(pattern, waistCurve, slotWidth, joinMode)
     : curvedUnitProfile({ ...shape, radius: 100 }).minimumRadius;
   const buildSpec = (radius: number) => isOrigamiPattern(pattern)
     ? buildOrigamiUnit({ ...shape, pattern, radius, invertFold: cfg.invertFold })
@@ -902,9 +970,31 @@ export function generateSelfLock(
   });
 
   let jointFit: SelfLockJointFit | undefined;
-  if (origami || cells.some(cell => cell.normal.dot(cells[0].normal) < 1 - 1e-10) || tierSpecs.length > 1) {
-    jointFit = fitArrayJoints(cells, assignments.map(i => tierSpecs[i].spec.sites), nu, nv, periodicU, periodicV,
+  const hardware: Part3DMeshData[] = [];
+  if (joinMode !== 'slot' || origami || cells.some(cell => cell.normal.dot(cells[0].normal) < 1 - 1e-10) || tierSpecs.length > 1) {
+    const {links,fit} = fitArrayJoints(cells, assignments.map(i => tierSpecs[i].spec.sites), nu, nv, periodicU, periodicV,
       Math.max(1, Math.round(state.surface.twist)) % 2 === 1, center, origami);
+    if (origami) jointFit = fit;
+    if (joinMode !== 'slot') {
+      const seen = new Set<string>();
+      for (let j=0;j<links.length;j+=2) {
+        const {a,b}=links[j], key=Math.min(a,b)+'-'+Math.max(a,b);
+        if(seen.has(key)) continue;
+        seen.add(key);
+        const pair=links.slice(j,j+2);
+        const anchors=(idx:number, side:'lock'|'cheek')=>pair.map(link=>{
+          const cell=cells[idx], spec=tierSpecs[assignments[idx]].spec;
+          const site=spec.hardwareSites.get(link[side])!;
+          const direction=(v: Vector3)=>cell.axisX.clone().multiplyScalar(v.x)
+            .addScaledVector(cell.axisY,v.y).addScaledVector(cell.normal,v.z);
+          return {...site,point:placePoint(cell,site.point),normal:direction(site.normal),outward:direction(site.outward)};
+        });
+        const left=anchors(a,'lock'),right=anchors(b,'cheek');
+        hardware.push(...seamHardware('J'+key,1+Math.floor(4*Math.max(cells[a].rowOrder,cells[b].rowOrder)/nv),
+          joinMode,left,right,left[1].point.clone().sub(left[0].point),thickness,
+          Math.min(...[...left,...right].map(site=>site.radius))));
+      }
+    }
   }
 
   const parts2D: LaserPart2D[] = [];
@@ -949,6 +1039,7 @@ export function generateSelfLock(
     parts3D.push(part3D);
   }
 
+  parts3D.push(...hardware);
   const moduleTiers: ModuleTierSummary[] = tierDiametersMm.map((diameterMm, i) => {
     const rep = tierRepresentative2D[i];
     return {

@@ -1,3 +1,4 @@
+import { hardwareMaterial } from '../data/hardwareMaterial';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
@@ -110,6 +111,7 @@ function StudioPart({
     } else pos.copy(target);
   });
 
+  const hardware = hardwareMaterial(part);
   const rivet = part.group === 'RIVET';
   const colorBySize = viewport.showPartLabels && !rivet && Boolean(part.tierColor);
   const isDimmedByTier = colorBySize && activeTier !== null && part.sizeTier !== activeTier;
@@ -121,13 +123,13 @@ function StudioPart({
     (part.group === 'UNIT' && index % 2 === 1);
 
   const tint = useMemo(() => {
-    if (rivet) return new Color('#9da5ad');
+    if (hardware) return new Color(hardware.color);
     if (colorBySize && part.tierColor) {
       return new Color(part.tierColor);
     }
     const mix = part.group === 'UNIT' ? (secondary ? 0.28 : 0) : secondary ? 0.48 : 0;
     return new Color(part.accentTint ?? material.color).lerp(new Color(material.secondaryColor), mix);
-  }, [part.accentTint, part.tierColor, part.group, material, secondary, rivet, colorBySize]);
+  }, [part.accentTint, part.tierColor, part.group, material, secondary, hardware?.color, colorBySize]);
 
   const current = viewport.assemblyStep > 0 && viewport.assemblyStep === step;
   const future = viewport.assemblyStep > 0 && step > viewport.assemblyStep;
@@ -142,8 +144,8 @@ function StudioPart({
           : material.opacity ?? 1;
 
   // Lower metalness slightly during color-coded simulation so metallic materials show distinct colors clearly
-  const metalness = rivet ? 0.94 : colorBySize ? Math.min(material.metalness, 0.22) : material.metalness;
-  const roughness = rivet ? 0.23 : colorBySize ? Math.max(material.roughness, 0.44) : material.roughness;
+  const metalness = hardware ? hardware.metalness : colorBySize ? Math.min(material.metalness, 0.22) : material.metalness;
+  const roughness = hardware ? hardware.roughness : colorBySize ? Math.max(material.roughness, 0.44) : material.roughness;
 
   return <group ref={group}>
     <mesh geometry={part.geometry}>
@@ -932,7 +934,10 @@ export function Viewport3D({
               <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
               <strong>单模块原型打样</strong>
               <span className="border-l border-swiss-line pl-2 font-mono">
-                槽宽 {Math.max(0.01, state.material.thickness + state.selfLock.kerfTolerance).toFixed(2)} mm
+                {{
+                  slot: `槽宽 ${Math.max(0.01, state.material.thickness + state.selfLock.kerfTolerance).toFixed(2)} mm`,
+                  pinch: '金属夹扣 · 折边对位', cord: '绳索绑扎 · 边缘穿孔', rivet: '黄铜铆钉 · 折边铆孔',
+                }[state.selfLock.joinMode ?? 'slot']}
               </span>
               <span className="text-swiss-muted">调好单件参数后点击「② 曲面构成」自动互锁成面</span>
             </>

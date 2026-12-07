@@ -46,6 +46,8 @@ const rules: Record<string, Rule> = {
   'weaving.pattern': ['plain', 'twill', 'bias'],
   'interlocking.pattern': ['waffle', 'diagrid', 'staggeredBaffle', 'waveTenon'],
   'selfLock.pattern': SELFLOCK_PATTERN_PRESETS.map(p => p.id),
+  'selfLock.joinMode': ['slot', 'pinch', 'cord', 'rivet'],
+  'kirigami.joinMode': ['tabSlot', 'pinch', 'rivet', 'cord', 'glueTab'],
   'selfLock.viewMode': ['unit', 'surface'],
   cutoutPattern: ['diamond', 'slitLattice', 'hexCell', 'chevron'],
   scale: [180, 450], widthRatio: [0.25, 1.2], heightScale: [0.5, 1.8],
@@ -128,6 +130,9 @@ function safePatch(base: DesignState, input: unknown): Patch {
     ? (incomingType as SurfaceType)
     : base.surface.type;
   const patch: Patch = clean(input, DEFAULT_DESIGN_STATE, resolvedType);
+  // Older saved designs and patches only carry the boolean tab control.
+  if (patch.kirigami?.joinMode) patch.kirigami.addTabs = patch.kirigami.joinMode !== 'cord';
+  else if (patch.kirigami?.addTabs !== undefined) patch.kirigami.joinMode = patch.kirigami.addTabs ? 'glueTab' : 'cord';
   if (resolvedType === 'mobius' && patch.surface?.type && patch.surface.twist === undefined) {
     patch.surface.twist = Math.min(3, Math.max(1, Math.round(base.surface.twist)));
   }
@@ -245,7 +250,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   }
   if (Object.keys(surface).length) patch.surface = surface;
 
-  const structurePrompt = prompt.replace(/加大波浪/g, '');
+  const structurePrompt = prompt.replace(/加大波浪|卡槽自锁/g, '');
   const origami = origamiWords.find(([re]) => re.test(structurePrompt))?.[1];
   const module = origami ? 'selfLock' : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
   if (module) { patch.module = module; edits.push(moduleNames[module]); }
@@ -293,6 +298,21 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (kiriPattern && !origami) {
     patch.module = 'kirigami';
     patch.kirigami = { ...patch.kirigami, cutoutPattern: kiriPattern };
+  }
+
+  const joinModule = patch.module ?? state.module;
+  if (joinModule === 'selfLock' || joinModule === 'kirigami') {
+    const fastener = /夹扣|金属夹|pinch|边夹/i.test(prompt) ? 'pinch'
+      : /绳索|绑扎|穿绳|缝合|cord|lace/i.test(prompt) ? 'cord'
+      : /铆钉|鸡眼|气眼|rivet/i.test(prompt) ? 'rivet' : undefined;
+    if (joinModule === 'selfLock') {
+      const joinMode = fastener ?? (/开槽自锁|穿插自锁|slot/i.test(prompt) ? 'slot' : undefined);
+      if (joinMode) { patch.selfLock = { ...patch.selfLock, joinMode }; edits.push(joinMode); }
+    } else {
+      const joinMode = fastener ?? (/插舌|卡槽自锁|tabSlot/i.test(prompt) ? 'tabSlot'
+        : /胶粘|折耳|glueTab/i.test(prompt) ? 'glueTab' : undefined);
+      if (joinMode) { patch.kirigami = { ...patch.kirigami, joinMode }; edits.push(joinMode); }
+    }
   }
 
   if (reinforce && active === 'interlocking') patch.interlocking = { ...patch.interlocking, ribDepth: state.interlocking.ribDepth + 5 };

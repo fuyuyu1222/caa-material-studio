@@ -87,12 +87,18 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
   }
   const sortedSteps = Array.from(byStep.keys()).sort((a, b) => a - b);
 
+  const hardwareSteps = {
+    pinch: '对齐两侧折边的配对孔，安装金属夹扣。',
+    cord: '沿接缝依次交叉穿绳绑扎，均匀收紧后打结。',
+    rivet: '对齐搭接孔并穿入铆钉，托住底帽，将铆钉锁紧。',
+  };
   return sortedSteps.map((step, index) => {
     const groupParts = byStep.get(step) ?? [];
     const partIds = groupParts.map((p) => p.id);
 
     if (state.module === 'selfLock') {
       const { pattern, invertFold, viewMode } = state.selfLock;
+      const join = state.selfLock.joinMode ?? 'slot';
       if (isOrigamiPattern(pattern)) {
         const name = SELFLOCK_PATTERN_PRESETS.find(p => p.id === pattern)!.nameZh;
         const fold = pattern === 'origamiStar'
@@ -103,8 +109,8 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
         return {
           step: index + 1, partIds,
           title: viewMode === 'unit' ? `${name} · 单元试折` : `${name} · 第 ${index + 1} 排组装（${partIds.length} 件）`,
-          description: fold + (viewMode === 'unit' ? '取两片同尺寸样件试插。' : '按编号对齐四邻格的相对边。') +
-            '将一边的两个 U 形槽与邻片相对边的双槽交错对插，核对两处槽底是否同时就位，再接下一边。',
+          description: fold + (viewMode === 'unit' ? '取两片同尺寸样件试装。' : '按编号对齐四邻格的相对边。') +
+            (join === 'slot' ? '沿压痕折起锁鳍和接收裙边，将锁鳍横向插入邻片裙边槽，对齐槽根。' : hardwareSteps[join]),
         };
       }
       const patternLabel =
@@ -116,19 +122,22 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
         title: unit ? `${patternLabel} · 单模块造型打样` : `${patternLabel} · 第 ${index + 1} 批装配（${partIds.length} 件）`,
         description: `沿${folds}条蓝色曲线折痕向下折翻边，保持中央拱面朝外、臂端呈倒 U 形。` +
           (unit ? '用两片试切件核对配合。' : '按编号逐排装配。') +
-          '将臂端穿入邻片弧形翻边的中央门洞，使臂顶位于门洞顶梁下方，两侧壁锁槽分别与门洞两侧的阶梯槽口咬合。',
+          (join === 'slot' ? '将臂端穿入邻片弧形翻边的中央门洞，使两侧壁锁槽与门洞两侧的阶梯槽口咬合。' : hardwareSteps[join]),
         partIds,
       };
     }
 
     if (state.module === 'kirigami') {
+      const join = state.kirigami.joinMode ?? (state.kirigami.addTabs ? 'glueTab' : 'cord');
+      const instruction = join === 'glueTab' ? '沿压痕翻折搭接耳，薄涂胶后压合相邻折带。'
+        : join === 'tabSlot' ? '将插舌穿槽锁定，检查舌肩已扣住邻片背面。' : hardwareSteps[join];
       return {
         step: index + 1,
-        title: `折带 ${partIds.join(' / ')} 折叠成形`,
+        title: `折带 ${groupParts.filter(p => p.group === 'PANEL').map(p => p.id).join(' / ')} 折叠成形`,
         description:
-          index === 0
+          (index === 0
             ? '先沿蓝色折痕线压折第一组基础折带并定位着地基面，确认折角方向与镂空开窗状态。'
-            : '依次按编号对齐搭接耳/接缝边，将当前折带与前序单元锁合形成连续曲面。',
+            : '按编号折叠当前折带，对齐相邻接缝。') + instruction,
         partIds,
       };
     }

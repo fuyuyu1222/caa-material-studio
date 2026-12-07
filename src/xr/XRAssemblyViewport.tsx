@@ -1,3 +1,4 @@
+import { hardwareMaterial } from '../data/hardwareMaterial';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Lightformer, Line, OrbitControls } from '@react-three/drei';
@@ -267,8 +268,9 @@ function XRPartMesh({
     pulseRef.current = 0.5 + 0.5 * Math.sin(state.clock.elapsedTime * 3.4);
   });
 
+  const hardware = hardwareMaterial(part);
   const baseColor = useMemo(() => {
-    if (part.group === 'RIVET') return new Color('#9da5ad');
+    if (hardware) return new Color(hardware.color);
     if (options.colorByTier && part.tierColor) return new Color(part.tierColor);
     const secondary =
       part.group === 'B' ||
@@ -276,7 +278,7 @@ function XRPartMesh({
       (part.group === 'UNIT' && index % 2 === 1);
     const mix = part.group === 'UNIT' ? (secondary ? 0.24 : 0) : secondary ? 0.42 : 0;
     return new Color(part.accentTint ?? materialSummary.color).lerp(new Color(materialSummary.secondaryColor), mix);
-  }, [part, index, materialSummary, options.colorByTier]);
+  }, [part, index, materialSummary, options.colorByTier, hardware?.color]);
 
   if (!shouldRender) return null;
 
@@ -414,8 +416,8 @@ function XRPartMesh({
           >
             <meshStandardMaterial
               color={displayColor}
-              metalness={isHoloMode || isWireMode ? 0.15 : materialSummary.metalness}
-              roughness={isHoloMode || isWireMode ? 0.42 : materialSummary.roughness}
+              metalness={isHoloMode || isWireMode ? 0.15 : hardware?.metalness ?? materialSummary.metalness}
+              roughness={isHoloMode || isWireMode ? 0.42 : hardware?.roughness ?? materialSummary.roughness}
               side={DoubleSide}
               opacity={fillOpacity}
               transparent={fillOpacity < 0.99}

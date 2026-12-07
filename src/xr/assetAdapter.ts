@@ -22,6 +22,11 @@ import type {
 const MM_TO_METERS = 0.001;
 
 function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPartItem['group']): string | undefined {
+  const join = state.module === 'selfLock' ? state.selfLock.joinMode : state.module === 'kirigami'
+    ? state.kirigami.joinMode ?? (state.kirigami.addTabs ? 'glueTab' : 'cord') : undefined;
+  if ((group === 'RIVET' || state.module === 'selfLock') && (join === 'cord' || join === 'pinch' || join === 'rivet')) {
+    return { cord: '蜡绳交叉穿孔绑扎', pinch: '对齐折边并安装金属夹扣', rivet: '对齐圆孔后铆接' }[join];
+  }
   if (group === 'RIVET') {
     return `铆钉 / 定位销 Ø${state.weaving.rivetDiameter.toFixed(1)} mm`;
   }
@@ -31,7 +36,7 @@ function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPart
     return `板厚 ${thickness.toFixed(1)} mm · 槽宽 ${slotW.toFixed(2)} mm`;
   }
   if (state.module === 'selfLock') {
-    const slitW = Math.max(0.2, thickness + state.selfLock.kerfTolerance);
+    const slitW = Math.max(0.01, thickness + state.selfLock.kerfTolerance);
     return `板厚 ${thickness.toFixed(1)} mm · 锁槽 ${slitW.toFixed(2)} mm`;
   }
   if (state.module === 'kirigami') {
@@ -73,6 +78,7 @@ export function buildLiveXRAsset(state: DesignState, output: PipelineOutput): XR
         part.centroid[2] * MM_TO_METERS,
       ],
       explodeDir: part.explodeDir,
+      hardwareKind: part.hardwareKind,
       accentTint: part.accentTint,
       sizeTier: part.sizeTier,
       tierColor: part.tierColor,
@@ -334,6 +340,7 @@ export async function importXRAssetFiles(
       geometry: item.geometry,
       centroidMeters,
       explodeDir,
+      hardwareKind: ud.hardwareKind === 'cord' || ud.hardwareKind === 'metal' ? ud.hardwareKind : undefined,
       accentTint: item.colorHex,
     };
   });

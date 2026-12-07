@@ -1,3 +1,4 @@
+import { hardwareMaterial } from '../data/hardwareMaterial';
 import { DoubleSide, Group, Mesh, MeshStandardMaterial, Scene } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { MATERIAL_PRESETS } from '../data/presets';
@@ -15,18 +16,21 @@ export async function exportSceneToGLB(parts3D: Part3DMeshData[], materialConfig
   const materials = new Map<string, MeshStandardMaterial>();
   try {
     for (const part of parts3D) {
-      const color = part.accentTint ?? (part.group === 'RIVET' ? preset.secondaryColor : preset.color);
-      let material = materials.get(color);
+      const hardware = hardwareMaterial(part);
+      const color = hardware?.color ?? part.accentTint ?? preset.color;
+      const key = color + (part.hardwareKind ?? part.group);
+      let material = materials.get(key);
       if (!material) {
-        material = new MeshStandardMaterial({ color, metalness: preset.metalness, roughness: preset.roughness,
-          opacity: preset.opacity ?? 1, transparent: (preset.opacity ?? 1) < 1, side: DoubleSide });
-        material.name = preset.nameEn;
-        materials.set(color, material);
+        const opacity = hardware ? 1 : preset.opacity ?? 1;
+        material = new MeshStandardMaterial({ color, metalness: hardware?.metalness ?? preset.metalness,
+          roughness: hardware?.roughness ?? preset.roughness, opacity, transparent: opacity < 1, side: DoubleSide });
+        material.name = part.hardwareKind ?? preset.nameEn;
+        materials.set(key, material);
       }
       // Vertices already occupy their assembled positions in the studio's Y-up frame.
       const mesh = new Mesh(part.geometry, material);
       mesh.name = part.id;
-      mesh.userData = { partId: part.id, label: part.label, group: part.group, stepIndex: part.stepIndex };
+      mesh.userData = { partId: part.id, label: part.label, group: part.group, stepIndex: part.stepIndex, hardwareKind: part.hardwareKind };
       assembly.add(mesh);
     }
     const binary = await new GLTFExporter().parseAsync(scene, { binary: true, trs: true });

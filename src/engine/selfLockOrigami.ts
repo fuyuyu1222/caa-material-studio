@@ -1,17 +1,19 @@
 import { ShapeUtils, Vector2, Vector3 } from 'three';
-import type { Line2D, SelfLockConfig } from '../types/design';
-import { signedArea } from './geometry';
+import type { Circle2D, Line2D, SelfLockConfig, SelfLockJoinMode } from '../types/design';
+
+import type { HardwareSite } from './joinHardware';
 
 type OrigamiPattern = 'origamiStar' | 'origamiCrown';
 type OrigamiParams = Pick<SelfLockConfig, 'armWidth' | 'waistCurve' | 'archLift' | 'slitDepth' | 'apertureRatio' | 'invertFold'>
-  & { pattern: OrigamiPattern; radius: number; slotWidth: number };
+  & { pattern: OrigamiPattern; radius: number; slotWidth: number; joinMode?: SelfLockJoinMode; thickness?: number };
 
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 const diagonal = Math.SQRT2;
 
 // Leave material on both sides of a full-width slot even on the smallest fabrication tier.
-export function origamiMinimumRadius(pattern: OrigamiPattern, alpha: number, width: number) {
-  return diagonal * width / (.90 * (pattern === 'origamiStar' ? 1 : alpha));
+export function origamiMinimumRadius(pattern: OrigamiPattern, alpha: number, width: number, joinMode: SelfLockJoinMode = 'slot') {
+  const span = joinMode === 'slot' ? Math.max(width * 4.6, 6) : Math.max(width * 2, 7);
+  return diagonal * span / (pattern === 'origamiStar' ? 1 : alpha);
 }
 
 function circleIntersections(a: Vector2, ra: number, b: Vector2, rb: number) {
@@ -97,91 +99,187 @@ export function buildOrigamiUnit(params: OrigamiParams) {
   const fold = foldOctant(star, params.invertFold === true, params.archLift, s, alpha);
   const h = a * apertureRatio; // Half-side of a square aperture entirely inside the central facets.
   const span = star ? s : a;
-  const slotFraction = star ? clamp(.18 + (armWidth - .18) * 1.1, .16, .48) : clamp(.28 + (armWidth - .18) * 1.4, .24, .68);
-  const clearance = slotWidth / 2 + .04 * span;
-  const ySlot = clamp(span * slotFraction, clearance, span - clearance);
-  const lo = ySlot - slotWidth / 2, hi = ySlot + slotWidth / 2;
-  const innerLimit = star ? a + (s - a) * hi / s : Math.max(hi, h);
-  const rootX = s - Math.min(s * slitDepth, .8 * (s - innerLimit));
-
-  const axis = new Vector2(h, 0), diag = new Vector2(h, h);
-  const e = new Vector2(s, 0), c = new Vector2(s, s);
-  const junction = star ? new Vector2(a, 0) : new Vector2(a, a);
-  const q = new Vector2(s, a);
-  const slot = [new Vector2(s, lo), new Vector2(rootX, lo), new Vector2(rootX, hi), new Vector2(s, hi)];
-  const holeEnd = h > 0 ? [diag] : [];
-  const facets = star ? [
-    { loop: [axis, junction, c, ...holeEnd], map: fold.inner },
-    { loop: [junction, e, ...slot, c], map: fold.outer },
-  ] : [
-    { loop: [axis, e, ...slot, q, junction, ...holeEnd], map: fold.inner },
-    { loop: [junction, q, c], map: fold.outer },
-  ];
-
-  const points: Vector2[] = [], folded: Vector3[] = [], faces: number[] = [];
-  const indices = new Map<string, number>();
-  const openEdges = new Map<string, [number, number]>();
-  const scores: Line2D[] = [];
-  let labelBox: OrigamiLabelBox = { center: new Vector2(), halfHeight: h > 0 ? 0 : .13 * s };
-  for (const { loop, map } of facets) {
-    const triangles = ShapeUtils.triangulateShape(loop, []);
-    const posed = loop.map(map);
-    if (h > 0) for (const [i, j, k] of triangles) {
-      const box = triangleLabelBox(loop[i], loop[j], loop[k]);
-      if (box.halfHeight > labelBox.halfHeight) labelBox = box;
+  const mode = params.joinMode ?? 'slot';
+  const v = (x: number, y: number) => new Vector2(x, y);
+  const edgeMap = star ? fold.outer : fold.inner;
+  const base = edgeMap(v(s, 0)), ex = edgeMap(v(s+1, 0)).sub(base), ey = edgeMap(v(s, 1)).sub(base);
+  const down = ex.clone().cross(ey).normalize().negate();
+  const nominalStation = span * (.32 + .35 * (armWidth - .18));
+  let yLock = nominalStation;
+  const skirtHalf = Math.max(.8 * slotWidth, .09 * span), stemW = span * .13;
+  const minReach = slotWidth * .65 + span * (.05 + slitDepth * .12);
+  let finH = span*.36, dLock = minReach;
+  const mirrorNormal = new Vector3(-ey.x, ey.y, ey.z);
+  const vertical = new Vector3(0,0,-1).projectOnPlane(ey).normalize();
+  let skirtDown = vertical.clone(), skirtY = yLock, skirtHeight = finH;
+  const extent = Math.max(base.x,edgeMap(v(s,span)).x,fold.outer(v(s,s)).x,
+    fold.inner(star?v(a,0):v(a,a)).x);
+  // The Y-Z projection fixes the skirt station and root depth. Both are affine
+  // in stem reach, so the vault clearance and all stock margins bound one interval.
+  let best = Infinity;
+  // Deep star folds can leave no room below the vault for both mating tabs.
+  // In that case mirror both tab folds and solve the same clearance constraints.
+  if (mode==='slot') for (const reverse of [false,true]) {
+    if (reverse) {
+      if (Number.isFinite(best)) break;
+      down.negate();
     }
-    for (let sector = 0; sector < 8; sector++) {
-      const ids = loop.map((p, i) => {
-        const flat = symmetry(p.x, p.y, sector), key = flat.x + ',' + flat.y;
-        let id = indices.get(key);
-        if (id === undefined) {
-          id = points.push(flat) - 1;
-          indices.set(key, id);
-          const xy = symmetry(posed[i].x, posed[i].y, sector);
-          folded.push(new Vector3(xy.x, xy.y, posed[i].z));
+    for(let degrees=-88;degrees<=88;degrees+=2) {
+      const dir=vertical.clone().applyAxisAngle(ey,degrees*Math.PI/180);
+      if (dir.z >= 0) continue;
+      if (reverse) dir.negate();
+      const det=ey.y*dir.z-ey.z*dir.y;
+      if (Math.abs(det)<1e-8) continue;
+      const normal=ey.clone().cross(dir), cosine=Math.abs(normal.dot(mirrorNormal));
+      for(const station of [nominalStation,span*.23,span*.48,span*.62,span*.77]) {
+        for(const height of [span*.36,(span-station)*.91,(span-station)*.56,(span-station)*.28]) {
+          if(station+height>span*.99)continue;
+          const dz=ey.z*station+down.z*height/2, dy=ey.y*station+down.y*height/2;
+          const y0=(dy*dir.z-dz*dir.y)/det, yd=-ex.z*dir.y/det;
+          const h0=(ey.y*dz-ey.z*dy)/det, hd=ey.y*ex.z/det;
+          const pitch0=2*base.x+ey.x*(station+y0)+down.x*height/2+dir.x*h0;
+          const pitchSlope=ex.x+ey.x*yd+dir.x*hd;
+          let lo=minReach,hi=4*s;
+          const atLeast=(intercept:number,slope:number,min:number)=>{
+            if(slope>1e-9)lo=Math.max(lo,(min-intercept)/slope);
+            else if(slope< -1e-9)hi=Math.min(hi,(min-intercept)/slope);
+            else if(intercept<min)hi=-1;
+          };
+          atLeast(y0,yd,skirtHalf+.01*span);
+          atLeast(-y0,-yd,skirtHalf-span*.99);
+          atLeast(h0,hd,Math.max(.05*span,.6*slotWidth));
+          atLeast(pitch0,pitchSlope,2*extent+slotWidth*.25);
+          if(lo>hi) continue;
+          const depth=h0+hd*lo;
+          const cost=100*Math.max(0,cosine-Math.cos(80*Math.PI/180))+
+            (1-Math.abs(normal.x))*2+.12*lo/span+.04*depth/span+
+            .14*Math.abs(station-nominalStation)/span+.09*Math.abs(height-2*depth)/span;
+          if(cost<best) {
+            best=cost;skirtDown=dir;skirtY=y0+yd*lo;skirtHeight=2*depth;
+            yLock=station;finH=height;dLock=lo;
+          }
         }
-        return id;
-      });
-      for (const [i, j, k] of triangles) {
-        if (sector % 2) faces.push(ids[k], ids[j], ids[i]);
-        else faces.push(ids[i], ids[j], ids[k]);
       }
-      // A shared facet edge is a score. Every unpaired edge is an actual cut.
-      if (sector % 2) ids.reverse();
-      ids.forEach((from, i) => {
-        const to = ids[(i + 1) % ids.length], key = Math.min(from, to) + ':' + Math.max(from, to);
-        if (openEdges.delete(key)) {
-          scores.push({ x1: points[from].x, y1: points[from].y, x2: points[to].x, y2: points[to].y });
-        } else openEdges.set(key, [from, to]);
-      });
     }
   }
-  const next = new Map(openEdges.values());
-  let outer: Vector2[] = [];
-  const holes: Vector2[][] = [];
-  while (next.size) {
-    const start = next.keys().next().value!;
-    const loop: Vector2[] = [];
-    let i = start;
-    do {
-      loop.push(points[i]);
-      const to = next.get(i)!;
-      next.delete(i);
-      i = to;
-    } while (i !== start);
-    if (signedArea(loop) > 0) outer = loop;
-    else holes.push(loop);
+  const stemEnd=s+dLock-slotWidth/2, noseStart=stemEnd+slotWidth;
+  const noseEnd=noseStart+.09*span, relief=(stemEnd-s)*.18;
+  const finRoot=edgeMap(v(s+dLock,yLock)).addScaledVector(down,finH/2);
+  const points: Vector2[] = [], folded: Vector3[] = [], faces: number[] = [];
+  const outer: Vector2[] = [], holes: Vector2[][] = [], circles: Circle2D[] = [], scores: Line2D[] = [];
+  const indices = new Map<string, number>();
+  let labelBox: OrigamiLabelBox = { center: v(0,0), halfHeight: h ? 0 : .13*s };
+  const rotate = (p: Vector2, k: number) => symmetry(p.x,p.y,2*k);
+  function rotate3(p: Vector3, k: number) {
+    const xy = symmetry(p.x,p.y,2*k);
+    return new Vector3(xy.x,xy.y,p.z);
   }
-
-  const root = (star ? fold.outer : fold.inner)(new Vector2(rootX, ySlot));
-  const sites = Array.from({ length: 4 }, (_, k) => {
-    const side = (y: number) => {
-      const xy = symmetry(root.x, y, 2 * k);
-      return new Vector3(xy.x, xy.y, root.z);
-    };
-    const pair = { left: side(root.y), right: side(-root.y) };
-    return { arm: pair, portal: pair };
-  });
-  return { mesh: { points, faces }, folded, outer, holes, scores, radius, holeRadius: h,
-    labelBox, sites, pitchFactor: Math.max(.350001, 2 * root.x / radius), twist: 0 };
+  const score = (p: Vector2,q: Vector2) => scores.push({x1:p.x,y1:p.y,x2:q.x,y2:q.y});
+  function polygon(loop: Vector2[], map: (p: Vector2)=>Vector3, k: number, punch?: Circle2D, label = false) {
+    const ring = punch ? Array.from({length:16},(_,i)=>v(punch.cx+punch.r*Math.cos(i*Math.PI/8),
+      punch.cy+punch.r*Math.sin(i*Math.PI/8))) : [];
+    if (punch) {
+      const center = rotate(v(punch.cx,punch.cy),k);
+      circles.push({cx:center.x,cy:center.y,r:punch.r});
+    }
+    const polygonPoints = [...loop,...ring];
+    const ids = polygonPoints.map(p=>{
+      const xy = rotate(p,k), key = xy.x.toFixed(9)+','+xy.y.toFixed(9);
+      let id = indices.get(key);
+      if (id === undefined) { id=points.push(xy)-1; folded.push(rotate3(map(p),k)); indices.set(key,id); }
+      return id;
+    });
+    for (const [a,b,c] of ShapeUtils.triangulateShape(loop,ring.length?[ring]:[])) {
+      faces.push(ids[a],ids[b],ids[c]);
+      if (label && h) {
+        const box = triangleLabelBox(polygonPoints[a],polygonPoints[b],polygonPoints[c]);
+        if (box.halfHeight>labelBox.halfHeight) labelBox=box;
+      }
+    }
+  }
+  const skirtMap = (p: Vector2) => edgeMap(v(s,p.y)).addScaledVector(skirtDown,p.x-s);
+  const finMap = (p: Vector2) => {
+    const q=edgeMap(v(p.x,yLock)).addScaledVector(down,-p.y-yLock);
+    q.y *= -1;
+    return q;
+  };
+  const skirtRoot = skirtMap(v(s+skirtHeight/2,skirtY));
+  const reflectedFin = finRoot.clone(); reflectedFin.y *= -1;
+  let pitch = skirtRoot.x+reflectedFin.x;
+  const flangeDepth = span*.22, eyeInset = Math.min(span*.12,(s-a)*.24,5.5);
+  const flangeUp = vertical.clone().negate();
+  const thickness = params.thickness ?? 1;
+  const seamGap = Math.max(1.2, thickness * .6);
+  const hardwareSites = new Map<Vector3, HardwareSite>();
+  const sites = [];
+  for (let k=0;k<4;k++) {
+    const rim: Vector2[] = [];
+    const anchors: Vector3[] = [];
+    function hardwareAnchor(contact: Vector3, hole: Vector3, sign: number, radius: number, normal: Vector3) {
+      const orient = (q: Vector3) => rotate3(new Vector3(q.x, sign*q.y, q.z), k);
+      const anchor = orient(contact);
+      hardwareSites.set(anchor, {point:orient(hole), normal:orient(normal), outward:orient(flangeUp),
+        radius, rimDistance:flangeDepth/2});
+      anchors.push(anchor);
+    }
+    for (const sign of [-1,1]) {
+      const sym = (p: Vector2) => v(p.x,sign*p.y);
+      const map = (fn: typeof fold.inner) => (p: Vector2) => {
+        const q=fn(sym(p)); q.y*=sign; return q;
+      };
+      const hinge = (p: Vector2,q: Vector2) => score(rotate(sym(p),k),rotate(sym(q),k));
+      const junction = star?v(a,0):v(a,a), corner=v(s,s), end=v(s,span);
+      const edge: Vector2[] = [], trace: Vector2[] = [];
+      let eye: Circle2D|undefined;
+      if (mode==='slot' && sign<0) {
+        const y=yLock, t=y-stemW;
+        edge.push(v(s,t),v(s,y));
+        const stem=[v(s,t),v(stemEnd,t),v(stemEnd,y),v(s+relief,y),v(s,y)];
+        const fin=[v(s+relief,y),v(stemEnd,y),v(stemEnd,y+finH/2),v(noseStart,y+finH/2),
+          v(noseStart,y),v(noseEnd,y),v(noseEnd,y+finH),v(s+relief,y+finH)];
+        polygon(stem.map(sym),map(edgeMap),k);
+        polygon(fin.map(sym),finMap,k);
+        hinge(v(s+relief,y),v(stemEnd,y));
+        trace.push(stem[0],stem[1],...fin.slice(1),fin[0],stem[4]);
+        anchors.push(rotate3(reflectedFin,k));
+      } else if (mode!=='cord') {
+        const slot=mode==='slot', y=slot?skirtY:yLock, bottom=slot?skirtHeight:flangeDepth;
+        const w=slot?skirtHalf:span*.15;
+        const flap=[v(s,y-w),v(s+bottom,y-w)];
+        if(slot) flap.push(v(s+bottom,y-slotWidth/2),v(s+bottom/2,y-slotWidth/2),
+          v(s+bottom/2,y+slotWidth/2),v(s+bottom,y+slotWidth/2));
+        flap.push(v(s+bottom,y+w),v(s,y+w));
+        const flangeMap = (p:Vector2)=>edgeMap(v(s,p.y)).addScaledVector(flangeUp,p.x-s);
+        const r=Math.min(1.5,w*.65,bottom*.32);
+        polygon(flap.map(sym),map(slot?skirtMap:flangeMap),k,slot?undefined:{cx:s+bottom/2,cy:sign*y,r});
+        const root=slot?skirtRoot:flangeMap(v(s+bottom/2,y));
+        if (slot) anchors.push(rotate3(new Vector3(root.x,sign*root.y,root.z),k));
+        else hardwareAnchor(root.clone().add(new Vector3(thickness/2,0,0)),root,sign,r,ey.clone().cross(flangeUp).normalize());
+        edge.push(flap[0],flap[flap.length-1]);trace.push(...flap);hinge(edge[0],edge[1]);
+      } else {
+        const center=v(s-eyeInset,yLock), root=edgeMap(center);
+        eye={cx:center.x,cy:sign*center.y,r:Math.min(1.4,eyeInset*.55)};
+        const contact=edgeMap(v(s,yLock));
+        contact.x+=seamGap/2;
+        hardwareAnchor(contact,root,sign,eye.r,down.clone().negate());
+      }
+      const aperture = h?[v(h,h)]:[];
+      const inner = star?[v(h,0),junction,corner,...aperture]:[v(h,0),v(s,0),...edge,end,junction,...aperture];
+      const outside = star?[junction,v(s,0),...edge,corner]:[junction,end,corner];
+      polygon(inner.map(sym),map(fold.inner),k,star?undefined:eye,k===0&&sign===1);
+      polygon(outside.map(sym),map(fold.outer),k,star?eye:undefined,k===0&&sign===1);
+      hinge(junction,star?corner:end);
+      if(sign===1) {hinge(v(h,0),star?junction:v(s,0));if(star)hinge(junction,v(s,0));}
+      if(sign===1) {hinge(v(h,h),star?corner:junction);if(!star)hinge(junction,corner);}
+      const path=[v(s,0),...trace,...(!star?[end]:[]),corner].map(sym);
+      if(sign<0)rim.push(...path.reverse());else rim.push(...path.slice(1,-1));
+    }
+    outer.push(...rim.map(p=>rotate(p,k)));
+    const pair={left:anchors[0],right:anchors[1]};
+    sites.push({arm:pair,portal:pair});
+    if(mode!=='slot' && k===0) pitch=2*pair.left.x;
+  }
+  if(h)holes.push([v(-h,-h),v(-h,h),v(h,h),v(h,-h)]);
+  return {mesh:{points,faces},folded,outer,holes,circles,scores,radius,holeRadius:h,labelBox,sites,hardwareSites,
+    pitchFactor:pitch/radius,twist:0};
 }

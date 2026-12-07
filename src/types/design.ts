@@ -8,6 +8,9 @@ export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'che
 
 export type InterlockingPattern = 'waffle' | 'diagrid' | 'staggeredBaffle' | 'waveTenon';
 
+export type SelfLockJoinMode = 'slot' | 'pinch' | 'cord' | 'rivet';
+export type KirigamiJoinMode = 'tabSlot' | 'pinch' | 'rivet' | 'cord' | 'glueTab';
+
 export type SelfLockPattern = 'tripodShell' | 'crossLattice' | 'origamiStar' | 'origamiCrown';
 
 export function isOrigamiPattern(pattern: SelfLockPattern): pattern is 'origamiStar' | 'origamiCrown' {
@@ -63,6 +66,7 @@ export interface SurfaceConfig {
 }
 
 export interface KirigamiConfig {
+  joinMode?: KirigamiJoinMode;
   uCount: number;
   vCount: number;
   /** Out-of-plane pleat / origami fold depth in mm (0 - 30mm) */
@@ -106,6 +110,7 @@ export interface WeavingConfig {
 }
 
 export interface SelfLockConfig {
+  joinMode?: SelfLockJoinMode;
   /** Self-interlocking modular system type */
   pattern: SelfLockPattern;
   /** Reflect the star or select the second corner-folded crown branch. */
@@ -251,6 +256,7 @@ export interface Part3DMeshData {
   geometry: THREE.BufferGeometry;
   centroid: [number, number, number];
   explodeDir: [number, number, number];
+  hardwareKind?: 'metal' | 'cord';
   accentTint?: string;
   sizeTier?: string;
   tierColor?: string;

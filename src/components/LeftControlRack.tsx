@@ -6,6 +6,8 @@ import {
   LASER_BED_PRESETS,
   MATERIAL_PRESETS,
   SELFLOCK_PATTERN_PRESETS,
+  SELFLOCK_JOIN_PRESETS,
+  KIRIGAMI_JOIN_PRESETS,
   SURFACE_PRESETS,
 } from '../data/presets';
 import { placedLaserGeometry } from '../engine/nesting';
@@ -142,6 +144,24 @@ const ribLabels = {
   waveTenon: ['竖向龙骨数', '波浪编织排数', '龙骨深度'],
 };
 
+function PresetSelector<T extends string>({ label, presets, value, change }: {
+  label: string; presets: { id: T; nameZh: string; nameEn: string }[]; value: T; change: (id: T) => void;
+}) {
+  return <fieldset className="mb-2">
+    <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">{label}</legend>
+    <div className="grid grid-cols-2 gap-1.5">
+      {presets.map(p => (
+        <button type="button" key={p.id} aria-pressed={value === p.id}
+          className={pill + 'text-center ' + (value === p.id ? selected : idle)}
+          onClick={() => change(p.id)}>
+          <span className="block font-semibold">{p.nameZh}</span>
+          <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
+        </button>
+      ))}
+    </div>
+  </fieldset>;
+}
+
 export function LeftControlRack(props: LeftControlRackProps) {
   const { state, viewport, onPatchState, onUpdateControlPoint, onResetControlPoints, onChangeViewport } = props;
   const { surface, module, kirigami, interlocking, weaving, selfLock, material } = state;
@@ -161,6 +181,8 @@ export function LeftControlRack(props: LeftControlRackProps) {
   const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
   const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
+  const joinMode = selfLock.joinMode ?? 'slot';
+  const kJoin = kirigami.joinMode ?? (kirigami.addTabs ? 'glueTab' : 'cord');
   const origami = isOrigamiPattern(selfLock.pattern);
 
   return <aside aria-label="设计参数" className="h-full min-h-0 w-[320px] max-w-full shrink-0 overflow-y-auto overscroll-contain border-r border-swiss-line bg-swiss-paper text-swiss-ink">
@@ -193,33 +215,30 @@ export function LeftControlRack(props: LeftControlRackProps) {
           </button>
         </div>
 
-        <fieldset className="mb-2">
-          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">自锁单元结构（4 种）</legend>
-          <div className="grid grid-cols-2 gap-1.5">
-            {SELFLOCK_PATTERN_PRESETS.map(p => (
-              <button type="button" key={p.id} aria-pressed={selfLock.pattern === p.id}
-                className={pill + 'text-center ' + (selfLock.pattern === p.id ? selected : idle)}
-                onClick={() => onPatchState({ selfLock: { pattern: p.id } })}>
-                <span className="block font-semibold">{p.nameZh}</span>
-                <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
-              </button>
-            ))}
-          </div>
-        </fieldset>
+        <PresetSelector label="自锁单元结构（4 种）" presets={SELFLOCK_PATTERN_PRESETS} value={selfLock.pattern}
+          change={pattern => onPatchState({ selfLock: { pattern } })}/>
 
+        <PresetSelector label="连接方式（4 种）" presets={SELFLOCK_JOIN_PRESETS} value={joinMode}
+          change={joinMode => onPatchState({ selfLock: { joinMode } })}/>
         <div className="mb-2 rounded-md border border-swiss-line bg-white px-2 py-1.5">
           <p className="mb-1 text-[10px] font-semibold text-swiss-muted">单模块造型参数</p>
-          {selfLockSlider('armWidth', origami ? '卡槽位置 Slot Pos' : '臂宽比 Arm Width', .18, .42, .01)}
+          {selfLockSlider('armWidth', origami ? '连接位置 Joint Pos' : '臂宽比 Arm Width', .18, .42, .01)}
           {selfLockSlider('waistCurve', origami ? '折痕比例 Crease Ratio' : '腰部收弧 Waist', .28, .72, .01)}
           {selfLockSlider('archLift', origami ? '折纸起拱 Fold Depth' : '折痕起拱 Fold Arch', 0, 22, .5, origami ? '' : ' mm')}
-          {selfLockSlider('slitDepth', origami ? '卡槽深度 Slit Depth' : '卡槽深度 Slit', .16, .38, .01)}
+          {joinMode === 'slot' && selfLockSlider('slitDepth', origami ? '卡槽深度 Slit Depth' : '卡槽深度 Slit', .16, .38, .01)}
           {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .42, .01)}
           <Slider label="板厚 Thickness" value={material.thickness} min={.3} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
-          {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}
-          <div className="flex justify-between text-[10px] text-swiss-muted">
-            <span>实切槽宽 (板厚+公差)</span>
-            <span className="font-mono">{Math.max(0.01, material.thickness + selfLock.kerfTolerance).toFixed(2)} mm</span>
-          </div>
+          {joinMode === 'slot' ? <>
+            {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}
+            <div className="flex justify-between text-[10px] text-swiss-muted">
+              <span>实切槽宽 (板厚+公差)</span>
+              <span className="font-mono">{Math.max(0.01, material.thickness + selfLock.kerfTolerance).toFixed(2)} mm</span>
+            </div>
+          </> : <p className="text-[10px] text-swiss-muted">{{
+            pinch: '双侧折边对齐配对孔，安装金属夹扣',
+            cord: '边缘穿绳孔（每边 2 孔 · 交叉绑扎）',
+            rivet: '折边铆接（按实切孔径选配铆钉）',
+          }[joinMode]}</p>}
           {origami && <Toggle label="正反折面 Inside-Out" value={selfLock.invertFold ?? false}
             change={invertFold => onPatchState({ selfLock: { invertFold } })}/>}
         </div>
@@ -227,7 +246,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
         {isSelfLockUnit ? (
           <div className="rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
             <p className="mb-2 text-[10px] leading-relaxed text-swiss-ink">
-              当前仅展示<strong>单个自锁模块</strong>，调好单件造型与卡槽后，点击下方按钮或步骤 2 的曲面拓扑即可自动拼装互锁曲面。
+              当前仅展示<strong>单个自锁模块</strong>，调好单件造型与连接方式后，点击下方按钮或步骤 2 的曲面拓扑即可自动拼装互锁曲面。
             </p>
             <button type="button"
               onClick={() => onPatchState({ selfLock: { viewMode: 'surface' } })}
@@ -324,7 +343,8 @@ export function LeftControlRack(props: LeftControlRackProps) {
         {foldSlider('cutoutRatio', '镂空比例 Cutout', 0, .62, .01)}
         <Slider label="折展动画 Fold Progress" value={Math.round(kirigami.foldProgress * 100)} min={0} max={100} step={1} unit="%"
           change={pct => onPatchState({ kirigami: { foldProgress: pct / 100 } })}/>
-        <Toggle label="搭接耳" value={kirigami.addTabs} change={addTabs => onPatchState({ kirigami: { addTabs } })}/>
+        <PresetSelector label="折带连接方式（5 种）" presets={KIRIGAMI_JOIN_PRESETS} value={kJoin}
+          change={joinMode => onPatchState({ kirigami: { joinMode, addTabs: joinMode !== 'cord' } })}/>
       </>}
 
       {module === 'weaving' && <>

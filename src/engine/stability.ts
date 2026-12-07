@@ -41,7 +41,7 @@ function signedMargin(hull: Point2D[], p: Point2D) {
   return inside || nearest === 0 ? nearest : -nearest;
 }
 
-function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLevel'], jointFit?: SelfLockJointFit) {
+function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLevel'], hardwareCount: number, jointFit?: SelfLockJointFit) {
   const { material, module, interlocking, weaving, selfLock } = state;
   const preset = MATERIAL_PRESETS[material.id];
   const warnings: string[] = [];
@@ -59,9 +59,18 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
     default:
       warnings.push(`${preset.nameZh}折弯后会回弹。用同厚试条测量卸载后的角度，再调整折弯行程，切后磨去锐边和毛刺。`);
   }
-  if (module === 'selfLock' && isOrigamiPattern(selfLock.pattern)) {
+  const join = module === 'selfLock' ? selfLock.joinMode ?? 'slot'
+    : module === 'kirigami' ? state.kirigami.joinMode ?? (state.kirigami.addTabs ? 'glueTab' : 'cord') : undefined;
+  if (join === 'pinch' || join === 'cord' || join === 'rivet') {
+    const advice = {
+      pinch: `金属夹扣开口至少容纳两层板厚（≥ ${(2 * material.thickness).toFixed(2)} mm）。对齐折边配对孔后逐个夹紧。`,
+      cord: '将蜡绳交叉穿过相邻边孔，逐段均匀收紧，保留折带转动余量，最后打结。',
+      rivet: '按图中各处 CUT 圆孔直径选配铆钉杆径，按两层实测板厚选握持长度，托住底帽后轻压铆合。',
+    };
+    warnings.push(`当前预览含 ${hardwareCount} 件连接件。${advice[join]}`);
+  } else if (module === 'selfLock' && isOrigamiPattern(selfLock.pattern)) {
     const width = Math.max(.01, material.thickness + selfLock.kerfTolerance);
-    warnings.push(`沿蓝色折痕线分面压痕。先用同厚边料试切 ${width.toFixed(2)} mm 宽的边槽，用两片试折件干配，检查双槽是否同时抵达槽根、槽后纸桥是否完整。`);
+    warnings.push(`沿蓝色折痕线分面压痕。先用同厚边料试切 ${width.toFixed(2)} mm 宽的边槽，用两片试折件干配，将横向锁鳍插入邻片裙边的接收槽，检查槽根与纸桥。`);
     if (jointFit && jointFit.maxRootGapMm > Math.max(.01, selfLock.kerfTolerance)) {
       warnings.push(`曲面预览中相对槽根的最大偏差为 ${jointFit.maxRootGapMm.toFixed(2)} mm，超过当前装配余量。请核对相邻尺寸级的样件后再切整组。`);
     }
@@ -76,6 +85,8 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
   } else {
     warnings.push('先切一段含两个折面的样条，标出山折和谷折，逐步折到标注角度。若开孔尖角撕裂，减小开孔比例并加宽纸桥或连接边。');
   }
+  if (join === 'glueTab') warnings.push('先干配折带，再在搭接耳上薄涂适合片材的胶，压合至固化。');
+  if (join === 'tabSlot') warnings.push('沿压痕折起插舌，穿过邻片接收槽，将舌肩扣在背面即可免胶锁定。');
   if (level !== 'stable') {
     warnings.push('接地支撑偏窄。加宽底座或拖动底部操控点扩大着地支撑面，再用实物小样复查。');
   }
@@ -132,6 +143,6 @@ export function evaluateStability(parts3D: Part3DMeshData[], state: DesignState,
     groundHull2D: hull.map(p => [p.x, p.y]), supportAreaCm2: Math.abs(signedArea(hull)) / 100,
     estimatedWeightGrams: sheetArea * state.material.thickness * MATERIAL_PRESETS[state.material.id].densityKgM3 * 1e-6,
     partCount: sheets.length, isStandingStable: level === 'stable', stabilityLevel: level,
-    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, jointFit),
+    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, parts3D.length - sheets.length, jointFit),
   };
 }
