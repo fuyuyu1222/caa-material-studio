@@ -92,33 +92,14 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
     if (state.module === 'selfLock') {
       const patternLabel =
         state.selfLock.pattern === 'crossLattice' ? '十字星环自锁单元' : '三爪弧拱自锁单元';
-      if (state.selfLock.pattern === 'tripodShell') {
-        const unit = state.selfLock.viewMode === 'unit';
-        return {
-          step: index + 1,
-          title: unit ? `${patternLabel} · 单模块造型打样` : `${patternLabel} · 第 ${index + 1} 批互锁（${partIds.length} 件）`,
-          description: '沿三条蓝色内凹弧形折痕逐步向下折翻边，使中央三叶壳面自然拱起。' +
-            (unit ? '试切多片，将三只拱脚按同一旋向搭入邻片翻边的卡槽，检查槽宽与板厚的配合。'
-              : '按绿色编号取件，保持相同旋向，将三只拱脚依次搭入邻片翻边的卡槽，并由本片翻边承接另三侧邻片，形成三向旋风互承咬合。'),
-          partIds,
-        };
-      }
-      if (state.selfLock.viewMode === 'unit') {
-        return {
-          step: 1,
-          title: `${patternLabel} · 单模块造型打样`,
-          description:
-            '当前处于「单模块造型」阶段：请先调整臂宽、收弧、弧拱起翘、卡槽深度与板厚公差；激光试切 2–3 片验证互锁手感后，点击「曲面构成」即可自动生成互锁曲面。',
-          partIds,
-        };
-      }
+      const folds = state.selfLock.pattern === 'crossLattice' ? '四' : '三';
+      const unit = state.selfLock.viewMode === 'unit';
       return {
         step: index + 1,
-        title: `${patternLabel} · 第 ${index + 1} 批互锁（${partIds.length} 件）`,
-        description:
-          index === 0
-            ? '按激光板材绿色雕刻编号（M1/M2/M3…）分档取件，沿蓝色折痕压出弧拱预应力，将底层单元通过侧边卡槽两两互插，建立稳定着地拱脚。'
-            : '对照编号将当前批次单元的卡槽依次与相邻单元臂端交叉锁合，依靠曲面弧度与卡槽自锁承重，无需胶水或铆钉。',
+        title: unit ? `${patternLabel} · 单模块造型打样` : `${patternLabel} · 第 ${index + 1} 批装配（${partIds.length} 件）`,
+        description: `沿${folds}条蓝色曲线折痕向下折翻边，保持中央拱面朝外、臂端呈倒 U 形。` +
+          (unit ? '用两片试切件核对配合。' : '按编号逐排装配。') +
+          '将臂端穿入邻片弧形翻边的中央门洞，使臂顶位于门洞顶梁下方，两侧壁锁槽分别与门洞两侧的阶梯槽口咬合。',
         partIds,
       };
     }

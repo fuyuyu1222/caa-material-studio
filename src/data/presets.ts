@@ -202,9 +202,9 @@ function recipe(
       vCount: overrides?.selfLockV ?? 4,
       sizeClasses: 4,
       unitScale: 1.16,
-      archLift: overrides?.selfLockPattern === 'crossLattice' ? 10 : 15,
+      archLift: 15,
       kerfTolerance: 0.12,
-      apertureRatio: overrides?.selfLockPattern === 'crossLattice' ? 0.12 : 0,
+      apertureRatio: 0,
     },
     material: {
       id,
