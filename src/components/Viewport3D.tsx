@@ -1,3 +1,4 @@
+import { resolveSelfLockJoinMode } from '../types/design';
 import { hardwareMaterial } from '../data/hardwareMaterial';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
@@ -937,7 +938,7 @@ export function Viewport3D({
                 {{
                   slot: `槽宽 ${Math.max(0.01, state.material.thickness + state.selfLock.kerfTolerance).toFixed(2)} mm`,
                   pinch: '金属夹扣 · 折边对位', cord: '绳索绑扎 · 边缘穿孔', rivet: '黄铜铆钉 · 折边铆孔',
-                }[state.selfLock.joinMode ?? 'slot']}
+                }[resolveSelfLockJoinMode(state.selfLock.pattern, state.selfLock.joinMode)]}
               </span>
               <span className="text-swiss-muted">调好单件参数后点击「② 曲面构成」自动互锁成面</span>
             </>

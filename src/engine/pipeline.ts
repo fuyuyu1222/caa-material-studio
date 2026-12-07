@@ -7,7 +7,7 @@ import { evaluateStability } from './stability';
 import { buildBaseSurfaceGeometry, createSurfaceEvaluator } from './surfaces';
 import { generateWeaving } from './weaving';
 import { SELFLOCK_PATTERN_PRESETS } from '../data/presets';
-import { isOrigamiPattern } from '../types/design';
+import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
 import type {
   AssemblyStepInfo,
   DesignState,
@@ -98,7 +98,9 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
 
     if (state.module === 'selfLock') {
       const { pattern, invertFold, viewMode } = state.selfLock;
-      const join = state.selfLock.joinMode ?? 'slot';
+      const join = resolveSelfLockJoinMode(pattern, state.selfLock.joinMode);
+      const connectionStep = join === 'slot'
+        ? '将臂端穿入邻片弧形翻边的中央门洞，使两侧壁锁槽与门洞两侧的阶梯槽口咬合。' : hardwareSteps[join];
       if (isOrigamiPattern(pattern)) {
         const name = SELFLOCK_PATTERN_PRESETS.find(p => p.id === pattern)!.nameZh;
         const fold = pattern === 'origamiStar'
@@ -110,7 +112,7 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
           step: index + 1, partIds,
           title: viewMode === 'unit' ? `${name} · 单元试折` : `${name} · 第 ${index + 1} 排组装（${partIds.length} 件）`,
           description: fold + (viewMode === 'unit' ? '取两片同尺寸样件试装。' : '按编号对齐四邻格的相对边。') +
-            (join === 'slot' ? '沿压痕折起锁鳍和接收裙边，将锁鳍横向插入邻片裙边槽，对齐槽根。' : hardwareSteps[join]),
+            connectionStep,
         };
       }
       const patternLabel =
@@ -122,7 +124,7 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
         title: unit ? `${patternLabel} · 单模块造型打样` : `${patternLabel} · 第 ${index + 1} 批装配（${partIds.length} 件）`,
         description: `沿${folds}条蓝色曲线折痕向下折翻边，保持中央拱面朝外、臂端呈倒 U 形。` +
           (unit ? '用两片试切件核对配合。' : '按编号逐排装配。') +
-          (join === 'slot' ? '将臂端穿入邻片弧形翻边的中央门洞，使两侧壁锁槽与门洞两侧的阶梯槽口咬合。' : hardwareSteps[join]),
+          connectionStep,
         partIds,
       };
     }

@@ -1,4 +1,4 @@
-import { isOrigamiPattern } from '../types/design';
+import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
 import type {
   DesignState,
   InterlockingPattern,
@@ -187,6 +187,7 @@ function recipe(
     kirigamiPattern?: KirigamiCutoutPattern;
     interlockingPattern?: InterlockingPattern;
     lighteningHoles?: boolean;
+    selfLockJoin?: SelfLockJoinMode;
     selfLockPattern?: SelfLockPattern;
     selfLockViewMode?: 'unit' | 'surface';
     selfLockU?: number;
@@ -216,7 +217,7 @@ function recipe(
     },
     selfLock: {
       pattern: overrides?.selfLockPattern ?? 'tripodShell',
-      joinMode: 'slot',
+      joinMode: resolveSelfLockJoinMode(overrides?.selfLockPattern ?? 'tripodShell', overrides?.selfLockJoin),
       invertFold: false,
       viewMode: overrides?.selfLockViewMode ?? 'surface',
       armWidth: 0.28,

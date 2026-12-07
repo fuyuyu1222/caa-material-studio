@@ -11,7 +11,7 @@ import {
   SURFACE_PRESETS,
 } from '../data/presets';
 import { placedLaserGeometry } from '../engine/nesting';
-import { isOrigamiPattern, type ModuleType, type SurfaceType } from '../types/design';
+import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveSelfLockJoinMode, type ModuleType, type SurfaceType } from '../types/design';
 import type { LeftControlRackProps } from '../types/ui';
 
 const modules = [
@@ -149,10 +149,10 @@ function PresetSelector<T extends string>({ label, presets, value, change }: {
 }) {
   return <fieldset className="mb-2">
     <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">{label}</legend>
-    <div className="grid grid-cols-2 gap-1.5">
+    <div className={presets.length === 3 ? "grid grid-cols-3 gap-1" : "grid grid-cols-2 gap-1.5"}>
       {presets.map(p => (
         <button type="button" key={p.id} aria-pressed={value === p.id}
-          className={pill + 'text-center ' + (value === p.id ? selected : idle)}
+          className={pill + (presets.length === 3 ? '!px-0.5 whitespace-nowrap ' : '') + 'text-center ' + (value === p.id ? selected : idle)}
           onClick={() => change(p.id)}>
           <span className="block font-semibold">{p.nameZh}</span>
           <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
@@ -181,7 +181,9 @@ export function LeftControlRack(props: LeftControlRackProps) {
   const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
   const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
-  const joinMode = selfLock.joinMode ?? 'slot';
+  const allowedJoinModes = getAllowedSelfLockJoinModes(selfLock.pattern);
+  const joinPresets = SELFLOCK_JOIN_PRESETS.filter(p => allowedJoinModes.includes(p.id));
+  const joinMode = resolveSelfLockJoinMode(selfLock.pattern, selfLock.joinMode);
   const kJoin = kirigami.joinMode ?? (kirigami.addTabs ? 'glueTab' : 'cord');
   const origami = isOrigamiPattern(selfLock.pattern);
 
@@ -216,16 +218,16 @@ export function LeftControlRack(props: LeftControlRackProps) {
         </div>
 
         <PresetSelector label="自锁单元结构（4 种）" presets={SELFLOCK_PATTERN_PRESETS} value={selfLock.pattern}
-          change={pattern => onPatchState({ selfLock: { pattern } })}/>
+          change={pattern => onPatchState({ selfLock: { pattern, joinMode: resolveSelfLockJoinMode(pattern, selfLock.joinMode) } })}/>
 
-        <PresetSelector label="连接方式（4 种）" presets={SELFLOCK_JOIN_PRESETS} value={joinMode}
+        <PresetSelector label="连接方式（3 种）" presets={joinPresets} value={joinMode}
           change={joinMode => onPatchState({ selfLock: { joinMode } })}/>
         <div className="mb-2 rounded-md border border-swiss-line bg-white px-2 py-1.5">
           <p className="mb-1 text-[10px] font-semibold text-swiss-muted">单模块造型参数</p>
           {selfLockSlider('armWidth', origami ? '连接位置 Joint Pos' : '臂宽比 Arm Width', .18, .42, .01)}
           {selfLockSlider('waistCurve', origami ? '折痕比例 Crease Ratio' : '腰部收弧 Waist', .28, .72, .01)}
           {selfLockSlider('archLift', origami ? '折纸起拱 Fold Depth' : '折痕起拱 Fold Arch', 0, 22, .5, origami ? '' : ' mm')}
-          {joinMode === 'slot' && selfLockSlider('slitDepth', origami ? '卡槽深度 Slit Depth' : '卡槽深度 Slit', .16, .38, .01)}
+          {joinMode === 'slot' && selfLockSlider('slitDepth', '卡槽深度 Slit', .16, .38, .01)}
           {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .42, .01)}
           <Slider label="板厚 Thickness" value={material.thickness} min={.3} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
           {joinMode === 'slot' ? <>

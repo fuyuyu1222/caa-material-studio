@@ -111,41 +111,6 @@ function checkLayout(layout, parts, dxfExport, svgExport) {
   stats.sheets += layout.sheetCount;
 }
 
-// Measure the mating fins in the opposed neighbour's frame before world-space Float32 quantization.
-function checkMating(unit, width) {
-  const { points, faces } = unit.mesh;
-  const s = unit.radius / Math.SQRT2;
-  const vault = points.flatMap((p, i) => Math.max(Math.abs(p.x), Math.abs(p.y)) <= s + eps ? [unit.folded[i].x] : []);
-  const overlap = Math.max(0, 2 * Math.max(...vault) - unit.pitchFactor * unit.radius);
-  assert(overlap <= 1e-4, 'vault overlap ' + overlap);
-  const nose = Math.max(...points.filter(p => p.y < 0).map(p => p.x));
-  let fin, skirt;
-  for (let i = 0; i < faces.length; i += 3) {
-    const ids = faces.slice(i, i + 3);
-    const flat = ids.map(k => points[k]), folded = ids.map(k => unit.folded[k]);
-    for (let j = 0; j < 3; j++) {
-      const next = (j + 1) % 3;
-      const expected = length(flat[j], flat[next]);
-      const delta = Math.abs(folded[j].distanceTo(folded[next]) - expected);
-      assert(delta < limit && delta / expected < limit, 'rigid-fold isometry');
-      stats.maxEdge = Math.max(stats.maxEdge, delta / expected);
-    }
-    const normal = folded[1].clone().sub(folded[0]).cross(folded[2].clone().sub(folded[0])).normalize();
-    if (flat.every(p => p.x >= s - eps && p.y > 0) && flat.some(p => p.x > s + eps)) skirt = normal;
-    // A fin triangle is wholly beyond the vault and reaches beyond the narrow carrier stem.
-    if (flat.every(p => p.x > s + eps && p.y < 0) && flat.some(p => p.x >= nose - eps)) fin = normal;
-  }
-  assert(fin && skirt);
-  skirt.set(-skirt.x, -skirt.y, skirt.z);
-  const angle = Math.acos(Math.min(1, Math.abs(fin.dot(skirt)))) * 180 / Math.PI;
-  assert(angle >= 70, 'fin/skirt angle ' + angle);
-  const roots = unit.outer.filter((p,i,loop) => {
-    const q = loop[(i+1) % loop.length];
-    return p.x > s && p.y > 0 && Math.abs(p.x-q.x) < eps && Math.abs(length(p,q)-width) < eps;
-  });
-  assert(roots.length, 'stock-width receiving slot');
-}
-
 // Use the unfolded triangulation solely for vertex correspondence. All measured
 // 3D coordinates come back from the final Float32 skins, after fitting and grounding.
 function checkRigidSheet(state, part, mesh, flat, signedArea) {
@@ -176,6 +141,9 @@ function checkRigidSheet(state, part, mesh, flat, signedArea) {
     const [i, j] = edge.split(':').map(Number);
     const expected = length(points[i], points[j]);
     const error = Math.abs(world[i].distanceTo(world[j]) / expected - 1);
+    const foldError = Math.abs(flat.folded[i].distanceTo(flat.folded[j]) - expected);
+    assert(foldError < limit && foldError / expected < limit, 'rigid-fold isometry');
+    stats.maxEdge = Math.max(stats.maxEdge, foldError / expected);
     assert(count === 1 || count === 2);
     assert(error * expected < quantization + limit * expected, 'posed edge exceeds Float32 precision');
   }
@@ -188,7 +156,12 @@ function checkRigidSheet(state, part, mesh, flat, signedArea) {
   const free = new Set([...edges].filter(([, count]) => count === 1).map(([edge]) => edge));
   assert.equal(geometry.index.count - 2 * faceIndices, 6 * free.size, 'sidewalls');
   assert.equal(part.cutHoles.length, apertureRatio > 0 ? 1 : 0);
-  const contours = [...part.cutPolygons, ...part.cutHoles];
+  // Each laser-cut eyelet has a 16-sided, clockwise boundary in the mesh.
+  const eyelets = part.cutCircles.map(({cx, cy, r}) => Array.from({length: 17}, (_, i) => {
+    const angle = -(i % 16) * Math.PI / 8;
+    return { x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle) };
+  }));
+  const contours = [...part.cutPolygons, ...part.cutHoles, ...eyelets];
   for (const loop of contours) for (let i = 1; i < loop.length; i++) {
     const a = loop[i - 1], b = loop[i];
     const start = id(a.x, a.y), end = id(b.x, b.y);
@@ -203,7 +176,8 @@ function checkRigidSheet(state, part, mesh, flat, signedArea) {
   }
   assert.equal(free.size, 0, 'extra cut edges');
   assert(Math.abs(area / contours.reduce((sum, loop) => sum + signedArea(loop), 0) - 1) < limit, 'cutout area');
-  const solid = (x, y) => inside(part.cutPolygons[0], x, y) && !part.cutHoles.some(hole => inside(hole, x, y));
+  const solid = (x, y) => inside(part.cutPolygons[0], x, y) && !part.cutHoles.some(hole => inside(hole, x, y))
+    && part.cutCircles.every(c => Math.hypot(x-c.cx,y-c.cy) >= c.r);
   assert.equal(part.scoreLines.length, flat.scores.length);
   for (const { x1, y1, x2, y2 } of part.scoreLines) {
     const i = id(x1, y1), j = id(x2, y2);
@@ -239,29 +213,44 @@ function checkRigidSheet(state, part, mesh, flat, signedArea) {
 }
 
 try {
-  const { DEFAULT_DESIGN_STATE, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } = await vite.ssrLoadModule('/src/data/presets.ts');
+  const { DEFAULT_DESIGN_STATE, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS, WORKSHOP_RECIPES } = await vite.ssrLoadModule('/src/data/presets.ts');
   const { runDesignPipeline } = await vite.ssrLoadModule('/src/engine/pipeline.ts');
   const { buildOrigamiUnit, origamiMinimumRadius } = await vite.ssrLoadModule('/src/engine/selfLockOrigami.ts');
   const { signedArea } = await vite.ssrLoadModule('/src/engine/geometry.ts');
   const { exportLayoutToDXF } = await vite.ssrLoadModule('/src/exporters/dxf.ts');
   const { exportLayoutToSVG } = await vite.ssrLoadModule('/src/exporters/svg.ts');
   const { applyDesignPatch, askMaterialAgent } = await vite.ssrLoadModule('/src/ai/deepseek.ts');
+  const { getAllowedSelfLockJoinModes, resolveSelfLockJoinMode } = await vite.ssrLoadModule('/src/types/design.ts');
   const patterns = SELFLOCK_PATTERN_PRESETS.map(p => p.id);
   assert.deepEqual(patterns, ['tripodShell', 'crossLattice', 'origamiStar', 'origamiCrown']);
+  for (const pattern of patterns) {
+    const origami = pattern.startsWith('origami');
+    const fallback = origami ? 'pinch' : 'slot';
+    const invalid = origami ? 'slot' : 'pinch';
+    assert.deepEqual(getAllowedSelfLockJoinModes(pattern), [fallback, 'cord', 'rivet']);
+    assert.equal(resolveSelfLockJoinMode(pattern, invalid), fallback);
+    assert.equal(resolveSelfLockJoinMode(pattern), fallback);
+    const preset = WORKSHOP_RECIPES.find(p => p.module === 'selfLock' && p.selfLock.pattern === pattern);
+    assert.equal(preset.selfLock.joinMode, fallback);
+    const base = applyDesignPatch(DEFAULT_DESIGN_STATE, { selfLock: { pattern: origami ? 'tripodShell' : 'origamiStar' } });
+    assert.equal(applyDesignPatch(base, { selfLock: { pattern } }).selfLock.joinMode, fallback);
+    assert.equal(applyDesignPatch(base, { selfLock: { pattern, joinMode: invalid } }).selfLock.joinMode, fallback);
+    assert.equal(applyDesignPatch({...base, selfLock: {...base.selfLock, pattern, joinMode: invalid}}, {}).selfLock.joinMode, fallback);
+    for (const joinMode of ['cord', 'rivet']) {
+      const shared = applyDesignPatch(base, { selfLock: { joinMode } });
+      assert.equal(applyDesignPatch(shared, { selfLock: { pattern } }).selfLock.joinMode, joinMode);
+    }
+  }
   assert.deepEqual(SURFACE_PRESETS.map(p => p.type), ['mobius', 'torus', 'saddle']);
   for (const pattern of ['origamiStar','origamiCrown']) {
     for (const thickness of [.3,1,3,5]) for (const waistCurve of [.28,.46,.72]) {
       const slotWidth = thickness + .12;
-      for (const joinMode of ['slot','cord','pinch','rivet']) {
-        const radius = origamiMinimumRadius(pattern,waistCurve,slotWidth,joinMode);
+      for (const joinMode of getAllowedSelfLockJoinModes(pattern)) {
+        const radius = origamiMinimumRadius(pattern,waistCurve,slotWidth);
         for (const invertFold of [false,true]) {
           const unit = buildOrigamiUnit({...DEFAULT_DESIGN_STATE.selfLock, pattern, radius, waistCurve,
-            thickness, slotWidth, joinMode, invertFold, archLift:19, slitDepth:.38});
+            thickness, joinMode, invertFold, archLift:19});
           checkContours([[...unit.outer,unit.outer[0]]]);
-          if (joinMode === 'slot') {
-            checkMating(unit,slotWidth);
-            continue;
-          }
           const contact = unit.sites[0].arm.left, site = unit.hardwareSites.get(contact);
           assert.equal(unit.hardwareSites.size,8);
           assert(Math.abs(unit.pitchFactor*radius - 2*contact.x)<eps);
@@ -285,8 +274,9 @@ try {
       assert.equal(state.material.thickness, thickness);
       const out = runDesignPipeline(state);
       const context = [pattern, viewMode, thickness].join('/');
-      assert(out.parts3D.length && out.parts3D.length === out.parts2D.length, context);
-      for (const { geometry } of out.parts3D) {
+      const sheets = out.parts3D.filter(p => p.group !== 'RIVET');
+      assert(sheets.length && sheets.length === out.parts2D.length, context);
+      for (const { geometry } of sheets) {
         const { position, normal } = geometry.attributes;
         assert(position.array.every(Number.isFinite) && normal.array.every(Number.isFinite), context);
         const { skinVertices, faceIndices } = geometry.userData.sheetTopology;
@@ -305,8 +295,7 @@ try {
         for (const loop of part.cutHoles) checkLoop(loop, signedArea, true);
         const width = thickness + state.selfLock.kerfTolerance;
         if (pattern.startsWith('origami')) {
-          const radius = out.moduleTiers.find(t => t.tier === out.parts3D.find(m => m.id === part.id).sizeTier).diameterMm / 2;
-          checkMating(buildOrigamiUnit({ ...state.selfLock, radius, slotWidth: width }), width);
+          assert.equal(part.cutCircles.length, 8, context + ' paired flange holes');
         } else {
           // Follow the developed lip from its first tip. Four right-angle turns
           // trace the first slit from its entrance to the root and back out.
@@ -320,6 +309,7 @@ try {
           assert(Math.abs(mouth - width) < .02 * width, context + ' slot mouth ' + mouth + ' vs ' + width);
         }
       }
+      out.parts3D.filter(p => p.group === 'RIVET').forEach(p => p.geometry.dispose());
       out.baseSurfaceGeometry.dispose();
     }
   }
@@ -331,16 +321,18 @@ try {
         for (const waistCurve of [.28, .50, .72]) for (const apertureRatio of [0, .25]) {
           const state = structuredClone(DEFAULT_DESIGN_STATE);
           if (preset) state.surface = structuredClone(preset.config);
-          Object.assign(state.selfLock, { pattern, viewMode: preset ? 'surface' : 'unit', invertFold, archLift, waistCurve, apertureRatio });
+          Object.assign(state.selfLock, { pattern, joinMode: resolveSelfLockJoinMode(pattern), viewMode: preset ? 'surface' : 'unit', invertFold, archLift, waistCurve, apertureRatio });
           const which = [pattern, preset?.type ?? 'unit', invertFold, archLift, waistCurve, apertureRatio].join('/');
           try {
             const out = runDesignPipeline(state);
-            assert(out.parts2D.length > 0 && out.parts2D.length === out.parts3D.length);
+            const sheets = out.parts3D.filter(p => p.group !== 'RIVET');
+            out.parts3D.filter(p => p.group === 'RIVET').forEach(p => p.geometry.dispose());
+            assert(out.parts2D.length > 0 && out.parts2D.length === sheets.length);
             assert.equal(new Set(out.parts2D.map(p => p.id)).size, out.parts2D.length);
             if (!preset) assert.equal(out.parts2D.length, 1);
             const templates = new Map();
             for (const [i, part] of out.parts2D.entries()) {
-              const mesh = out.parts3D[i], g = mesh.geometry;
+              const mesh = sheets[i], g = mesh.geometry;
               assert.equal(mesh.id, part.id);
               assert(g.attributes.position.count > 2 && g.attributes.position.array.every(Number.isFinite), part.id);
               assert(g.attributes.normal.array.every(Number.isFinite) && g.index.count > 0 && g.index.array.every(k => k < g.attributes.position.count));
@@ -350,8 +342,7 @@ try {
               if (origami) {
                 if (!templates.has(mesh.sizeTier)) {
                   const radius = out.moduleTiers.find(t => t.tier === mesh.sizeTier).diameterMm / 2;
-                  const template = buildOrigamiUnit({ ...state.selfLock, radius, slotWidth: state.material.thickness + state.selfLock.kerfTolerance });
-                  checkMating(template, state.material.thickness + state.selfLock.kerfTolerance);
+                  const template = buildOrigamiUnit({ ...state.selfLock, radius, thickness: state.material.thickness });
                   templates.set(mesh.sizeTier, template);
                 }
                 checkRigidSheet(state, part, mesh, templates.get(mesh.sizeTier), signedArea);
@@ -391,11 +382,11 @@ try {
     checkLayout(out.nestedLayout, out.parts2D, exportLayoutToDXF, exportLayoutToSVG);
     out.baseSurfaceGeometry.dispose();
   }
-  for (const joinMode of ['slot', 'pinch', 'cord', 'rivet']) for (const pattern of patterns) {
+  for (const pattern of patterns) for (const joinMode of getAllowedSelfLockJoinModes(pattern)) {
     const state = applyDesignPatch(DEFAULT_DESIGN_STATE, { module: 'selfLock', selfLock: { pattern, joinMode, viewMode: 'surface' } });
     checkConnection(state, joinMode !== 'slot');
   }
-  console.log('Self-Lock connectors: 16 surface cases passed');
+  console.log('Self-Lock connectors: 12 surface cases passed');
   for (const joinMode of ['tabSlot', 'pinch', 'rivet', 'cord', 'glueTab']) for (const {config} of SURFACE_PRESETS) {
     for (const cutoutPattern of ['diamond', 'hexCell', 'slitLattice', 'chevron']) {
       for (const cutoutRatio of [0, .34, .62]) for (const foldProgress of [0, 1]) {
@@ -430,7 +421,17 @@ try {
       assert.equal(result.patch[module]?.joinMode, mode, module + '/' + word);
     }
   }
-  console.log('Offline connector keywords: 14 checks passed');
+  for (const [word, pattern, expected] of [
+    ['三爪 金属夹扣', 'tripodShell', 'slot'], ['十字 pinch', 'crossLattice', 'slot'],
+    ['星穹折拱 金属夹扣', 'origamiStar', 'pinch'], ['折角星冠 slot', 'origamiCrown', 'pinch'],
+    ['开槽自锁', 'origamiStar', 'pinch'], ['slot', 'origamiStar', 'pinch'],
+  ]) {
+    const state = applyDesignPatch(DEFAULT_DESIGN_STATE, { selfLock: { pattern: 'origamiStar' } });
+    const result = await askMaterialAgent(word, state, stability, [], offline);
+    assert.equal(result.patch.selfLock.joinMode, expected);
+    assert.equal(applyDesignPatch(state, result.patch).selfLock.pattern, pattern);
+  }
+  console.log('Offline connector keywords and pattern conflicts passed');
   const old = structuredClone(DEFAULT_DESIGN_STATE);
   delete old.kirigami.joinMode;
   for (const addTabs of [false, true]) {
@@ -443,7 +444,7 @@ try {
   assert.equal(stats.cases, 576);
   console.log(stats.cases, 'cases,', stats.parts, 'parts,', stats.sheets, 'exported sheets,', stats.creases, 'measured origami creases');
   console.log('Maximum relative error: crease', stats.maxCrease.toExponential(8), 'triangle edge', stats.maxEdge.toExponential(8));
-  console.log('Maximum fitted surface slot-root gap:', stats.maxGap.toFixed(4), 'mm');
+  console.log('Maximum fitted surface joint gap:', stats.maxGap.toFixed(4), 'mm');
 } finally {
   await vite.close();
 }

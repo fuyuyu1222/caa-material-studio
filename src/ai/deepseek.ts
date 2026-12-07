@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
 import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
@@ -130,6 +131,11 @@ function safePatch(base: DesignState, input: unknown): Patch {
     ? (incomingType as SurfaceType)
     : base.surface.type;
   const patch: Patch = clean(input, DEFAULT_DESIGN_STATE, resolvedType);
+  if (patch.selfLock?.pattern || patch.selfLock?.joinMode) {
+    patch.selfLock.joinMode = resolveSelfLockJoinMode(
+      patch.selfLock.pattern ?? base.selfLock.pattern, patch.selfLock.joinMode ?? base.selfLock.joinMode,
+    );
+  }
   // Older saved designs and patches only carry the boolean tab control.
   if (patch.kirigami?.joinMode) patch.kirigami.addTabs = patch.kirigami.joinMode !== 'cord';
   else if (patch.kirigami?.addTabs !== undefined) patch.kirigami.joinMode = patch.kirigami.addTabs ? 'glueTab' : 'cord';
@@ -157,7 +163,9 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
     selfLock: { ...a.selfLock, ...b.selfLock },
   });
   const valid = merge(DEFAULT_DESIGN_STATE, safePatch(DEFAULT_DESIGN_STATE, base));
-  return merge(valid, safePatch(valid, patch));
+  const next = merge(valid, safePatch(valid, patch));
+  next.selfLock.joinMode = resolveSelfLockJoinMode(next.selfLock.pattern, next.selfLock.joinMode);
+  return next;
 }
 
 const surfaceWords: [RegExp, SurfaceType][] = [
@@ -306,8 +314,15 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : /绳索|绑扎|穿绳|缝合|cord|lace/i.test(prompt) ? 'cord'
       : /铆钉|鸡眼|气眼|rivet/i.test(prompt) ? 'rivet' : undefined;
     if (joinModule === 'selfLock') {
-      const joinMode = fastener ?? (/开槽自锁|穿插自锁|slot/i.test(prompt) ? 'slot' : undefined);
-      if (joinMode) { patch.selfLock = { ...patch.selfLock, joinMode }; edits.push(joinMode); }
+      const requested = fastener ?? (/开槽自锁|穿插自锁|slot/i.test(prompt) ? 'slot' : undefined);
+      if (requested) {
+        const effectivePattern = patch.selfLock?.pattern ?? state.selfLock.pattern;
+        const pattern = requested === 'pinch' && !selfPattern && !isOrigamiPattern(effectivePattern)
+          ? 'origamiStar' : effectivePattern;
+        const joinMode = resolveSelfLockJoinMode(pattern, requested);
+        patch.selfLock = { ...patch.selfLock, ...(pattern !== effectivePattern && { pattern }), joinMode };
+        edits.push(joinMode);
+      }
     } else {
       const joinMode = fastener ?? (/插舌|卡槽自锁|tabSlot/i.test(prompt) ? 'tabSlot'
         : /胶粘|折耳|glueTab/i.test(prompt) ? 'glueTab' : undefined);
@@ -327,7 +342,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     : /45°|斜编|bias/i.test(prompt) ? 'bias' : undefined;
   if (weavePattern) patch.weaving = { ...patch.weaving, pattern: weavePattern };
 
-  const id = materialWords.find(([re]) => re.test(prompt))?.[1];
+  const id = materialWords.find(([re]) => re.test(prompt.replace(/金属夹扣/g, '')))?.[1];
   const material = MATERIAL_PRESETS[id ?? state.material.id];
   const gauge = prompt.match(/(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:mm|毫米)/i);
   if (id || gauge) {
@@ -351,6 +366,8 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     craftAdvice, engineSource: 'local', ...(Object.keys(safe).length && { patch: safe, appliedSummary: summary }),
   };
 }
+
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计导师。用自然中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体工艺建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。区分已有稳定性测量与设计预期。自锁连接方式按结构限定。tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 
@@ -439,7 +456,7 @@ export async function askMaterialAgent(userPrompt: string, currentState: DesignS
   if (!isDeepSeekConfigured(settings)) return offline(userPrompt, currentState, stability);
   try {
     const messages: Message[] = [{
-      role: 'system', content: '你是中国美术学院材料探索工作坊的设计导师。用自然中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体工艺建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。区分已有稳定性测量与设计预期。参数范围及枚举：' + JSON.stringify(rules),
+      role: 'system', content: SYSTEM_PROMPT,
     }, ...history.slice(-10).map(({ role, content }) => ({ role, content })),
     { role: 'user', content: JSON.stringify({ currentState, stability, request: userPrompt }) }];
     const data = await completion(settings, messages);

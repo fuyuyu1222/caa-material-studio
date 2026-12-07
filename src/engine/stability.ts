@@ -1,6 +1,6 @@
 import { Box3, Vector3 } from 'three';
 import { MATERIAL_PRESETS } from '../data/presets';
-import { isOrigamiPattern, type DesignState, type Part3DMeshData, type Point2D, type SelfLockJointFit, type StabilityMetrics } from '../types/design';
+import { resolveSelfLockJoinMode, type DesignState, type Part3DMeshData, type Point2D, type SelfLockJointFit, type StabilityMetrics } from '../types/design';
 import { sheetMoments, signedArea } from './geometry';
 
 function cross(a: Point2D, b: Point2D, p: Point2D) {
@@ -59,7 +59,7 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
     default:
       warnings.push(`${preset.nameZh}折弯后会回弹。用同厚试条测量卸载后的角度，再调整折弯行程，切后磨去锐边和毛刺。`);
   }
-  const join = module === 'selfLock' ? selfLock.joinMode ?? 'slot'
+  const join = module === 'selfLock' ? resolveSelfLockJoinMode(selfLock.pattern, selfLock.joinMode)
     : module === 'kirigami' ? state.kirigami.joinMode ?? (state.kirigami.addTabs ? 'glueTab' : 'cord') : undefined;
   if (join === 'pinch' || join === 'cord' || join === 'rivet') {
     const advice = {
@@ -68,11 +68,8 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
       rivet: '按图中各处 CUT 圆孔直径选配铆钉杆径，按两层实测板厚选握持长度，托住底帽后轻压铆合。',
     };
     warnings.push(`当前预览含 ${hardwareCount} 件连接件。${advice[join]}`);
-  } else if (module === 'selfLock' && isOrigamiPattern(selfLock.pattern)) {
-    const width = Math.max(.01, material.thickness + selfLock.kerfTolerance);
-    warnings.push(`沿蓝色折痕线分面压痕。先用同厚边料试切 ${width.toFixed(2)} mm 宽的边槽，用两片试折件干配，将横向锁鳍插入邻片裙边的接收槽，检查槽根与纸桥。`);
     if (jointFit && jointFit.maxRootGapMm > Math.max(.01, selfLock.kerfTolerance)) {
-      warnings.push(`曲面预览中相对槽根的最大偏差为 ${jointFit.maxRootGapMm.toFixed(2)} mm，超过当前装配余量。请核对相邻尺寸级的样件后再切整组。`);
+      warnings.push(`曲面预览中相邻连接点的最大偏差为 ${jointFit.maxRootGapMm.toFixed(2)} mm，超过当前装配余量。请核对相邻尺寸级的样件后再切整组。`);
     }
   } else if (module === 'selfLock') {
     const slit = (material.thickness + selfLock.kerfTolerance).toFixed(2);

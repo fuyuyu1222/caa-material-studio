@@ -4,15 +4,15 @@ import type { Circle2D, Line2D, SelfLockConfig, SelfLockJoinMode } from '../type
 import type { HardwareSite } from './joinHardware';
 
 type OrigamiPattern = 'origamiStar' | 'origamiCrown';
-type OrigamiParams = Pick<SelfLockConfig, 'armWidth' | 'waistCurve' | 'archLift' | 'slitDepth' | 'apertureRatio' | 'invertFold'>
-  & { pattern: OrigamiPattern; radius: number; slotWidth: number; joinMode?: SelfLockJoinMode; thickness?: number };
+type OrigamiParams = Pick<SelfLockConfig, 'armWidth' | 'waistCurve' | 'archLift' | 'apertureRatio' | 'invertFold'>
+  & { pattern: OrigamiPattern; radius: number; joinMode?: SelfLockJoinMode; thickness?: number };
 
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 const diagonal = Math.SQRT2;
 
-// Leave material on both sides of a full-width slot even on the smallest fabrication tier.
-export function origamiMinimumRadius(pattern: OrigamiPattern, alpha: number, width: number, joinMode: SelfLockJoinMode = 'slot') {
-  const span = joinMode === 'slot' ? Math.max(width * 4.6, 6) : Math.max(width * 2, 7);
+// Reserve enough edge length for the punched flanges or cord holes.
+export function origamiMinimumRadius(pattern: OrigamiPattern, alpha: number, width: number) {
+  const span = Math.max(width * 2, 7);
   return diagonal * span / (pattern === 'origamiStar' ? 1 : alpha);
 }
 
@@ -93,78 +93,19 @@ function triangleLabelBox(a: Vector2, b: Vector2, c: Vector2): OrigamiLabelBox {
 }
 
 export function buildOrigamiUnit(params: OrigamiParams) {
-  const { radius, slotWidth, slitDepth, armWidth, apertureRatio } = params;
+  const { radius, armWidth, apertureRatio } = params;
   const star = params.pattern === 'origamiStar';
   const s = radius / diagonal, alpha = clamp(params.waistCurve, .28, .72), a = alpha * s;
   const fold = foldOctant(star, params.invertFold === true, params.archLift, s, alpha);
   const h = a * apertureRatio; // Half-side of a square aperture entirely inside the central facets.
   const span = star ? s : a;
-  const mode = params.joinMode ?? 'slot';
+  const mode = params.joinMode ?? 'pinch';
   const v = (x: number, y: number) => new Vector2(x, y);
   const edgeMap = star ? fold.outer : fold.inner;
   const base = edgeMap(v(s, 0)), ex = edgeMap(v(s+1, 0)).sub(base), ey = edgeMap(v(s, 1)).sub(base);
   const down = ex.clone().cross(ey).normalize().negate();
-  const nominalStation = span * (.32 + .35 * (armWidth - .18));
-  let yLock = nominalStation;
-  const skirtHalf = Math.max(.8 * slotWidth, .09 * span), stemW = span * .13;
-  const minReach = slotWidth * .65 + span * (.05 + slitDepth * .12);
-  let finH = span*.36, dLock = minReach;
-  const mirrorNormal = new Vector3(-ey.x, ey.y, ey.z);
+  const yLock = span * (.32 + .35 * (armWidth - .18));
   const vertical = new Vector3(0,0,-1).projectOnPlane(ey).normalize();
-  let skirtDown = vertical.clone(), skirtY = yLock, skirtHeight = finH;
-  const extent = Math.max(base.x,edgeMap(v(s,span)).x,fold.outer(v(s,s)).x,
-    fold.inner(star?v(a,0):v(a,a)).x);
-  // The Y-Z projection fixes the skirt station and root depth. Both are affine
-  // in stem reach, so the vault clearance and all stock margins bound one interval.
-  let best = Infinity;
-  // Deep star folds can leave no room below the vault for both mating tabs.
-  // In that case mirror both tab folds and solve the same clearance constraints.
-  if (mode==='slot') for (const reverse of [false,true]) {
-    if (reverse) {
-      if (Number.isFinite(best)) break;
-      down.negate();
-    }
-    for(let degrees=-88;degrees<=88;degrees+=2) {
-      const dir=vertical.clone().applyAxisAngle(ey,degrees*Math.PI/180);
-      if (dir.z >= 0) continue;
-      if (reverse) dir.negate();
-      const det=ey.y*dir.z-ey.z*dir.y;
-      if (Math.abs(det)<1e-8) continue;
-      const normal=ey.clone().cross(dir), cosine=Math.abs(normal.dot(mirrorNormal));
-      for(const station of [nominalStation,span*.23,span*.48,span*.62,span*.77]) {
-        for(const height of [span*.36,(span-station)*.91,(span-station)*.56,(span-station)*.28]) {
-          if(station+height>span*.99)continue;
-          const dz=ey.z*station+down.z*height/2, dy=ey.y*station+down.y*height/2;
-          const y0=(dy*dir.z-dz*dir.y)/det, yd=-ex.z*dir.y/det;
-          const h0=(ey.y*dz-ey.z*dy)/det, hd=ey.y*ex.z/det;
-          const pitch0=2*base.x+ey.x*(station+y0)+down.x*height/2+dir.x*h0;
-          const pitchSlope=ex.x+ey.x*yd+dir.x*hd;
-          let lo=minReach,hi=4*s;
-          const atLeast=(intercept:number,slope:number,min:number)=>{
-            if(slope>1e-9)lo=Math.max(lo,(min-intercept)/slope);
-            else if(slope< -1e-9)hi=Math.min(hi,(min-intercept)/slope);
-            else if(intercept<min)hi=-1;
-          };
-          atLeast(y0,yd,skirtHalf+.01*span);
-          atLeast(-y0,-yd,skirtHalf-span*.99);
-          atLeast(h0,hd,Math.max(.05*span,.6*slotWidth));
-          atLeast(pitch0,pitchSlope,2*extent+slotWidth*.25);
-          if(lo>hi) continue;
-          const depth=h0+hd*lo;
-          const cost=100*Math.max(0,cosine-Math.cos(80*Math.PI/180))+
-            (1-Math.abs(normal.x))*2+.12*lo/span+.04*depth/span+
-            .14*Math.abs(station-nominalStation)/span+.09*Math.abs(height-2*depth)/span;
-          if(cost<best) {
-            best=cost;skirtDown=dir;skirtY=y0+yd*lo;skirtHeight=2*depth;
-            yLock=station;finH=height;dLock=lo;
-          }
-        }
-      }
-    }
-  }
-  const stemEnd=s+dLock-slotWidth/2, noseStart=stemEnd+slotWidth;
-  const noseEnd=noseStart+.09*span, relief=(stemEnd-s)*.18;
-  const finRoot=edgeMap(v(s+dLock,yLock)).addScaledVector(down,finH/2);
   const points: Vector2[] = [], folded: Vector3[] = [], faces: number[] = [];
   const outer: Vector2[] = [], holes: Vector2[][] = [], circles: Circle2D[] = [], scores: Line2D[] = [];
   const indices = new Map<string, number>();
@@ -197,15 +138,6 @@ export function buildOrigamiUnit(params: OrigamiParams) {
       }
     }
   }
-  const skirtMap = (p: Vector2) => edgeMap(v(s,p.y)).addScaledVector(skirtDown,p.x-s);
-  const finMap = (p: Vector2) => {
-    const q=edgeMap(v(p.x,yLock)).addScaledVector(down,-p.y-yLock);
-    q.y *= -1;
-    return q;
-  };
-  const skirtRoot = skirtMap(v(s+skirtHeight/2,skirtY));
-  const reflectedFin = finRoot.clone(); reflectedFin.y *= -1;
-  let pitch = skirtRoot.x+reflectedFin.x;
   const flangeDepth = span*.22, eyeInset = Math.min(span*.12,(s-a)*.24,5.5);
   const flangeUp = vertical.clone().negate();
   const thickness = params.thickness ?? 1;
@@ -231,30 +163,14 @@ export function buildOrigamiUnit(params: OrigamiParams) {
       const junction = star?v(a,0):v(a,a), corner=v(s,s), end=v(s,span);
       const edge: Vector2[] = [], trace: Vector2[] = [];
       let eye: Circle2D|undefined;
-      if (mode==='slot' && sign<0) {
-        const y=yLock, t=y-stemW;
-        edge.push(v(s,t),v(s,y));
-        const stem=[v(s,t),v(stemEnd,t),v(stemEnd,y),v(s+relief,y),v(s,y)];
-        const fin=[v(s+relief,y),v(stemEnd,y),v(stemEnd,y+finH/2),v(noseStart,y+finH/2),
-          v(noseStart,y),v(noseEnd,y),v(noseEnd,y+finH),v(s+relief,y+finH)];
-        polygon(stem.map(sym),map(edgeMap),k);
-        polygon(fin.map(sym),finMap,k);
-        hinge(v(s+relief,y),v(stemEnd,y));
-        trace.push(stem[0],stem[1],...fin.slice(1),fin[0],stem[4]);
-        anchors.push(rotate3(reflectedFin,k));
-      } else if (mode!=='cord') {
-        const slot=mode==='slot', y=slot?skirtY:yLock, bottom=slot?skirtHeight:flangeDepth;
-        const w=slot?skirtHalf:span*.15;
-        const flap=[v(s,y-w),v(s+bottom,y-w)];
-        if(slot) flap.push(v(s+bottom,y-slotWidth/2),v(s+bottom/2,y-slotWidth/2),
-          v(s+bottom/2,y+slotWidth/2),v(s+bottom,y+slotWidth/2));
-        flap.push(v(s+bottom,y+w),v(s,y+w));
+      if (mode !== 'cord') {
+        const y = yLock, w = span * .15;
+        const flap = [v(s,y-w), v(s+flangeDepth,y-w), v(s+flangeDepth,y+w), v(s,y+w)];
         const flangeMap = (p:Vector2)=>edgeMap(v(s,p.y)).addScaledVector(flangeUp,p.x-s);
-        const r=Math.min(1.5,w*.65,bottom*.32);
-        polygon(flap.map(sym),map(slot?skirtMap:flangeMap),k,slot?undefined:{cx:s+bottom/2,cy:sign*y,r});
-        const root=slot?skirtRoot:flangeMap(v(s+bottom/2,y));
-        if (slot) anchors.push(rotate3(new Vector3(root.x,sign*root.y,root.z),k));
-        else hardwareAnchor(root.clone().add(new Vector3(thickness/2,0,0)),root,sign,r,ey.clone().cross(flangeUp).normalize());
+        const r = Math.min(1.5,w*.65,flangeDepth*.32);
+        polygon(flap.map(sym),map(flangeMap),k,{cx:s+flangeDepth/2,cy:sign*y,r});
+        const root = flangeMap(v(s+flangeDepth/2,y));
+        hardwareAnchor(root.clone().add(new Vector3(thickness/2,0,0)),root,sign,r,ey.clone().cross(flangeUp).normalize());
         edge.push(flap[0],flap[flap.length-1]);trace.push(...flap);hinge(edge[0],edge[1]);
       } else {
         const center=v(s-eyeInset,yLock), root=edgeMap(center);
@@ -277,9 +193,8 @@ export function buildOrigamiUnit(params: OrigamiParams) {
     outer.push(...rim.map(p=>rotate(p,k)));
     const pair={left:anchors[0],right:anchors[1]};
     sites.push({arm:pair,portal:pair});
-    if(mode!=='slot' && k===0) pitch=2*pair.left.x;
   }
   if(h)holes.push([v(-h,-h),v(-h,h),v(h,h),v(h,-h)]);
   return {mesh:{points,faces},folded,outer,holes,circles,scores,radius,holeRadius:h,labelBox,sites,hardwareSites,
-    pitchFactor:pitch/radius,twist:0};
+    pitchFactor:2*sites[0].arm.left.x/radius,twist:0};
 }

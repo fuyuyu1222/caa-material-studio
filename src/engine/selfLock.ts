@@ -1,5 +1,5 @@
 import { ShapeUtils, Vector2, Vector3 } from 'three';
-import { isOrigamiPattern } from '../types/design';
+import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
 import type {
   DesignState,
   LaserPart2D,
@@ -869,9 +869,9 @@ export function generateSelfLock(
   const thickness = bounded(state.material.thickness, 0.3, 5, 1);
   const kerf = Number.isFinite(cfg.kerfTolerance) ? cfg.kerfTolerance : .12;
   const slotWidth = Math.max(.01, thickness + kerf);
-  const joinMode = cfg.joinMode ?? 'slot';
+  const joinMode = resolveSelfLockJoinMode(pattern, cfg.joinMode);
   const shape = { joinMode, thickness, pattern, slotWidth, archLift, armWidth, waistCurve, slitDepth, apertureRatio };
-  const minRadius = isOrigamiPattern(pattern) ? origamiMinimumRadius(pattern, waistCurve, slotWidth, joinMode)
+  const minRadius = isOrigamiPattern(pattern) ? origamiMinimumRadius(pattern, waistCurve, slotWidth)
     : curvedUnitProfile({ ...shape, radius: 100 }).minimumRadius;
   const buildSpec = (radius: number) => isOrigamiPattern(pattern)
     ? buildOrigamiUnit({ ...shape, pattern, radius, invertFold: cfg.invertFold })

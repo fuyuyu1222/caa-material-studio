@@ -1,3 +1,4 @@
+import { resolveSelfLockJoinMode } from '../types/design';
 import { Box3, Color, Mesh, MeshStandardMaterial, Vector3 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { applyDesignPatch } from '../ai/deepseek';
@@ -22,7 +23,7 @@ import type {
 const MM_TO_METERS = 0.001;
 
 function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPartItem['group']): string | undefined {
-  const join = state.module === 'selfLock' ? state.selfLock.joinMode : state.module === 'kirigami'
+  const join = state.module === 'selfLock' ? resolveSelfLockJoinMode(state.selfLock.pattern, state.selfLock.joinMode) : state.module === 'kirigami'
     ? state.kirigami.joinMode ?? (state.kirigami.addTabs ? 'glueTab' : 'cord') : undefined;
   if ((group === 'RIVET' || state.module === 'selfLock') && (join === 'cord' || join === 'pinch' || join === 'rivet')) {
     return { cord: '蜡绳交叉穿孔绑扎', pinch: '对齐折边并安装金属夹扣', rivet: '对齐圆孔后铆接' }[join];

@@ -17,6 +17,15 @@ export function isOrigamiPattern(pattern: SelfLockPattern): pattern is 'origamiS
   return pattern === 'origamiStar' || pattern === 'origamiCrown';
 }
 
+export function getAllowedSelfLockJoinModes(pattern: SelfLockPattern): readonly SelfLockJoinMode[] {
+  return isOrigamiPattern(pattern) ? ['pinch', 'cord', 'rivet'] : ['slot', 'cord', 'rivet'];
+}
+
+export function resolveSelfLockJoinMode(pattern: SelfLockPattern, joinMode?: SelfLockJoinMode): SelfLockJoinMode {
+  const allowed = getAllowedSelfLockJoinModes(pattern);
+  return joinMode && allowed.includes(joinMode) ? joinMode : allowed[0];
+}
+
 export type MaterialId =
   | 'aluminum'
   | 'brass'
@@ -117,7 +126,7 @@ export interface SelfLockConfig {
   invertFold?: boolean;
   /** 'unit' shows only the single module for sculpting; 'surface' tiles & interlocks onto topology */
   viewMode: 'unit' | 'surface';
-  /** Arm width / origami slot position (0.18 - 0.42) */
+  /** Arm width / origami connector position (0.18 - 0.42) */
   armWidth: number;
   /** Waist / origami crease proportion (0.28 - 0.72) */
   waistCurve: number;
