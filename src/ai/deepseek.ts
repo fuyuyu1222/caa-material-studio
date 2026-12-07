@@ -60,7 +60,7 @@ const rules: Record<string, Rule> = {
   xSlices: [2, 32, true], zSlices: [2, 32, true], ribDepth: [16, 55],
   kerfTolerance: [-0.2, 0.6], uStrips: [2, 32, true], vStrips: [2, 32, true],
   stripWidth: [10, 34], weaveAmp: [1, 8], rivetDiameter: [1.5, 5],
-  thickness: [0.5, 5], bedWidth: [50, 3000], bedHeight: [50, 3000],
+  thickness: [0.3, 5], bedWidth: [50, 3000], bedHeight: [50, 3000],
 };
 
 function record(value: unknown): Record<string, unknown> {

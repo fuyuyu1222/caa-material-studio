@@ -191,6 +191,60 @@ try {
   const patterns = SELFLOCK_PATTERN_PRESETS.map(p => p.id);
   assert.deepEqual(patterns, ['tripodShell', 'crossLattice', 'origamiStar', 'origamiCrown']);
   assert.deepEqual(SURFACE_PRESETS.map(p => p.type), ['mobius', 'torus', 'saddle']);
+  for (const pattern of patterns) for (const viewMode of ['unit', 'surface']) {
+    for (const thickness of [0.3, 0.7, 2, 5]) {
+      const state = applyDesignPatch(DEFAULT_DESIGN_STATE, { material: { thickness }, selfLock: { pattern, viewMode } });
+      assert.equal(state.material.thickness, thickness);
+      const out = runDesignPipeline(state);
+      const context = [pattern, viewMode, thickness].join('/');
+      assert(out.parts3D.length && out.parts3D.length === out.parts2D.length, context);
+      for (const { geometry } of out.parts3D) {
+        const { position, normal } = geometry.attributes;
+        assert(position.array.every(Number.isFinite) && normal.array.every(Number.isFinite), context);
+        const { skinVertices, faceIndices } = geometry.userData.sheetTopology;
+        assert(faceIndices > 0 && skinVertices > 0, context);
+        const top = new Vector3(), bottom = new Vector3();
+        for (let i = 0; i < skinVertices; i++) {
+          top.fromBufferAttribute(position, i);
+          bottom.fromBufferAttribute(position, i + skinVertices);
+          assert(Math.abs(top.distanceTo(bottom) - thickness) < 0.0001, context + ' skin separation');
+        }
+        geometry.dispose();
+      }
+      for (const part of out.parts2D) {
+        const [rim] = part.cutPolygons;
+        for (const loop of part.cutPolygons) checkLoop(loop, signedArea, false);
+        for (const loop of part.cutHoles) checkLoop(loop, signedArea, true);
+        const width = thickness + state.selfLock.kerfTolerance;
+        if (pattern.startsWith('origami')) {
+          // Each straight-sided notch has two interior root points between rim points.
+          const onRim = p => Math.min(p.x, p.y, part.width - p.x, part.height - p.y) < eps;
+          let slots = 0;
+          for (let i = 0; i < rim.length - 1; i++) {
+            const [a, b, c, d] = [0, 1, 2, 3].map(j => rim[(i + j) % (rim.length - 1)]);
+            if (onRim(a) && !onRim(b) && !onRim(c) && onRim(d)) {
+              assert(Math.abs(length(b, c) - width) < eps, context);
+              slots++;
+            }
+          }
+          assert.equal(slots, 8, context);
+        } else {
+          // Follow the developed lip from its first tip. Four right-angle turns
+          // trace the first slit from its entrance to the root and back out.
+          const corners = [];
+          for (let i = 2; i < rim.length - 1 && corners.length < 4; i++) {
+            const [a, b, c] = rim.slice(i - 1, i + 2);
+            if (Math.abs(cross(a, b, c)) > .8 * length(a, b) * length(b, c)) corners.push(b);
+          }
+          assert.equal(corners.length, 4, context);
+          const mouth = length(corners[0], corners[3]);
+          assert(Math.abs(mouth - width) < .02 * width, context + ' slot mouth ' + mouth + ' vs ' + width);
+        }
+      }
+      out.baseSurfaceGeometry.dispose();
+    }
+  }
+  console.log('Thickness sweep passed: 4 patterns × 2 modes × 4 thicknesses (32 cases)');
   for (const pattern of patterns) {
     const origami = pattern.startsWith('origami');
     for (const preset of [null, ...SURFACE_PRESETS]) {

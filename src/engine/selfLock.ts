@@ -183,24 +183,14 @@ function solveJointGeometry(N: number, R: number, width: number, slitDepth: numb
     twist: N === 3 ? 0 : Math.atan2(-center.y, center.x) };
 }
 
-function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
-  const { radius: R, armWidth, waistCurve, apertureRatio, slotWidth, slitDepth } = params;
+function curvedUnitProfile(params: UnitSculptParams) {
+  const { radius: R, armWidth, waistCurve, slotWidth, slitDepth } = params;
   const N: 3 | 4 = params.pattern === 'tripodShell' ? 3 : 4;
   const angleStep = 2 * Math.PI / N;
   const beta = angleStep / 2;
   const halfW = R * (N === 3 ? clamp(armWidth * .44, .08, .17) : .037 + .09 * armWidth);
   const waistRadius = R * clamp((N === 3 ? .56 : .60) - waistCurve * .34, .24, .48);
   const flangeW = R * clamp(.18 + armWidth * .26, .20, .28);
-  const holeRadius = waistRadius * clamp(apertureRatio * 1.45, 0, .58);
-  const holes = holeRadius ? [regularPolygon(N, holeRadius, 0, true)] : [];
-  const outer: Vector2[] = [], points: Vector2[] = [], rim: number[] = [];
-  const faces: number[] = [], strips: FlangeStation[] = [];
-  const scores: Unit2DSpec['scores'] = [];
-  const vertex = (p: Vector2) => points.push(p) - 1;
-  function quad(a: number, b: number, c: number, d: number) {
-    faces.push(a, b, c, a, c, d);
-  }
-
   const tipX = Math.sqrt(R * R - halfW * halfW);
   const sag = tipX * Math.cos(beta) + halfW * Math.sin(beta) - waistRadius;
   const span = tipX * Math.sin(beta) - halfW * Math.cos(beta);
@@ -243,7 +233,7 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
     joint.bridge = .24 * flangeW;
     joint.middle = joint.leadDepth = joint.trailDepth = .56 * flangeW;
   }
-  const { lead, trail, cheekLo, cheekHi, bridge, middle, leadDepth, trailDepth } = joint;
+  const { lead, trail, cheekLo, cheekHi } = joint;
   // Measure cut widths and webs on the developed lip, in fabrication units.
   const lip = (t: number) => {
     const { p, n } = section(t);
@@ -261,22 +251,40 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
     return lipArc[i] + (t * 160 - i) * (lipArc[i + 1] - lipArc[i]);
   };
   const atArc = (length: number) => bisect(0, 1, t => arc(t) < length);
-  const web = Math.max(.8 * slotWidth, .02 * R);
-  const slitHalf = (t: number, cheek: number) => {
-    const room = Math.min(arc(t), arc(1) - arc(t), Math.abs(arc(t) - arc(cheek)));
-    const maxWidth = Math.max(.02 * room, room - Math.min(web, room * .85));
-    return bisect(0, Math.min(t, 1 - t), h =>
-      arc(t + h) - arc(t - h) < slotWidth &&
-      Math.max(arc(t + h) - arc(t), arc(t) - arc(t - h)) < maxWidth);
-  };
-  const hLead = slitHalf(lead, cheekLo), hTrail = slitHalf(trail, cheekHi);
+  const clearance = (t: number, cheek: number) =>
+    Math.min(arc(t), arc(1) - arc(t), Math.abs(arc(t) - arc(cheek)));
+  const room = Math.min(clearance(lead, cheekLo), clearance(trail, cheekHi));
+  // Each slit needs half its width on either side and a solid web at the cheek.
+  // The joint profile scales uniformly with radius.
+  const minimumRadius = R * 1.3 * slotWidth / room;
+  return { minimumRadius, N, angleStep, beta, waistRadius, halfW, flangeW, tipX, section, frame, joint, room, arc, atArc };
+}
+
+function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
+  const { radius: R, apertureRatio, slotWidth } = params;
+  const { N, angleStep, beta, waistRadius, halfW, flangeW, tipX, section, frame, joint, room, arc, atArc } = curvedUnitProfile(params);
+  const { lead, trail, cheekLo, cheekHi, bridge, middle, leadDepth, trailDepth } = joint;
+  const origin = new Vector2();
+  const holeRadius = waistRadius * clamp(apertureRatio * 1.45, 0, .58);
+  const holes = holeRadius ? [regularPolygon(N, holeRadius, 0, true)] : [];
+  const outer: Vector2[] = [], points: Vector2[] = [], rim: number[] = [];
+  const faces: number[] = [], strips: FlangeStation[] = [];
+  const scores: Unit2DSpec['scores'] = [];
+  const vertex = (p: Vector2) => points.push(p) - 1;
+  function quad(a: number, b: number, c: number, d: number) {
+    faces.push(a, b, c, a, c, d);
+  }
+  const half = slotWidth / 2;
+  const leadLo = atArc(arc(lead) - half), leadHi = atArc(arc(lead) + half);
+  const trailLo = atArc(arc(trail) - half), trailHi = atArc(arc(trail) + half);
+  const web = Math.min(Math.max(.8 * slotWidth, .02 * R), room - half);
   const outerOffset = slotWidth / 2 + .014 * R, innerOffset = slotWidth / 2 + .028 * R;
-  const outerLo = atArc(Math.max(arc(cheekLo) - outerOffset, Math.min(arc(cheekLo), arc(lead + hLead) + web)));
-  const outerHi = atArc(Math.min(arc(cheekHi) + outerOffset, Math.max(arc(cheekHi), arc(trail - hTrail) - web)));
+  const outerLo = atArc(Math.max(arc(cheekLo) - outerOffset, Math.min(arc(cheekLo), arc(leadHi) + web)));
+  const outerHi = atArc(Math.min(arc(cheekHi) + outerOffset, Math.max(arc(cheekHi), arc(trailLo) - web)));
   const innerLo = Math.min(.47, atArc(arc(cheekLo) + innerOffset));
   const innerHi = Math.max(.53, atArc(arc(cheekHi) - innerOffset));
-  const stops = [...new Set([0, lead - hLead, lead, lead + hLead, outerLo, cheekLo, innerLo, .5,
-    innerHi, cheekHi, outerHi, trail - hTrail, trail, trail + hTrail, 1])].sort((a, b) => a - b);
+  const stops = [...new Set([0, leadLo, lead, leadHi, outerLo, cheekLo, innerLo, .5,
+    innerHi, cheekHi, outerHi, trailLo, trail, trailHi, 1])].sort((a, b) => a - b);
   const stations = [0];
   for (let j = 1; j < stops.length; j++) {
     const a = stops[j - 1], b = stops[j], count = Math.ceil((b - a) * 40);
@@ -294,9 +302,9 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
   };
   const midDepth = (t: number) => {
     if (t < outerLo) return leadDepth + (portalDepth(outerLo) - leadDepth)
-      * clamp((t - lead - hLead) / (outerLo - lead - hLead), 0, 1);
+      * clamp((t - leadHi) / (outerLo - leadHi), 0, 1);
     if (t > outerHi) return trailDepth + (portalDepth(outerHi) - trailDepth)
-      * clamp((trail - hTrail - t) / (trail - hTrail - outerHi), 0, 1);
+      * clamp((trailLo - t) / (trailLo - outerHi), 0, 1);
     return portalDepth(t);
   };
   // The trailing wall on the oblique joint has the higher roof. Ease the
@@ -310,7 +318,7 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
   const bands = stations.slice(1).map((b, j) => {
     const t = (stations[j] + b) / 2;
     return [true, t < outerLo || t > outerHi,
-      (t < innerLo || t > innerHi) && Math.abs(t - lead) > hLead && Math.abs(t - trail) > hTrail];
+      (t < innerLo || t > innerHi) && (t < leadLo || t > leadHi) && (t < trailLo || t > trailHi)];
   });
   const innerAngles: number[] = [];
   for (let k = 0; k < N; k++) {
@@ -351,15 +359,15 @@ function buildUnit2D(params: UnitSculptParams): Unit2DSpec {
       }
     };
     outer.push(points[rows[0][0]]);
-    trace(0, lead - hLead, 3);
-    trace(lead - hLead, lead + hLead, 2);
-    trace(lead + hLead, innerLo, 3);
+    trace(0, leadLo, 3);
+    trace(leadLo, leadHi, 2);
+    trace(leadHi, innerLo, 3);
     trace(innerLo, outerLo, 2);
     trace(outerLo, outerHi, 1);
     trace(outerHi, innerHi, 2);
-    trace(innerHi, trail - hTrail, 3);
-    trace(trail - hTrail, trail + hTrail, 2);
-    trace(trail + hTrail, 1, 3);
+    trace(innerHi, trailLo, 3);
+    trace(trailLo, trailHi, 2);
+    trace(trailHi, 1, 3);
     outer.push(points[rows[rows.length - 1][0]]);
   }
 
@@ -791,11 +799,12 @@ export function generateSelfLock(
   const slitDepth = bounded(cfg.slitDepth, 0.16, 0.38, 0.26);
   const archLift = bounded(cfg.archLift, 0, 22, 15);
   const apertureRatio = bounded(cfg.apertureRatio, 0, 0.42, 0);
-  const thickness = bounded(state.material.thickness, 0.05, 20, 1);
+  const thickness = bounded(state.material.thickness, 0.3, 5, 1);
   const kerf = Number.isFinite(cfg.kerfTolerance) ? cfg.kerfTolerance : .12;
   const slotWidth = Math.max(.01, thickness + kerf);
   const shape = { pattern, slotWidth, archLift, armWidth, waistCurve, slitDepth, apertureRatio };
-  const minRadius = isOrigamiPattern(pattern) ? origamiMinimumRadius(pattern, waistCurve, slotWidth) : 0;
+  const minRadius = isOrigamiPattern(pattern) ? origamiMinimumRadius(pattern, waistCurve, slotWidth)
+    : curvedUnitProfile({ ...shape, radius: 100 }).minimumRadius;
   const buildSpec = (radius: number) => isOrigamiPattern(pattern)
     ? buildOrigamiUnit({ ...shape, pattern, radius, invertFold: cfg.invertFold })
     : buildUnit2D({ ...shape, radius });

@@ -52,7 +52,7 @@ export function generateKirigami(state: DesignState, evaluator = createSurfaceEv
   const nu = Math.round(bounded(config.uCount, 1, 96, 18)), nv = Math.round(bounded(config.vCount, 1, 64, 6));
   const depth = bounded(config.foldDepth, 0, 30, 5), ratio = bounded(config.cutoutRatio, 0, 0.62, 0.34);
   const pattern: KirigamiCutoutPattern = config.cutoutPattern || 'diamond';
-  const progress = bounded(config.foldProgress, 0, 1, 1), thickness = bounded(state.material.thickness, 0.05, 20, 1);
+  const progress = bounded(config.foldProgress, 0, 1, 1), thickness = bounded(state.material.thickness, 0.3, 5, 1);
   const parts3D: Part3DMeshData[] = [], parts2D: LaserPart2D[] = [];
   let cursorX = 0, cursorZ = 0, rowDepth = 0;
 

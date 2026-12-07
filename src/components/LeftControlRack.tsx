@@ -214,7 +214,12 @@ export function LeftControlRack(props: LeftControlRackProps) {
           {selfLockSlider('archLift', origami ? '折纸起拱 Fold Depth' : '折痕起拱 Fold Arch', 0, 22, .5, origami ? '' : ' mm')}
           {selfLockSlider('slitDepth', origami ? '卡槽深度 Slit Depth' : '卡槽深度 Slit', .16, .38, .01)}
           {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .42, .01)}
+          <Slider label="板厚 Thickness" value={material.thickness} min={.3} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
           {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}
+          <div className="flex justify-between text-[10px] text-swiss-muted">
+            <span>实切槽宽 (板厚+公差)</span>
+            <span className="font-mono">{Math.max(0.01, material.thickness + selfLock.kerfTolerance).toFixed(2)} mm</span>
+          </div>
           {origami && <Toggle label="正反折面 Inside-Out" value={selfLock.invertFold ?? false}
             change={invertFold => onPatchState({ selfLock: { invertFold } })}/>}
         </div>
@@ -439,7 +444,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
           </button>;
         })}
       </div>
-      <Slider label="板厚 Thickness" value={material.thickness} min={.5} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
+      <Slider label="板厚 Thickness" value={material.thickness} min={.3} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
       <fieldset className="mt-2 flex gap-1"><legend className="mb-1 text-xs">激光板幅 (mm)</legend>
         {LASER_BED_PRESETS.map(bed => {
           const active = material.bedWidth === bed.width && material.bedHeight === bed.height;

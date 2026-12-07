@@ -870,35 +870,56 @@ export function Viewport3D({
       </div>}
 
       <div className="flex max-w-full flex-wrap items-center gap-2">
-        {/* Interactive Overall Dimension Parameter Pill right inside the 3D Preview */}
+        {/* Interactive Overall Dimension & Thickness Parameter Pill right inside the 3D Preview */}
         <div className={panel + ' pointer-events-auto flex flex-wrap items-center gap-2 px-2.5 py-1.5 text-[10px] shadow-sm'}>
-          <label className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 font-semibold text-swiss-ink">
-              <Ruler size={12} className="text-swiss-cobalt" />
+          <label className="flex shrink-0 items-center gap-1.5">
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
+              <Ruler size={12} className="shrink-0 text-swiss-cobalt" />
               整体尺寸
             </span>
             <input
               type="range"
               aria-label="整体尺寸"
-              className="swiss-slider w-24"
+              className="swiss-slider !w-20 shrink-0"
               min={180}
               max={450}
               step={1}
               value={state.surface.scale}
               onChange={(e) => onPatchState({ surface: { scale: e.currentTarget.valueAsNumber } })}
             />
-            <span className="min-w-[2.9rem] text-right font-mono font-bold tabular-nums text-swiss-cobalt">
+            <span className="min-w-[2.9rem] shrink-0 whitespace-nowrap text-right font-mono font-bold tabular-nums text-swiss-cobalt">
               {Math.round(state.surface.scale)} mm
             </span>
           </label>
-          <span className="border-l border-swiss-line pl-2 font-mono text-swiss-ink">
+          {isSelfLock && (
+            <label className="flex shrink-0 items-center gap-1.5 border-l border-swiss-line pl-2">
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
+                <Layers size={12} className="shrink-0 text-swiss-cobalt" />
+                板厚
+              </span>
+              <input
+                type="range"
+                aria-label="模块板厚"
+                className="swiss-slider !w-20 shrink-0"
+                min={0.3}
+                max={5}
+                step={0.1}
+                value={state.material.thickness}
+                onChange={(e) => onPatchState({ material: { thickness: e.currentTarget.valueAsNumber } })}
+              />
+              <span className="min-w-[2.8rem] shrink-0 whitespace-nowrap text-right font-mono font-bold tabular-nums text-swiss-cobalt">
+                {state.material.thickness.toFixed(1)} mm
+              </span>
+            </label>
+          )}
+          <span className="shrink-0 whitespace-nowrap border-l border-swiss-line pl-2 font-mono text-swiss-ink">
             宽 {bbW} × 高 {bbH} × 深 {bbD} mm
           </span>
           <button
             type="button"
             aria-pressed={showDimensions}
             onClick={() => setShowDimensions(v => !v)}
-            className={'rounded border px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors ' + (showDimensions ? 'border-swiss-cobalt bg-swiss-cobaltSoft text-swiss-cobalt' : 'border-swiss-line text-swiss-muted hover:border-swiss-cobalt')}
+            className={'shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors ' + (showDimensions ? 'border-swiss-cobalt bg-swiss-cobaltSoft text-swiss-cobalt' : 'border-swiss-line text-swiss-muted hover:border-swiss-cobalt')}
           >
             3D 标尺
           </button>
@@ -910,6 +931,9 @@ export function Viewport3D({
             <>
               <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
               <strong>单模块原型打样</strong>
+              <span className="border-l border-swiss-line pl-2 font-mono">
+                槽宽 {Math.max(0.01, state.material.thickness + state.selfLock.kerfTolerance).toFixed(2)} mm
+              </span>
               <span className="text-swiss-muted">调好单件参数后点击「② 曲面构成」自动互锁成面</span>
             </>
           ) : (

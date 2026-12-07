@@ -73,7 +73,7 @@ export function generateWeaving(state: DesignState, evaluator = createSurfaceEva
   const nv = Math.round(bounded(state.weaving.vStrips, 1, 96, 11));
   const width = bounded(stripWidth, 0.1, 200, 12), amp = bounded(weaveAmp, 0, 100, 3);
   const radius = bounded(rivetDiameter, 0.05, width, 2.4) / 2;
-  const thickness = bounded(state.material.thickness, 0.05, 20, 1);
+  const thickness = bounded(state.material.thickness, 0.3, 5, 1);
   const bias = pattern === 'bias';
   function family(first: boolean, count: number, edgeSums: number[] = []): Strip[] {
     const prefix = first ? (bias ? 'A' : 'U') : (bias ? 'B' : 'V');

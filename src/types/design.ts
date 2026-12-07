@@ -136,7 +136,7 @@ export interface SelfLockConfig {
 
 export interface MaterialConfig {
   id: MaterialId;
-  /** Sheet thickness in mm (0.5 - 5mm) */
+  /** Sheet thickness in mm (0.3 - 5mm) */
   thickness: number;
   /** Laser cutting bed width in mm */
   bedWidth: number;
