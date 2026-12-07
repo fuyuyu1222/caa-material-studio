@@ -1,3 +1,4 @@
+import type { StudioPhase } from '../xr/types';
 import type {
   AgentMessage,
   DeepPartial,
@@ -10,6 +11,8 @@ import type {
 } from './design';
 
 export interface TopInstrumentBarProps {
+  activePhase: StudioPhase;
+  onChangePhase: (phase: StudioPhase) => void;
   state: DesignState;
   output: PipelineOutput;
   deepseekSettings: DeepSeekSettings;

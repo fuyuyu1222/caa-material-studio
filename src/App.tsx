@@ -26,6 +26,9 @@ import type {
   PipelineOutput,
   ViewportOptions,
 } from './types/design';
+import { parseInitialStudioUrl } from './xr/assetAdapter';
+import { Phase2Workspace } from './xr/Phase2Workspace';
+import type { StudioPhase } from './xr/types';
 
 const STORAGE_SETTINGS_KEY = 'caa_material_studio_deepseek_v1';
 const STORAGE_SNAPSHOTS_KEY = 'caa_material_studio_snapshots_v1';
@@ -87,13 +90,18 @@ const WELCOME_MESSAGE: AgentMessage = {
 };
 
 export default function App() {
-  const [designState, setDesignState] = useState<DesignState>(() => ({
-    ...DEFAULT_DESIGN_STATE,
-    surface: {
-      ...DEFAULT_DESIGN_STATE.surface,
-      controlPoints: DEFAULT_DESIGN_STATE.surface.controlPoints.map((cp) => ({ ...cp })),
-    },
-  }));
+  const initialUrl = useMemo(() => parseInitialStudioUrl(), []);
+  const [activePhase, setActivePhase] = useState<StudioPhase>(() => initialUrl.phase ?? 'phase1');
+  const [designState, setDesignState] = useState<DesignState>(() => {
+    const base: DesignState = {
+      ...DEFAULT_DESIGN_STATE,
+      surface: {
+        ...DEFAULT_DESIGN_STATE.surface,
+        controlPoints: DEFAULT_DESIGN_STATE.surface.controlPoints.map((cp) => ({ ...cp })),
+      },
+    };
+    return initialUrl.statePatch ? applyDesignPatch(base, initialUrl.statePatch) : base;
+  });
   const [viewport, setViewport] = useState<ViewportOptions>({
     showBaseSurface: true,
     showControlPoints: true,
@@ -382,9 +390,21 @@ export default function App() {
     showToast(`已导出 XR 装配清单：${name}`);
   }, [designState, output, showToast]);
 
+  const handleChangePhase = useCallback(
+    (phase: StudioPhase) => {
+      setActivePhase(phase);
+      if (phase === 'phase2') {
+        showToast('已切换至 Phase 2 · 象山 XR 虚实辅助搭建');
+      }
+    },
+    [showToast],
+  );
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F6F6F4] text-[#111111]">
       <TopInstrumentBar
+        activePhase={activePhase}
+        onChangePhase={handleChangePhase}
         state={designState}
         output={output}
         deepseekSettings={deepseekSettings}
@@ -398,45 +418,61 @@ export default function App() {
         isExportingGLB={isExportingGLB}
       />
 
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        <LeftControlRack
-          state={designState}
-          output={output}
-          viewport={viewport}
-          onPatchState={handlePatchState}
-          onUpdateControlPoint={handleUpdateControlPoint}
-          onResetControlPoints={handleResetControlPoints}
-          onChangeViewport={handleChangeViewport}
-          onOpenBlueprint={() => setBlueprintOpen(true)}
-        />
-
-        <section className="relative flex min-w-0 flex-1 overflow-hidden bg-[#F7F7F5]">
-          <Viewport3D
+      {activePhase === 'phase1' ? (
+        <main className="flex min-h-0 flex-1 overflow-hidden">
+          <LeftControlRack
             state={designState}
             output={output}
             viewport={viewport}
             onPatchState={handlePatchState}
-            onChangeViewport={handleChangeViewport}
             onUpdateControlPoint={handleUpdateControlPoint}
             onResetControlPoints={handleResetControlPoints}
+            onChangeViewport={handleChangeViewport}
+            onOpenBlueprint={() => setBlueprintOpen(true)}
           />
-        </section>
 
-        <RightAgentDeck
-          state={designState}
-          output={output}
-          messages={messages}
-          isThinking={isThinking}
-          deepseekSettings={deepseekSettings}
-          snapshots={snapshots}
-          onSendMessage={handleSendMessage}
-          onApplyVariant={handleApplyVariant}
-          onSaveSnapshot={handleSaveSnapshot}
-          onRestoreSnapshot={handleRestoreSnapshot}
-          onDeleteSnapshot={handleDeleteSnapshot}
-          onOpenDeepSeekSettings={() => setDeepSeekModalOpen(true)}
-        />
-      </main>
+          <section className="relative flex min-w-0 flex-1 overflow-hidden bg-[#F7F7F5]">
+            <Viewport3D
+              state={designState}
+              output={output}
+              viewport={viewport}
+              onPatchState={handlePatchState}
+              onChangeViewport={handleChangeViewport}
+              onUpdateControlPoint={handleUpdateControlPoint}
+              onResetControlPoints={handleResetControlPoints}
+            />
+          </section>
+
+          <RightAgentDeck
+            state={designState}
+            output={output}
+            messages={messages}
+            isThinking={isThinking}
+            deepseekSettings={deepseekSettings}
+            snapshots={snapshots}
+            onSendMessage={handleSendMessage}
+            onApplyVariant={handleApplyVariant}
+            onSaveSnapshot={handleSaveSnapshot}
+            onRestoreSnapshot={handleRestoreSnapshot}
+            onDeleteSnapshot={handleDeleteSnapshot}
+            onOpenDeepSeekSettings={() => setDeepSeekModalOpen(true)}
+          />
+        </main>
+      ) : (
+        <main className="flex min-h-0 flex-1 overflow-hidden">
+          <Phase2Workspace
+            designState={designState}
+            output={output}
+            initialViewMode={initialUrl.viewMode}
+            initialRokidDisplayMode={initialUrl.rokidDisplayMode}
+            onSyncImportedDesignState={(imported) => {
+              setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(imported))));
+              setActivePhase('phase1');
+            }}
+            onNotify={showToast}
+          />
+        </main>
+      )}
 
       <BlueprintModal
         open={blueprintOpen}
