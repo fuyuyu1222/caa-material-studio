@@ -6,6 +6,8 @@ import { generateSelfLock } from './selfLock';
 import { evaluateStability } from './stability';
 import { buildBaseSurfaceGeometry, createSurfaceEvaluator } from './surfaces';
 import { generateWeaving } from './weaving';
+import { SELFLOCK_PATTERN_PRESETS } from '../data/presets';
+import { isOrigamiPattern } from '../types/design';
 import type {
   AssemblyStepInfo,
   DesignState,
@@ -90,6 +92,21 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
     const partIds = groupParts.map((p) => p.id);
 
     if (state.module === 'selfLock') {
+      const { pattern, invertFold, viewMode } = state.selfLock;
+      if (isOrigamiPattern(pattern)) {
+        const name = SELFLOCK_PATTERN_PRESETS.find(p => p.id === pattern)!.nameZh;
+        const fold = pattern === 'origamiStar'
+          ? (invertFold ? '将中心至四角的对角线及外半轴压成谷折，内半轴和八条星射线作山折。'
+            : '将中心至四角的对角线及外半轴压成山折，内半轴和八条星射线作谷折，让四角落脚、边中点起拱。')
+          : '沿四条正交轴、分段对角线及四角方格的两条内边压痕，保持中心八个四边形平整。' +
+            (invertFold ? '抬起四条轴脊，沿角方格的对角线折出另外四个角尖。' : '将四个角方格沿对角线向下折拢，形成四翼穹顶。');
+        return {
+          step: index + 1, partIds,
+          title: viewMode === 'unit' ? `${name} · 单元试折` : `${name} · 第 ${index + 1} 排组装（${partIds.length} 件）`,
+          description: fold + (viewMode === 'unit' ? '取两片同尺寸样件试插。' : '按编号对齐四邻格的相对边。') +
+            '将一边的两个 U 形槽与邻片相对边的双槽交错对插，核对两处槽底是否同时就位，再接下一边。',
+        };
+      }
       const patternLabel =
         state.selfLock.pattern === 'crossLattice' ? '十字星环自锁单元' : '三爪弧拱自锁单元';
       const folds = state.selfLock.pattern === 'crossLattice' ? '四' : '三';
@@ -184,6 +201,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   const baseSurfaceGeometry = buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator);
 
   let moduleTiers: PipelineOutput['moduleTiers'];
+  let selfLockJointFit: PipelineOutput['selfLockJointFit'];
   let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
@@ -194,6 +212,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     const res = generateSelfLock(state, evaluator);
     generated = res;
     moduleTiers = res.moduleTiers;
+    selfLockJointFit = res.jointFit;
   } else {
     generated = generateWeaving(state, evaluator);
   }
@@ -211,13 +230,14 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     state.material.bedHeight,
     6,
   );
-  const stability = evaluateStability(generated.parts3D, state);
+  const stability = evaluateStability(generated.parts3D, state, selfLockJointFit);
   const assemblySteps = buildAssemblySteps(state, generated.parts3D);
   const controlHandles = evaluator.controlHandles();
 
   return {
     baseSurfaceGeometry,
     ...(generated.interlockingGrid && { interlockingGrid: generated.interlockingGrid }),
+    ...(selfLockJointFit && { selfLockJointFit }),
     parts3D: generated.parts3D,
     parts2D: generated.parts2D,
     nestedLayout,

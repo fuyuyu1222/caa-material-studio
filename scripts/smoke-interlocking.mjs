@@ -280,7 +280,7 @@ try {
     }
     console.log(type, pattern, out.parts2D.length, 'parts,', out.nestedLayout.sheetCount, 'sheets');
   }
-  assert.equal(WORKSHOP_RECIPES.length, 6);
+  assert.equal(WORKSHOP_RECIPES.length, 8);
   for (const recipe of WORKSHOP_RECIPES) {
     const out = runDesignPipeline(recipe);
     checkOutput(out);

@@ -1,6 +1,6 @@
 import { Box3, Vector3 } from 'three';
 import { MATERIAL_PRESETS } from '../data/presets';
-import type { DesignState, Part3DMeshData, Point2D, StabilityMetrics } from '../types/design';
+import { isOrigamiPattern, type DesignState, type Part3DMeshData, type Point2D, type SelfLockJointFit, type StabilityMetrics } from '../types/design';
 import { sheetMoments, signedArea } from './geometry';
 
 function cross(a: Point2D, b: Point2D, p: Point2D) {
@@ -41,7 +41,7 @@ function signedMargin(hull: Point2D[], p: Point2D) {
   return inside || nearest === 0 ? nearest : -nearest;
 }
 
-function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLevel']) {
+function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLevel'], jointFit?: SelfLockJointFit) {
   const { material, module, interlocking, weaving, selfLock } = state;
   const preset = MATERIAL_PRESETS[material.id];
   const warnings: string[] = [];
@@ -59,7 +59,13 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
     default:
       warnings.push(`${preset.nameZh}折弯后会回弹。用同厚试条测量卸载后的角度，再调整折弯行程，切后磨去锐边和毛刺。`);
   }
-  if (module === 'selfLock') {
+  if (module === 'selfLock' && isOrigamiPattern(selfLock.pattern)) {
+    const width = Math.max(.01, material.thickness + selfLock.kerfTolerance);
+    warnings.push(`沿蓝色折痕线分面压痕。先用同厚边料试切 ${width.toFixed(2)} mm 宽的边槽，用两片试折件干配，检查双槽是否同时抵达槽根、槽后纸桥是否完整。`);
+    if (jointFit && jointFit.maxRootGapMm > Math.max(.01, selfLock.kerfTolerance)) {
+      warnings.push(`曲面预览中相对槽根的最大偏差为 ${jointFit.maxRootGapMm.toFixed(2)} mm，超过当前装配余量。请核对相邻尺寸级的样件后再切整组。`);
+    }
+  } else if (module === 'selfLock') {
     const slit = (material.thickness + selfLock.kerfTolerance).toFixed(2);
     warnings.push(`自锁卡槽宽度 ${slit} mm。先切 3 片标准单元做手工咬合试装，测试拔插阻尼与拱曲回弹，再批量排版切割。`);
   } else if (module === 'interlocking') {
@@ -76,7 +82,7 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
   return warnings;
 }
 
-export function evaluateStability(parts3D: Part3DMeshData[], state: DesignState): StabilityMetrics {
+export function evaluateStability(parts3D: Part3DMeshData[], state: DesignState, jointFit?: SelfLockJointFit): StabilityMetrics {
   const sheets = parts3D.filter(part => part.group !== 'RIVET');
   const bounds = new Box3(), vertex = new Vector3(), moment = new Vector3();
   let sheetArea = 0;
@@ -126,6 +132,6 @@ export function evaluateStability(parts3D: Part3DMeshData[], state: DesignState)
     groundHull2D: hull.map(p => [p.x, p.y]), supportAreaCm2: Math.abs(signedArea(hull)) / 100,
     estimatedWeightGrams: sheetArea * state.material.thickness * MATERIAL_PRESETS[state.material.id].densityKgM3 * 1e-6,
     partCount: sheets.length, isStandingStable: level === 'stable', stabilityLevel: level,
-    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level),
+    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, jointFit),
   };
 }

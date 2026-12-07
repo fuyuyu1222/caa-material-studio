@@ -1,3 +1,4 @@
+import { isOrigamiPattern } from '../types/design';
 import type {
   DesignState,
   InterlockingPattern,
@@ -149,6 +150,8 @@ export const INTERLOCKING_PATTERN_PRESETS: Array<{ id: InterlockingPattern; name
 export const SELFLOCK_PATTERN_PRESETS: Array<{ id: SelfLockPattern; nameZh: string; nameEn: string }> = [
   { id: 'tripodShell', nameZh: '三爪弧拱自锁', nameEn: 'Tripod Shell' },
   { id: 'crossLattice', nameZh: '十字星环自锁', nameEn: 'Cross Lock' },
+  { id: 'origamiStar', nameZh: '星穹折拱自锁', nameEn: 'Star Origami' },
+  { id: 'origamiCrown', nameZh: '折角星冠自锁', nameEn: 'Crown Origami' },
 ];
 
 export const LASER_BED_PRESETS = [
@@ -194,9 +197,10 @@ function recipe(
     },
     selfLock: {
       pattern: overrides?.selfLockPattern ?? 'tripodShell',
+      invertFold: false,
       viewMode: overrides?.selfLockViewMode ?? 'surface',
       armWidth: 0.28,
-      waistCurve: 0.46,
+      waistCurve: overrides?.selfLockPattern && isOrigamiPattern(overrides.selfLockPattern) ? 0.50 : 0.46,
       slitDepth: 0.26,
       uCount: overrides?.selfLockU ?? 6,
       vCount: overrides?.selfLockV ?? 4,
@@ -222,6 +226,8 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell' }),
   recipe('交织鞍脊 · 胡桃木斜编曲面', 'saddle', 'weaving', 'walnut'),
   recipe('十字星环 · 莫比乌斯自锁壳体', 'mobius', 'selfLock', 'brass', { selfLockPattern: 'crossLattice', selfLockViewMode: 'surface', selfLockU: 10, selfLockV: 3 }),
+  recipe('星穹折拱 · 卡纸单元', 'saddle', 'selfLock', 'cardboard', { selfLockPattern: 'origamiStar', selfLockViewMode: 'unit' }),
+  recipe('折角星冠 · 卡纸单元', 'torus', 'selfLock', 'cardboard', { selfLockPattern: 'origamiCrown', selfLockViewMode: 'unit' }),
 ];
 
 export const DEFAULT_DESIGN_STATE = WORKSHOP_RECIPES[0];

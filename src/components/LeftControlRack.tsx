@@ -9,7 +9,7 @@ import {
   SURFACE_PRESETS,
 } from '../data/presets';
 import { placedLaserGeometry } from '../engine/nesting';
-import type { ModuleType, SurfaceType } from '../types/design';
+import { isOrigamiPattern, type ModuleType, type SurfaceType } from '../types/design';
 import type { LeftControlRackProps } from '../types/ui';
 
 const modules = [
@@ -124,7 +124,7 @@ function Blueprint({ output, onOpenBlueprint }: Pick<LeftControlRackProps, 'outp
 }
 
 function slidersFor<T extends object>(config: T, patch: (update: Partial<T>) => void) {
-  return (key: { [K in keyof T]: T[K] extends number ? K : never }[keyof T],
+  return (key: { [K in keyof T]-?: T[K] extends number ? K : never }[keyof T],
     label: string, min: number, max: number, step = 1, unit = '') => (
     <Slider label={label} value={Number(config[key])} min={min} max={max} step={step} unit={unit}
       change={value => patch({ ...config, [key]: value })}/>
@@ -161,6 +161,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
   const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
   const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
+  const origami = isOrigamiPattern(selfLock.pattern);
 
   return <aside aria-label="设计参数" className="h-full min-h-0 w-[320px] max-w-full shrink-0 overflow-y-auto overscroll-contain border-r border-swiss-line bg-swiss-paper text-swiss-ink">
     {/* STEP 1: SHEET STRUCTURE MODULE FIRST */}
@@ -193,7 +194,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
         </div>
 
         <fieldset className="mb-2">
-          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">自锁单元结构（2 种）</legend>
+          <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">自锁单元结构（4 种）</legend>
           <div className="grid grid-cols-2 gap-1.5">
             {SELFLOCK_PATTERN_PRESETS.map(p => (
               <button type="button" key={p.id} aria-pressed={selfLock.pattern === p.id}
@@ -208,12 +209,14 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
         <div className="mb-2 rounded-md border border-swiss-line bg-white px-2 py-1.5">
           <p className="mb-1 text-[10px] font-semibold text-swiss-muted">单模块造型参数</p>
-          {selfLockSlider('armWidth', '臂宽比 Arm Width', .18, .42, .01)}
-          {selfLockSlider('waistCurve', '腰部收弧 Waist', .28, .72, .01)}
-          {selfLockSlider('archLift', '折痕起拱 Fold Arch', 0, 22, .5, ' mm')}
-          {selfLockSlider('slitDepth', '卡槽深度 Slit', .16, .38, .01)}
+          {selfLockSlider('armWidth', origami ? '卡槽位置 Slot Pos' : '臂宽比 Arm Width', .18, .42, .01)}
+          {selfLockSlider('waistCurve', origami ? '折痕比例 Crease Ratio' : '腰部收弧 Waist', .28, .72, .01)}
+          {selfLockSlider('archLift', origami ? '折纸起拱 Fold Depth' : '折痕起拱 Fold Arch', 0, 22, .5, origami ? '' : ' mm')}
+          {selfLockSlider('slitDepth', origami ? '卡槽深度 Slit Depth' : '卡槽深度 Slit', .16, .38, .01)}
           {selfLockSlider('apertureRatio', '中心镂空 Aperture', 0, .42, .01)}
           {selfLockSlider('kerfTolerance', '卡槽公差 Kerf', -.2, .6, .01, ' mm')}
+          {origami && <Toggle label="正反折面 Inside-Out" value={selfLock.invertFold ?? false}
+            change={invertFold => onPatchState({ selfLock: { invertFold } })}/>}
         </div>
 
         {isSelfLockUnit ? (

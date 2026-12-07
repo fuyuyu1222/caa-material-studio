@@ -8,7 +8,11 @@ export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'che
 
 export type InterlockingPattern = 'waffle' | 'diagrid' | 'staggeredBaffle' | 'waveTenon';
 
-export type SelfLockPattern = 'tripodShell' | 'crossLattice';
+export type SelfLockPattern = 'tripodShell' | 'crossLattice' | 'origamiStar' | 'origamiCrown';
+
+export function isOrigamiPattern(pattern: SelfLockPattern): pattern is 'origamiStar' | 'origamiCrown' {
+  return pattern === 'origamiStar' || pattern === 'origamiCrown';
+}
 
 export type MaterialId =
   | 'aluminum'
@@ -104,11 +108,13 @@ export interface WeavingConfig {
 export interface SelfLockConfig {
   /** Self-interlocking modular system type */
   pattern: SelfLockPattern;
+  /** Reflect the star or select the second corner-folded crown branch. */
+  invertFold?: boolean;
   /** 'unit' shows only the single module for sculpting; 'surface' tiles & interlocks onto topology */
   viewMode: 'unit' | 'surface';
-  /** Arm width ratio (0.18 - 0.42) */
+  /** Arm width / origami slot position (0.18 - 0.42) */
   armWidth: number;
-  /** Concave waist curve ratio between arms (0.28 - 0.72) */
+  /** Waist / origami crease proportion (0.28 - 0.72) */
   waistCurve: number;
   /** Interlocking slit depth ratio (0.16 - 0.38) */
   slitDepth: number;
@@ -120,7 +126,7 @@ export interface SelfLockConfig {
   sizeClasses: number;
   /** Unit overlap / arm reach ratio (0.95 - 1.35) */
   unitScale: number;
-  /** Out-of-plane arch / dome lift in mm (0 - 22mm) */
+  /** Arch lift (0 - 22). For rigid origami this drives the fold angle. */
   archLift: number;
   /** Slit width clearance / kerf tolerance in mm (-0.2 to +0.6mm) */
   kerfTolerance: number;
@@ -295,6 +301,7 @@ export interface ModuleTierSummary {
 
 export interface PipelineOutput {
   interlockingGrid?: { xRows: number; zRows: number };
+  selfLockJointFit?: SelfLockJointFit;
   baseSurfaceGeometry: THREE.BufferGeometry;
   parts3D: Part3DMeshData[];
   parts2D: LaserPart2D[];
@@ -303,6 +310,13 @@ export interface PipelineOutput {
   assemblySteps: AssemblyStepInfo[];
   controlHandles: ControlHandle3D[];
   moduleTiers?: ModuleTierSummary[];
+}
+
+export interface SelfLockJointFit {
+  jointCount: number;
+  maxRootGapMm: number;
+  /** Difference between the two mating root-pair spans, before any rigid placement. */
+  maxSpanMismatchMm: number;
 }
 
 export interface DesignVariantProposal {

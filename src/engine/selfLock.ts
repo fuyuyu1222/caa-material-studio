@@ -1,12 +1,15 @@
 import { Vector2, Vector3 } from 'three';
+import { isOrigamiPattern } from '../types/design';
 import type {
   DesignState,
   LaserPart2D,
   ModuleTierSummary,
   Part3DMeshData,
+  SelfLockJointFit,
   SelfLockPattern,
 } from '../types/design';
 import { bounded, meshPart, newLaserPart, normalizePart, thickenSheet } from './geometry';
+import { buildOrigamiUnit, origamiMinimumRadius, type OrigamiLabelBox } from './selfLockOrigami';
 import { createSurfaceEvaluator, type SurfaceEvaluator } from './surfaces';
 
 const TIER_COLORS = ['#2546F0', '#0D9488', '#D97706', '#7C3AED', '#DC2626'];
@@ -48,6 +51,7 @@ export interface SelfLockGenerationResult {
   parts2D: LaserPart2D[];
   parts3D: Part3DMeshData[];
   moduleTiers: ModuleTierSummary[];
+  jointFit?: SelfLockJointFit;
 }
 
 function polar(r: number, a: number): Vector2 {
@@ -454,7 +458,7 @@ function buildLaserUnitPart(
   id: string,
   diameterMm: number,
   stepIndex: number,
-  spec: Unit2DSpec,
+  spec: Pick<Unit2DSpec, 'outer' | 'holes' | 'scores' | 'radius' | 'holeRadius'> & { labelBox?: OrigamiLabelBox },
 ): LaserPart2D {
   const part2D = newLaserPart(id, 'UNIT', stepIndex);
   part2D.label = `${id} · Ø${diameterMm}mm`;
@@ -469,7 +473,11 @@ function buildLaserUnitPart(
   const approxCharW = fontSize * 0.62;
   const idW = id.length * approxCharW;
 
-  if (spec.holeRadius <= 0.1) {
+  if (spec.labelBox) {
+    const { center, halfHeight } = spec.labelBox;
+    const size = Math.min(fontSize, 8 * halfHeight / (id.length * .72), 2 * halfHeight / 1.25);
+    part2D.engraveTexts.push({ x: center.x - id.length * .72 * size / 2, y: center.y - .35 * size, text: id, size });
+  } else if (spec.holeRadius <= 0.1) {
     // Solid center hub: engrave assembly ID dead-center + compact diameter tag below
     part2D.engraveTexts.push({
       x: -idW * 0.5,
@@ -543,6 +551,7 @@ function resolveOutwardSign(type: DesignState['surface']['type'], evaluator: Sur
 function quantizeRadiiIntoTiers(
   rawRadii: number[],
   requestedK: number,
+  minDiameter = 20,
 ): { assignments: number[]; tierRadii: number[]; tierDiametersMm: number[] } {
   const n = rawRadii.length;
   if (n === 0) return { assignments: [], tierRadii: [], tierDiametersMm: [] };
@@ -550,7 +559,7 @@ function quantizeRadiiIntoTiers(
   const K = clamp(Math.round(requestedK), 3, 5);
   const sorted = [...rawRadii].sort((a, b) => a - b);
   if (sorted[n - 1] - sorted[0] < 1e-8) {
-    const diameter = Math.max(20, Math.round(2 * sorted[0]));
+    const diameter = Math.max(minDiameter, Math.round(2 * sorted[0]));
     return { assignments: rawRadii.map(() => 0), tierRadii: [diameter / 2], tierDiametersMm: [diameter] };
   }
   const effectiveK = Math.min(K, n);
@@ -599,7 +608,7 @@ function quantizeRadiiIntoTiers(
     for (let i = 0; i < n; i++) if (assignments[i] === m) members.push(i);
     if (!members.length) continue;
     const meanRadius = members.reduce((sum, idx) => sum + rawRadii[idx], 0) / members.length;
-    const diameterMm = Math.max(20, Math.round(meanRadius * 2));
+    const diameterMm = Math.max(minDiameter, Math.round(meanRadius * 2));
     clusterBuckets.push({ members, radius: diameterMm / 2, diameterMm });
   }
 
@@ -621,12 +630,12 @@ function quantizeRadiiIntoTiers(
     // fabrication class with a nonempty rank band and the nearest distinct diameter.
     const order = rawRadii.map((_, i) => i).sort((a, b) => rawRadii[a] - rawRadii[b]);
     merged.length = 0;
-    const minimumDiameter = Math.max(20, Math.round(2 * sorted[Math.floor(n / 2)] - (effectiveK - 1) / 2));
+    const minimumDiameter = Math.max(minDiameter, Math.round(2 * sorted[Math.floor(n / 2)] - (effectiveK - 1) / 2));
     for (let k = 0; k < effectiveK; k++) {
       const members = order.slice(Math.floor(n * k / effectiveK), Math.floor(n * (k + 1) / effectiveK));
       const representative = members[Math.floor(.5 * members.length)];
       const desired = Math.round(2 * rawRadii[representative]);
-      const diameterMm = k === 0 ? Math.max(20, Math.min(desired, minimumDiameter))
+      const diameterMm = k === 0 ? Math.max(minDiameter, Math.min(desired, minimumDiameter))
         : Math.max(desired, merged[k - 1].diameterMm + 1);
       merged.push({ members, diameterMm, radius: diameterMm / 2 });
     }
@@ -679,8 +688,9 @@ function placePoint(cell: SurfaceCell, p: Vector3) {
 // Fit rigid modules to both cheek contacts of each neighboring lattice cell.
 // The template and its laser pattern stay identical for every member of a tier.
 function fitArrayJoints(cells: SurfaceCell[], sites: JointSites[][], nu: number, nv: number,
-  periodicU: boolean, periodicV: boolean, halfTwist: boolean, center: Vector3) {
+  periodicU: boolean, periodicV: boolean, halfTwist: boolean, center: Vector3, origami: boolean) {
   const links: { a: number; b: number; lock: Vector3; cheek: Vector3 }[] = [];
+  let maxSpanMismatchMm = 0;
   const N = sites[0].length;
   const anchors = cells.map(c => c.pos.clone());
   const normals = cells.map(c => c.normal.clone());
@@ -698,10 +708,12 @@ function fitArrayJoints(cells: SurfaceCell[], sites: JointSites[][], nu: number,
       }
       if (x < 0 || x >= nu || y < 0 || y >= nv) continue;
       const j = y * nu + x, b = cells[j];
+      if (origami && j < i) continue;
       const arm = sites[i][k].arm;
       const left = placePoint(a, arm.left), right = placePoint(a, arm.right);
       let best = Infinity, receiver = sites[j][0].portal, swap = false;
-      for (const { portal } of sites[j]) {
+      const receivers = origami ? [sites[j][(k + 2) % 4]] : sites[j];
+      for (const { portal } of receivers) {
         const lo = placePoint(b, portal.left), hi = placePoint(b, portal.right);
         const direct = left.distanceToSquared(lo) + right.distanceToSquared(hi);
         const reverse = left.distanceToSquared(hi) + right.distanceToSquared(lo);
@@ -711,6 +723,8 @@ function fitArrayJoints(cells: SurfaceCell[], sites: JointSites[][], nu: number,
           swap = reverse < direct;
         }
       }
+      if (origami) maxSpanMismatchMm = Math.max(maxSpanMismatchMm,
+        Math.abs(arm.left.distanceTo(arm.right) - receiver.left.distanceTo(receiver.right)));
       links.push({ a: i, b: j, lock: arm.left, cheek: swap ? receiver.right : receiver.left },
         { a: i, b: j, lock: arm.right, cheek: swap ? receiver.left : receiver.right });
     }
@@ -741,12 +755,19 @@ function fitArrayJoints(cells: SurfaceCell[], sites: JointSites[][], nu: number,
       const outward = periodicU ? cell.pos.clone().sub(center).normalize() : normals[i];
       if (!periodicU && !periodicV) outward.set(0, 1, 0);
       const projection = cell.normal.dot(outward);
-      if (projection < .001) {
+      if (!origami && projection < .001) {
         cell.normal.addScaledVector(outward, .001 - projection).normalize();
         cell.axisX.projectOnPlane(cell.normal).normalize();
       }
       cell.axisY.crossVectors(cell.normal, cell.axisX);
     });
+  }
+  if (origami) {
+    let maxRootGapMm = 0;
+    for (const { a, b, lock, cheek } of links) {
+      maxRootGapMm = Math.max(maxRootGapMm, placePoint(cells[a], lock).distanceTo(placePoint(cells[b], cheek)));
+    }
+    return { jointCount: links.length / 2, maxRootGapMm, maxSpanMismatchMm };
   }
 }
 
@@ -754,7 +775,7 @@ function fitArrayJoints(cells: SurfaceCell[], sites: JointSites[][], nu: number,
  * Generates self-interlocking modular units:
  * - viewMode === 'unit': Single sculptural module prototype centered at origin for form-finding.
  * - viewMode === 'surface': Array of folded modules (staggered triangular lattice for tripodShell,
- *   square lattice for crossLattice) quantized into 3–5 standardized fabrication sizes
+ *   square lattice for the other three patterns) quantized into 3–5 standardized fabrication sizes
  *   (M1..Mk) with surface-conforming interlocking geometry.
  */
 export function generateSelfLock(
@@ -762,10 +783,11 @@ export function generateSelfLock(
   evaluator: SurfaceEvaluator = createSurfaceEvaluator(state.surface),
 ): SelfLockGenerationResult {
   const cfg = state.selfLock;
-  const pattern: SelfLockPattern = cfg.pattern === 'crossLattice' ? 'crossLattice' : 'tripodShell';
+  const origami = isOrigamiPattern(cfg.pattern);
+  const pattern = origami || cfg.pattern === 'crossLattice' ? cfg.pattern : 'tripodShell';
   const viewMode = cfg.viewMode === 'unit' ? 'unit' : 'surface';
   const armWidth = bounded(cfg.armWidth, 0.18, 0.42, 0.28);
-  const waistCurve = bounded(cfg.waistCurve, 0.28, 0.72, 0.46);
+  const waistCurve = bounded(cfg.waistCurve, 0.28, 0.72, origami ? 0.50 : 0.46);
   const slitDepth = bounded(cfg.slitDepth, 0.16, 0.38, 0.26);
   const archLift = bounded(cfg.archLift, 0, 22, 15);
   const apertureRatio = bounded(cfg.apertureRatio, 0, 0.42, 0);
@@ -773,18 +795,24 @@ export function generateSelfLock(
   const kerf = Number.isFinite(cfg.kerfTolerance) ? cfg.kerfTolerance : .12;
   const slotWidth = Math.max(.01, thickness + kerf);
   const shape = { pattern, slotWidth, archLift, armWidth, waistCurve, slitDepth, apertureRatio };
+  const minRadius = isOrigamiPattern(pattern) ? origamiMinimumRadius(pattern, waistCurve, slotWidth) : 0;
+  const buildSpec = (radius: number) => isOrigamiPattern(pattern)
+    ? buildOrigamiUnit({ ...shape, pattern, radius, invertFold: cfg.invertFold })
+    : buildUnit2D({ ...shape, radius });
+  const foldSpec = (spec: ReturnType<typeof buildSpec>) => 'folded' in spec
+    ? spec.folded : foldCurvedUnit(spec.mesh, spec.radius, archLift);
 
   // -------------------------------------------------------------------------
   // MODE 1: SINGLE MODULE PROTOTYPE (单模块造型)
   // -------------------------------------------------------------------------
   if (viewMode === 'unit') {
-    const unitRadius = Math.round(bounded(state.surface.scale * 0.17, 30, 78, 44));
+    const unitRadius = Math.max(Math.ceil(minRadius), Math.round(bounded(state.surface.scale * 0.17, 30, 78, 44)));
     const diameterMm = Math.round(unitRadius * 2);
     const id = 'M1-01';
-    const spec = buildUnit2D({ ...shape, radius: unitRadius });
+    const spec = buildSpec(unitRadius);
     const part2D = buildLaserUnitPart(id, diameterMm, 1, spec);
-    const vertices = foldCurvedUnit(spec.mesh, unitRadius, archLift).map(p => new Vector3(p.x, p.z, -p.y));
-    const geom = thickenSheet(vertices, spec.mesh.faces, thickness, false);
+    const vertices = foldSpec(spec).map(p => new Vector3(p.x, p.z, -p.y));
+    const geom = thickenSheet(vertices, spec.mesh.faces, thickness, origami);
     geom.translate(0, -geom.boundingBox!.min.y, 0);
     const part3D = meshPart(id, 'UNIT', 1, geom);
     part3D.label = `${id} · Ø${diameterMm}mm`;
@@ -836,7 +864,7 @@ export function generateSelfLock(
   const tripod = pattern === 'tripodShell';
   const outwardSign = resolveOutwardSign(state.surface.type, evaluator);
   const center = evaluator.bounds.getCenter(new Vector3());
-  const { pitchFactor, twist } = buildUnit2D({ ...shape, radius: 100 });
+  const { pitchFactor, twist } = buildSpec(Math.max(100, minRadius));
   const du = 1 / nu, dv = 1 / nv;
   const offsets = tripod ? [[1, 0], [-1, 0], [.5, 1], [-.5, 1], [.5, -1], [-.5, -1]]
     : [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -844,8 +872,9 @@ export function generateSelfLock(
     const u = (col + (tripod ? .25 + .5 * (row % 2) : .5)) * du, v = (row + .5) * dv;
     const sample = sampleExt(u, v);
     const normal = sample.normal.multiplyScalar(outwardSign);
-    if (state.surface.type === 'saddle' && normal.y < 0) normal.negate();
-    if (periodicU && sample.pos.clone().sub(center).dot(normal) < 0) normal.negate();
+    // Origami edge indices follow the UV chart, including the Möbius seam reversal.
+    if (!origami && state.surface.type === 'saddle' && normal.y < 0) normal.negate();
+    if (!origami && periodicU && sample.pos.clone().sub(center).dot(normal) < 0) normal.negate();
     const neighbors = offsets.map(([x, y]) => [u + x * du, v + y * dv])
       .filter(([a, b]) => (periodicU || (a >= 0 && a <= 1)) && (periodicV || (b >= 0 && b <= 1)));
     const spacing = neighbors.reduce((sum, [a, b]) => sum + sample.pos.distanceTo(sampleExt(a, b).pos), 0) / neighbors.length;
@@ -856,16 +885,17 @@ export function generateSelfLock(
   }
 
   const { assignments, tierRadii, tierDiametersMm } = quantizeRadiiIntoTiers(
-    cells.map(c => c.idealRadius), sizeClasses,
+    cells.map(c => c.idealRadius), sizeClasses, Math.max(20, Math.ceil(2 * minRadius)),
   );
   const tierSpecs = tierRadii.map(radius => {
-    const spec = buildUnit2D({ ...shape, radius });
-    return { spec, folded: foldCurvedUnit(spec.mesh, radius, archLift) };
+    const spec = buildSpec(radius);
+    return { spec, folded: foldSpec(spec) };
   });
 
-  if (cells.some(cell => cell.normal.dot(cells[0].normal) < 1 - 1e-10) || tierSpecs.length > 1) {
-    fitArrayJoints(cells, assignments.map(i => tierSpecs[i].spec.sites), nu, nv, periodicU, periodicV,
-      Math.max(1, Math.round(state.surface.twist)) % 2 === 1, center);
+  let jointFit: SelfLockJointFit | undefined;
+  if (origami || cells.some(cell => cell.normal.dot(cells[0].normal) < 1 - 1e-10) || tierSpecs.length > 1) {
+    jointFit = fitArrayJoints(cells, assignments.map(i => tierSpecs[i].spec.sites), nu, nv, periodicU, periodicV,
+      Math.max(1, Math.round(state.surface.twist)) % 2 === 1, center, origami);
   }
 
   const parts2D: LaserPart2D[] = [];
@@ -896,7 +926,7 @@ export function generateSelfLock(
 
     const vertices3D = folded.map(p => cell.pos.clone().addScaledVector(cell.axisX, p.x)
       .addScaledVector(cell.axisY, p.y).addScaledVector(cell.normal, p.z));
-    const geom = thickenSheet(vertices3D, spec.mesh.faces, thickness, false);
+    const geom = thickenSheet(vertices3D, spec.mesh.faces, thickness, origami);
     const part3D = meshPart(id, 'UNIT', stepIndex, geom);
     part3D.label = `${id} · Ø${diameterMm}mm`;
     part3D.sizeTier = tierName;
@@ -926,5 +956,5 @@ export function generateSelfLock(
     };
   });
 
-  return { parts2D, parts3D, moduleTiers };
+  return { parts2D, parts3D, moduleTiers, ...(jointFit && { jointFit }) };
 }

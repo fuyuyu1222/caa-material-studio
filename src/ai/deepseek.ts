@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
   InterlockingPattern, KirigamiCutoutPattern, MaterialId, ModuleType,
@@ -45,7 +45,7 @@ const rules: Record<string, Rule> = {
   id: Object.keys(MATERIAL_PRESETS),
   'weaving.pattern': ['plain', 'twill', 'bias'],
   'interlocking.pattern': ['waffle', 'diagrid', 'staggeredBaffle', 'waveTenon'],
-  'selfLock.pattern': ['tripodShell', 'crossLattice'],
+  'selfLock.pattern': SELFLOCK_PATTERN_PRESETS.map(p => p.id),
   'selfLock.viewMode': ['unit', 'surface'],
   cutoutPattern: ['diamond', 'slitLattice', 'hexCell', 'chevron'],
   scale: [180, 450], widthRatio: [0.25, 1.2], heightScale: [0.5, 1.8],
@@ -167,6 +167,10 @@ const materialWords: [RegExp, MaterialId][] = [
 ];
 const baffleWords = /错位|叠鳞|人字插接|鳞片|鱼鳞|瓦片|斜插|shingle|scale|staggered|baffle/i;
 const waveTenonWords = /波浪编织|编织穿榫|龙骨穿榫|wave[\s-]*weave|波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
+const origamiWords: [RegExp, SelfLockPattern][] = [
+  [/折角|星冠|origami[\s-]*crown|crown[\s-]*origami|corner[\s-]*folded star/i, 'origamiCrown'],
+  [/星穹|折拱|星形折纸|origami[\s-]*star|star[\s-]*origami/i, 'origamiStar'],
+];
 const moduleWords: [RegExp, ModuleType][] = [
   [waveTenonWords, 'interlocking'], [baffleWords, 'interlocking'],
   [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
@@ -242,19 +246,26 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (Object.keys(surface).length) patch.surface = surface;
 
   const structurePrompt = prompt.replace(/加大波浪/g, '');
-  const module = moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
+  const origami = origamiWords.find(([re]) => re.test(structurePrompt))?.[1];
+  const module = origami ? 'selfLock' : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
   if (module) { patch.module = module; edits.push(moduleNames[module]); }
   const active = module ?? state.module;
 
   // Sub-pattern recognition for all modules
-  const selfPattern: SelfLockPattern | undefined =
+  const selfPattern: SelfLockPattern | undefined = origami ?? (
     /三爪|弧拱|tripod/i.test(prompt) ? 'tripodShell'
-      : /十字|星环|cross/i.test(prompt) ? 'crossLattice' : undefined;
+      : /十字|星环|cross/i.test(prompt) ? 'crossLattice' : undefined);
   if (selfPattern) {
     patch.module = 'selfLock';
     patch.selfLock = { ...patch.selfLock, pattern: selfPattern };
+    if (origami) edits.push(SELFLOCK_PATTERN_PRESETS.find(p => p.id === origami)!.nameZh);
   }
   if ((patch.module ?? state.module) === 'selfLock') {
+    const normalFold = /正折|恢复正面|(?:取消|关闭)(?:反转|反折)|inside.?out\s+off/i.test(prompt);
+    if (normalFold || /反转|反折|inside.?out/i.test(prompt)) {
+      patch.selfLock = { ...patch.selfLock, invertFold: !normalFold };
+      edits.push(normalFold ? '正折' : '反折');
+    }
     if (/单模块|单个模块|只看单个|single unit/i.test(prompt)) {
       patch.selfLock = { ...patch.selfLock, viewMode: 'unit' };
       edits.push('单模块造型');
@@ -268,7 +279,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : baffleWords.test(structurePrompt) ? 'staggeredBaffle'
       : /斜交|菱格|diagrid/i.test(prompt) ? 'diagrid'
       : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
-  if (interPattern) {
+  if (interPattern && !origami) {
     patch.module = 'interlocking';
     patch.interlocking = { ...patch.interlocking, pattern: interPattern };
     edits.push(INTERLOCKING_PATTERN_PRESETS.find(p => p.id === interPattern)!.nameZh);
@@ -279,7 +290,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : /蜂巢|六角|hex/i.test(prompt) ? 'hexCell'
         : /百叶|折翼|chevron|louver/i.test(prompt) ? 'chevron'
           : /菱形窗|diamond/i.test(prompt) ? 'diamond' : undefined;
-  if (kiriPattern) {
+  if (kiriPattern && !origami) {
     patch.module = 'kirigami';
     patch.kirigami = { ...patch.kirigami, cutoutPattern: kiriPattern };
   }
