@@ -235,7 +235,23 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
       : 'border-red-200 bg-red-50/80 text-red-800';
   const safetyBadge = physics?.bendSafety === 'safe' ? '扭转安全' : physics?.bendSafety === 'tight' ? '弯折较紧' : '易裂风险';
 
+  const isWholeSheet = kerfBend.stripCount <= 1;
+  const hasOverflow = output.nestedLayout.overflowParts.length > 0;
+
   return <>
+    <div className="mb-2 grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1" role="group" aria-label="切缝弯木成板方式">
+      <button type="button" aria-pressed={isWholeSheet}
+        onClick={() => onPatchState({ kerfBend: { stripCount: 1, kerfCols: Math.max(5, kerfBend.kerfCols) } })}
+        className={'rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ' + (isWholeSheet ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
+        整板切缝（1 块）
+      </button>
+      <button type="button" aria-pressed={!isWholeSheet}
+        onClick={() => onPatchState({ kerfBend: { stripCount: Math.max(2, kerfBend.stripCount === 1 ? 4 : kerfBend.stripCount) } })}
+        className={'rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ' + (!isWholeSheet ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
+        多条分片（2–8 块）
+      </button>
+    </div>
+
     <fieldset className="mb-2">
       <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">激光切缝晶格纹样（6 种 · Lattice Hinges）</legend>
       <div className="grid grid-cols-2 gap-1.5">
@@ -257,10 +273,12 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
     </fieldset>
 
     <div className="mb-2 rounded border border-swiss-line bg-white p-2">
-      <h3 className="mb-1 text-[11px] font-semibold text-swiss-ink">曲面展开与切缝参数（Morph 2D）</h3>
+      <h3 className="mb-1 text-[11px] font-semibold text-swiss-ink">
+        {isWholeSheet ? '整板展开与切缝参数（Morph 2D）' : '分片展开与切缝参数（Morph 2D）'}
+      </h3>
       <Slider label="展弯进度 Bend" value={Math.round(kerfBend.bendProgress * 100)} min={0} max={100} step={1} unit="%"
         change={pct => onPatchState({ kerfBend: { bendProgress: pct / 100 } })}/>
-      {slider('stripCount', state.surface.type === 'mobius' ? '分段条数 Strips' : '曲面分条 Strips', state.surface.type === 'mobius' ? 2 : 1, 8, 1)}
+      {!isWholeSheet && slider('stripCount', '分片条数 Strips', 2, 8, 1)}
       {slider('kerfRows', '切缝排数 Rows', 10, 56, 2)}
       {slider('kerfCols', '横向单元 Cols', 2, 10, 1)}
       <Slider label="切缝开度 Slit Ratio" value={Math.round(kerfBend.slitRatio * 100)} min={48} max={88} step={1} unit="%"
@@ -271,8 +289,15 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
         change={pct => onPatchState({ kerfBend: { borderMargin: pct / 100 } })}/>
       <Slider label="板厚 Thickness" value={material.thickness} min={.3} max={5} step={.1} unit=" mm"
         change={thickness => onPatchState({ material: { thickness } })}/>
-      <Toggle label="边缘接缝定位孔（多片拼合）" value={kerfBend.seamHoles}
+      <Toggle
+        label={isWholeSheet ? '合缝定位孔（闭合端对齐）' : '边缘接缝定位孔（多片拼合）'}
+        value={kerfBend.seamHoles}
         change={seamHoles => onPatchState({ kerfBend: { seamHoles } })}/>
+      {isWholeSheet && hasOverflow && (
+        <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] leading-snug text-amber-900">
+          当前整板展开超出现有板幅（{material.bedWidth}×{material.bedHeight} mm），可在下方调小整体尺度，或在加工蓝图切换 900×600 工业机。
+        </p>
+      )}
     </div>
 
     {physics && (

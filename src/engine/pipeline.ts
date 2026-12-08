@@ -89,6 +89,28 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
       { step: 2, partIds: ['O-SHEET'], title: '预压与折展', description: '沿山谷折痕预压并逐步折展成型，依次调整相邻折面。' },
     ];
   }
+  if (state.module === 'kerfBend' && parts3D.length === 1) {
+    const kName = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern)?.nameZh ?? state.kerfBend.pattern;
+    const closeTip = state.surface.type === 'saddle'
+      ? '轻压两端实心边区并置于底座或槽托上锁固整板曲率。'
+      : state.kerfBend.seamHoles
+        ? '对齐闭合边上的定位孔，用黄铜铆钉、螺钉或蜡绳将整板两端锁合成闭环曲面。'
+        : '将整板弯曲至目标曲率并在合缝处点胶或用背衬条固定。';
+    return [
+      {
+        step: 1,
+        partIds: [parts3D[0].id],
+        title: `整板激光切缝 · ${kName}（1 块）`,
+        description: `将整块木板顺木纹方向放入激光机，一次切出外轮廓与内部 ${kName} 晶格切缝，清理粉尘后从平缓区开始轻柔试弯。`,
+      },
+      {
+        step: 2,
+        partIds: [parts3D[0].id],
+        title: '整板弯折成型与合缝定型',
+        description: `沿切缝方向均匀施力弯曲整板，利用晶格弹簧桥的弹性扭转自然贴合 3D 曲面。${closeTip}`,
+      },
+    ];
+  }
   const byStep = new Map<number, Part3DMeshData[]>();
   for (const part of parts3D) {
     const list = byStep.get(part.stepIndex) ?? [];

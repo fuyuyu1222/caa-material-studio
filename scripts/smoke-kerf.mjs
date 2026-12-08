@@ -120,16 +120,19 @@ try {
     for (const preset of presets) {
       for (const bendProgress of [0, 0.5, 1]) {
         for (const curvatureAdaptive of [0, 0.7]) {
+          // Single-piece Möbius (with baseFlare=1.16 + waveAmp=0.42) at scale=195 (~555mm) fits 600x400 desktop bed cleanly
+          const scale = surface.type === 'mobius' ? 195 : 240;
           const state = applyDesignPatch(base, {
             module: 'kerfBend',
             surface: {
               ...surface.config,
-              scale: 240,
+              scale,
               controlPoints: createDefaultControlPoints(surface.type),
             },
             kerfBend: {
               ...preset.defaults,
               pattern: preset.id,
+              stripCount: 1,
               bendProgress,
               curvatureAdaptive,
             },
@@ -137,7 +140,8 @@ try {
           const out = runDesignPipeline(state);
           try {
             const { parts2D, parts3D, kerfCuts3D, kerfPhysics, assemblySteps } = out;
-            assert(parts2D.length >= 1 && parts2D.length === parts3D.length);
+            assert.equal(parts2D.length, 1, 'whole-sheet mode must produce exactly 1 single board');
+            assert.equal(parts3D.length, 1);
             assert(out.controlHandles.length > 0, 'kerfBend should retain parent surface control handles');
             assert(kerfPhysics && Number.isFinite(kerfPhysics.achievableRadiusMm) && kerfPhysics.achievableRadiusMm > 0);
             assert(Number.isFinite(kerfPhysics.surfaceMinRadiusMm) && kerfPhysics.surfaceMinRadiusMm > 0);
@@ -146,7 +150,7 @@ try {
             assert(['high', 'medium', 'low'].includes(kerfPhysics.flexibilityRating));
             assert(['safe', 'tight', 'risk'].includes(kerfPhysics.bendSafety));
             assert(typeof kerfPhysics.summaryZh === 'string' && kerfPhysics.summaryZh.length > 0);
-            assert(assemblySteps.length >= 1);
+            assert.equal(assemblySteps.length, 2, 'whole-sheet mode should have 2 assembly steps');
 
             let minY = Infinity;
             for (const part3D of parts3D) {
@@ -182,6 +186,7 @@ try {
             if (surface.type === 'torus' && bendProgress === 1 && curvatureAdaptive === 0) {
               const rack = renderToStaticMarkup(createElement(LeftControlRack, { state, output: out, viewport: {} }));
               assert(rack.includes('切缝弯木'));
+              assert(rack.includes('整板切缝（1 块）'));
               assert(rack.includes('曲率自适应'));
               assert(rack.includes('扭转'));
               for (const p of presets) assert(rack.includes(p.nameZh), `missing ${p.nameZh} in LeftControlRack`);
@@ -205,13 +210,32 @@ try {
     }
   }
 
-  // Test curated kerfBend recipes
+  // Also verify multi-strip split mode works cleanly on all 3 surfaces
+  for (const surface of surfaces) {
+    const state = applyDesignPatch(base, {
+      module: 'kerfBend',
+      surface: { ...surface.config, scale: 240, controlPoints: createDefaultControlPoints(surface.type) },
+      kerfBend: { pattern: 'cross', stripCount: 4, bendProgress: 1, curvatureAdaptive: 0.5 },
+    });
+    const out = runDesignPipeline(state);
+    try {
+      assert.equal(out.parts2D.length, 4);
+      for (const part of out.parts2D) checkContours([...part.cutPolygons, ...part.cutHoles]);
+      checkLayout(out.nestedLayout, out.parts2D, exportLayoutToDXF, exportLayoutToSVG);
+    } finally {
+      out.parts3D.forEach(p => p.geometry.dispose());
+      out.baseSurfaceGeometry.dispose();
+    }
+  }
+
+  // Test curated kerfBend recipes (all whole-sheet single boards)
   const kerfRecipes = recipes.filter(r => r.module === 'kerfBend');
   assert(kerfRecipes.length >= 2, 'expected at least 2 kerfBend curated recipes');
   for (const recipe of kerfRecipes) {
     const state = applyDesignPatch(base, recipe);
     const out = runDesignPipeline(state);
     try {
+      assert.equal(out.parts2D.length, 1, `expected whole-sheet recipe: ${recipe.title}`);
       checkLayout(out.nestedLayout, out.parts2D, exportLayoutToDXF, exportLayoutToSVG);
     } finally {
       out.parts3D.forEach(p => p.geometry.dispose());

@@ -244,12 +244,12 @@ const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|vari
 function proposals(patch: Patch): DesignVariantProposal[] {
   return [
     {
-      name: '十字晶格弯木壳',
-      tagline: '高柔韧斜十字晶格切缝，随母曲面曲率自适应加密，平板直弯成拱。',
+      name: '十字晶格整板弯木',
+      tagline: '一整块木板激光切出高柔韧斜十字晶格，随曲率自适应加密，平板直弯成拱。',
       patch: {
         ...patch,
         module: 'kerfBend',
-        kerfBend: { pattern: 'cross', stripCount: 4, kerfRows: 24, curvatureAdaptive: 0.55, ...patch.kerfBend },
+        kerfBend: { pattern: 'cross', stripCount: 1, kerfRows: 30, kerfCols: 6, curvatureAdaptive: 0.55, ...patch.kerfBend },
       },
     },
     {
@@ -333,6 +333,13 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       const kPreset = KERF_PATTERN_PRESETS.find(p => p.id === kerfPat);
       patch.kerfBend = { ...patch.kerfBend, pattern: kerfPat, ...(kPreset?.defaults ?? {}) };
       if (kPreset) edits.push(kPreset.nameZh);
+    }
+    if (/整板|一整块|一块板|单片|single[\s-]*sheet/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, stripCount: 1 };
+      edits.push('整板切缝');
+    } else if (/分片|分条|多条|花瓣|strips/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, stripCount: Math.max(2, state.kerfBend.stripCount === 1 ? 4 : state.kerfBend.stripCount) };
+      edits.push('多条分片');
     }
     if (/曲率自适应|自适应加密|curvature[\s-]*adaptive/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, curvatureAdaptive: 0.75 };

@@ -216,32 +216,32 @@ export const KERF_PATTERN_PRESETS: Array<{
   {
     id: 'straight', nameZh: '直线晶格', nameEn: 'Straight Lattice', flexLabel: '经典可靠',
     noteZh: '最经典稳定的扭转晶格铰链，弯折半径取决于切缝长度、间距与板厚。',
-    defaults: { kerfRows: 28, kerfCols: 4, slitRatio: 0.74 },
+    defaults: { kerfRows: 30, kerfCols: 6, slitRatio: 0.74 },
   },
   {
     id: 'wave', nameZh: '波浪晶格', nameEn: 'Wave Lattice', flexLabel: '柔韧单向',
     noteZh: '错位 S 形圆角波纹切缝，短弹簧臂仍具备出人意料的单向弯曲柔韧度。',
-    defaults: { kerfRows: 26, kerfCols: 4, slitRatio: 0.74 },
+    defaults: { kerfRows: 28, kerfCols: 6, slitRatio: 0.74 },
   },
   {
     id: 'cross', nameZh: '十字晶格', nameEn: 'Cross Lattice', flexLabel: '柔度最高',
     noteZh: '实验中最柔韧的纹样，阶梯斜切可分散扭转并在薄板下微幅斜向弯曲。',
-    defaults: { kerfRows: 28, kerfCols: 4, slitRatio: 0.78 },
+    defaults: { kerfRows: 30, kerfCols: 6, slitRatio: 0.78 },
   },
   {
     id: 'fillet', nameZh: '圆角晶格', nameEn: 'Fillet Lattice', flexLabel: '分散应力',
     noteZh: '将切缝尖角改为圆弧水滴孔，避免木板/亚克力在尖角处集中开裂。',
-    defaults: { kerfRows: 24, kerfCols: 4, slitRatio: 0.72 },
+    defaults: { kerfRows: 26, kerfCols: 6, slitRatio: 0.72 },
   },
   {
     id: 'beehive', nameZh: '蜂巢晶格', nameEn: 'Beehive Lattice', flexLabel: '微弯透光',
     noteZh: '六角镂空加环绕断缝，弹簧臂极短故柔度较低，适合缓弯透光灯罩。',
-    defaults: { kerfRows: 22, kerfCols: 3, slitRatio: 0.70 },
+    defaults: { kerfRows: 24, kerfCols: 5, slitRatio: 0.70 },
   },
   {
     id: 'bastian', nameZh: '巴斯蒂安三角', nameEn: 'Bastian Lattice', flexLabel: '超材料肌理',
     noteZh: '受 Andreas Bastian 介观超材料启发，同心嵌套断口三角构成定向弹性肌理。',
-    defaults: { kerfRows: 22, kerfCols: 3, slitRatio: 0.72 },
+    defaults: { kerfRows: 24, kerfCols: 5, slitRatio: 0.72 },
   },
 ];
 
@@ -317,9 +317,9 @@ function recipe(
     },
     kerfBend: {
       pattern: overrides?.kerfPattern ?? 'straight',
-      stripCount: overrides?.kerfStrips ?? 4,
-      kerfRows: 28,
-      kerfCols: 4,
+      stripCount: overrides?.kerfStrips ?? 1,
+      kerfRows: 30,
+      kerfCols: 6,
       slitRatio: 0.74,
       curvatureAdaptive: overrides?.kerfAdaptive ?? 0.6,
       bendProgress: 1,
@@ -338,8 +338,8 @@ function recipe(
 
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪弧拱 · 自锁模块原型', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
-  recipe('切缝弯木 · 桦木花瓣拱壳', 'torus', 'kerfBend', 'birch', { kerfPattern: 'cross', kerfStrips: 5, kerfAdaptive: 0.65 }),
-  recipe('圆角晶格 · 黑胡桃弯木鞍穹', 'saddle', 'kerfBend', 'walnut', { kerfPattern: 'fillet', kerfStrips: 3, kerfAdaptive: 0.55 }),
+  recipe('切缝弯木 · 整板桦木拱壳', 'torus', 'kerfBend', 'birch', { kerfPattern: 'cross', kerfStrips: 1, kerfAdaptive: 0.65 }),
+  recipe('圆角晶格 · 整板黑胡桃鞍穹', 'saddle', 'kerfBend', 'walnut', { kerfPattern: 'fillet', kerfStrips: 1, kerfAdaptive: 0.55 }),
   recipe('鳞片斜插 · 桦木光影拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'staggeredBaffle', lighteningHoles: false }),
   recipe('波浪编织穿榫 · 亚克力双曲屏风', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveTenon', lighteningHoles: false }),
   recipe('银带回环 · 莫比乌斯蜂巢切折', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell', kirigamiJoin: 'rivet' }),
