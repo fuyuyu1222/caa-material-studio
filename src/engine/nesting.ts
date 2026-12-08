@@ -87,6 +87,8 @@ export function placedLaserGeometry({ part, x, y, rotated }: NestedPartPlacement
   return {
     contours: [...part.cutPolygons, ...part.cutHoles].map(openLoop).filter(loop => loop.length >= 3)
       .map(loop => loop.map(p => point(p.x, p.y))),
+    cutPaths: (part.cutPaths ?? []).filter(path => path.length >= 2)
+      .map(path => path.map(p => point(p.x, p.y))),
     circles: part.cutCircles.filter(c => c.r > 0).map(c => ({ ...point(c.cx, c.cy), r: c.r })),
     scores: part.scoreLines.map(l => ({ start: point(l.x1, l.y1), end: point(l.x2, l.y2) })),
     labels: part.engraveTexts.map(t => ({ ...point(t.x, t.y), text: t.text,

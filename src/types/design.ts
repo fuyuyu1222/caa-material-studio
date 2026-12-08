@@ -2,7 +2,9 @@ import type * as THREE from 'three';
 
 export type SurfaceType = 'mobius' | 'torus' | 'saddle';
 
-export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami';
+export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami' | 'kerfBend';
+
+export type KerfPattern = 'straight' | 'wave' | 'cross' | 'fillet' | 'beehive' | 'bastian';
 
 export type KirigamiCutoutPattern = 'diamond' | 'slitLattice' | 'hexCell' | 'chevron';
 
@@ -206,6 +208,43 @@ export function resolveOrigamiHingeMode(hingeMode: OrigamiHingeMode | undefined,
   return thickness > 1.5 ? 'fingerJoint' : 'scoreCrease';
 }
 
+export interface KerfBendConfig {
+  /** Lattice hinge kerf pattern (from Curved Laser Bent Wood) */
+  pattern: KerfPattern;
+  /** Number of developable curved wood strips discretizing the surface (1 - 8) */
+  stripCount: number;
+  /** Number of kerf rows along the bending direction (10 - 56) */
+  kerfRows: number;
+  /** Number of lattice cells across each strip width (2 - 10) */
+  kerfCols: number;
+  /** Cut coverage ratio (0.48 - 0.88): higher = longer torsional springs, smaller bend radius */
+  slitRatio: number;
+  /** Curvature-adaptive density weight (0 = uniform UV morph, 1 = dense at tight bends) */
+  curvatureAdaptive: number;
+  /** Flat-to-bent preview progress (0 = flat laser sheet, 1 = curved 3D surface) */
+  bendProgress: number;
+  /** Solid un-cut border margin ratio along strip perimeter (0.04 - 0.2) */
+  borderMargin: number;
+  /** Add mating seam alignment / rivet holes when stripCount > 1 */
+  seamHoles: boolean;
+}
+
+export interface KerfCutSegment3D {
+  p1: [number, number, number];
+  p2: [number, number, number];
+  offsets: [[number, number, number], [number, number, number]];
+}
+
+export interface KerfPhysicsMetrics {
+  avgSpringLengthMm: number;
+  avgSpringWidthMm: number;
+  surfaceMinRadiusMm: number;
+  achievableRadiusMm: number;
+  flexibilityRating: 'high' | 'medium' | 'low';
+  bendSafety: 'safe' | 'tight' | 'risk';
+  summaryZh: string;
+}
+
 export interface DesignState {
   title: string;
   surface: SurfaceConfig;
@@ -215,6 +254,7 @@ export interface DesignState {
   weaving: WeavingConfig;
   origami: OrigamiConfig;
   selfLock: SelfLockConfig;
+  kerfBend: KerfBendConfig;
   material: MaterialConfig;
 }
 
@@ -268,6 +308,8 @@ export interface LaserPart2D {
   cutPolygons: Point2D[][];
   /** Internal hole polygons (kirigami cutouts, etc.) */
   cutHoles: Point2D[][];
+  /** Open laser-through cut polylines (e.g. kerf bending lattice slits, red CUT layer) */
+  cutPaths?: Point2D[][];
   /** Circular cut holes (rivets, pins, lightening holes) */
   cutCircles: Circle2D[];
   /** Fold / score lines (blue layer) */
@@ -349,12 +391,15 @@ export interface ModuleTierSummary {
   /** Normalized 2D top-view contours (minX=0, minY=0) in mm for right-side legend preview */
   previewContours: Point2D[][];
   previewHoles: Point2D[][];
+  previewCutPaths?: Point2D[][];
   previewCircles?: Circle2D[];
   previewScores: Line2D[];
 }
 
 export interface PipelineOutput {
   origamiCreases3D?: OrigamiCrease3D[];
+  kerfCuts3D?: Record<string, KerfCutSegment3D[]>;
+  kerfPhysics?: KerfPhysicsMetrics;
   interlockingGrid?: { xRows: number; zRows: number };
   selfLockJointFit?: SelfLockJointFit;
   baseSurfaceGeometry: THREE.BufferGeometry;

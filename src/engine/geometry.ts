@@ -37,6 +37,11 @@ export function normalizePart(part: LaserPart2D) {
   };
   part.cutPolygons = part.cutPolygons.map(closed);
   part.cutHoles = part.cutHoles.map(closed);
+  if (part.cutPaths) {
+    part.cutPaths = part.cutPaths
+      .filter(path => path.length >= 2)
+      .map(path => path.map(p => ({ x: p.x - x, y: p.y - y })));
+  }
   part.cutCircles = part.cutCircles.map(c => ({ ...c, cx: c.cx - x, cy: c.cy - y }));
   part.scoreLines = part.scoreLines.map(l => ({ x1: l.x1 - x, x2: l.x2 - x, y1: l.y1 - y, y2: l.y2 - y }));
   part.engraveTexts = part.engraveTexts.map(t => ({ ...t, x: t.x - x, y: t.y - y }));
@@ -118,15 +123,16 @@ export function meshPart(id: string, group: Part3DMeshData['group'], stepIndex: 
   return { id, label: id, group, stepIndex, geometry, centroid: center.toArray(), explodeDir: direction.toArray() };
 }
 
-export function groundParts(parts: Part3DMeshData[]) {
+export function groundParts(parts: Part3DMeshData[]): number {
   let floor = Infinity;
   for (const { geometry } of parts) {
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     floor = Math.min(floor, geometry.boundingBox!.min.y);
   }
-  if (!Number.isFinite(floor) || floor === 0) return;
+  if (!Number.isFinite(floor) || floor === 0) return 0;
   for (const part of parts) {
     part.geometry.translate(0, -floor, 0);
     part.centroid[1] -= floor;
   }
+  return floor;
 }

@@ -123,6 +123,7 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
                 {visible.CUT && <g stroke={colors.CUT} fill="none" strokeWidth={0.35}>
                   {drawing.contours.map((loop, i) => <polygon key={i} points={loop.map(p => p.x + ',' + p.y).join(' ')}
                     fill={part.id === selectedPart ? '#2546F010' : 'transparent'} />)}
+                  {drawing.cutPaths.map((path, i) => <polyline key={'p' + i} points={path.map(p => p.x + ',' + p.y).join(' ')} />)}
                   {drawing.circles.map((c, i) => <circle key={i} cx={c.x} cy={c.y} r={c.r} />)}
                 </g>}
                 {visible.SCORE && <g stroke={colors.SCORE} strokeWidth={0.35}>

@@ -280,7 +280,8 @@ try {
     }
     console.log(type, pattern, out.parts2D.length, 'parts,', out.nestedLayout.sheetCount, 'sheets');
   }
-  assert.equal(WORKSHOP_RECIPES.filter(recipe => recipe.module !== 'origami').length, 8);
+  assert.equal(WORKSHOP_RECIPES.filter(recipe => recipe.module !== 'origami' && recipe.module !== 'kerfBend').length, 8);
+  assert.equal(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'kerfBend').length, 2);
   assert.deepEqual(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'origami')
     .map(recipe => recipe.origami.pattern).sort(), ['cylindricalV', 'xFormSpan']);
   for (const recipe of WORKSHOP_RECIPES) {

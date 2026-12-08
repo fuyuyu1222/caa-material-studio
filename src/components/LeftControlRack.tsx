@@ -3,6 +3,7 @@ import { ArrowRight, Move3d, RotateCcw } from 'lucide-react';
 import {
   ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
+  KERF_PATTERN_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
   LASER_BED_PRESETS,
   MATERIAL_PRESETS,
@@ -21,6 +22,7 @@ const modules = [
   ['kirigami', '切割折叠', 'Kirigami'],
   ['weaving', '条带编织', 'Weaving'],
   ['origami', '折纸成型', 'Origami'],
+  ['kerfBend', '切缝弯木', 'Kerf Bend'],
 ] as const;
 
 const shortNames: Record<SurfaceType, string> = {
@@ -31,6 +33,11 @@ const shortNames: Record<SurfaceType, string> = {
 
 const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
   origami: <><path d="M3 17 25 3 47 17 25 31ZM3 17l22 5 22-5M25 3v19"/><path strokeDasharray="2 2" d="m3 17 22-5 22 5M25 22v9"/></>,
+  kerfBend: <>
+    <path d="M4 25C10 8 20 5 28 7C37 9 43 16 46 25L36 28C33 20 29 15 24 14C19 13 15 17 12 28Z"/>
+    <path d="M13 13l5 3M17 10l5 3M22 9l4 4M28 10l3 5M33 13l3 5M37 17l3 4"/>
+    <path strokeDasharray="2 1.8" d="M10 18l5 3M25 11l3 5M35 20l4 3"/>
+  </>,
   mobius: <>
     <path d="M5 19C7 9 24 3 39 8C49 12 46 23 36 27C25 32 17 21 11 17C8 15 6 17 5 19ZM5 19C3 24 9 28 16 27L24 24M14 16C24 9 37 10 42 16M20 20C29 28 39 24 44 18"/>
   </>,
@@ -96,9 +103,10 @@ function Blueprint({ output, onOpenBlueprint }: Pick<LeftControlRackProps, 'outp
         <rect width={layout.bedWidth} height={layout.bedHeight} stroke="#E2E2DE" />
         <g transform={`translate(0 ${layout.bedHeight}) scale(1 -1)`}>
           {layout.placements.filter(p => p.sheetIndex === 0).map(p => {
-            const { contours, circles, scores, labels } = placedLaserGeometry(p);
+            const { contours, cutPaths, circles, scores, labels } = placedLaserGeometry(p);
             return <g key={p.part.id}>
               {contours.map((loop, i) => <polygon key={i} points={loop.map(pt => pt.x + ',' + pt.y).join(' ')} stroke="#DC2626" vectorEffect="non-scaling-stroke" strokeWidth=".7"/>)}
+              {cutPaths.map((path, i) => <polyline key={'p' + i} points={path.map(pt => pt.x + ',' + pt.y).join(' ')} stroke="#DC2626" vectorEffect="non-scaling-stroke" strokeWidth=".55"/>)}
               {circles.map((c, i) => <circle key={i} cx={c.x} cy={c.y} r={c.r} stroke="#DC2626" vectorEffect="non-scaling-stroke" strokeWidth=".65"/>)}
               {scores.map(({ start, end }, i) => <line key={i} x1={start.x} y1={start.y} x2={end.x} y2={end.y} stroke="#2563EB" vectorEffect="non-scaling-stroke" strokeWidth=".6"/>)}
               {labels.map((t, i) => <text key={i} transform={`translate(${t.x} ${t.y}) rotate(${t.angle}) scale(1 -1)`} fontSize={t.size} fontFamily="monospace" fontWeight="600" fill="#15803D">{t.text}</text>)}
@@ -215,6 +223,76 @@ function OrigamiControls({ state, onPatchState }: Pick<LeftControlRackProps, 'st
   </>;
 }
 
+function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackProps, 'state' | 'output' | 'onPatchState'>) {
+  const { kerfBend, material } = state;
+  const slider = slidersFor(kerfBend, update => onPatchState({ kerfBend: update }));
+  const activePreset = KERF_PATTERN_PRESETS.find(p => p.id === kerfBend.pattern) ?? KERF_PATTERN_PRESETS[0];
+  const physics = output.kerfPhysics;
+  const safetyStyle = physics?.bendSafety === 'safe'
+    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+    : physics?.bendSafety === 'tight'
+      ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+      : 'border-red-200 bg-red-50/80 text-red-800';
+  const safetyBadge = physics?.bendSafety === 'safe' ? '扭转安全' : physics?.bendSafety === 'tight' ? '弯折较紧' : '易裂风险';
+
+  return <>
+    <fieldset className="mb-2">
+      <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">激光切缝晶格纹样（6 种 · Lattice Hinges）</legend>
+      <div className="grid grid-cols-2 gap-1.5">
+        {KERF_PATTERN_PRESETS.map(p => (
+          <button type="button" key={p.id} aria-pressed={kerfBend.pattern === p.id}
+            className={pill + 'text-left ' + (kerfBend.pattern === p.id ? selected : idle)}
+            onClick={() => onPatchState({ kerfBend: { pattern: p.id, ...p.defaults } })}>
+            <span className="flex items-center justify-between gap-1 font-semibold">
+              <span>{p.nameZh}</span>
+              <span className="rounded bg-black/5 px-1 py-0.2 text-[8.5px] font-normal">{p.flexLabel}</span>
+            </span>
+            <span className="block font-mono text-[9px] opacity-75">{p.nameEn}</span>
+          </button>
+        ))}
+      </div>
+      <p className="mt-1.5 rounded border border-swiss-line/80 bg-white px-2 py-1 text-[10px] leading-snug text-swiss-muted">
+        {activePreset.noteZh}
+      </p>
+    </fieldset>
+
+    <div className="mb-2 rounded border border-swiss-line bg-white p-2">
+      <h3 className="mb-1 text-[11px] font-semibold text-swiss-ink">曲面展开与切缝参数（Morph 2D）</h3>
+      <Slider label="展弯进度 Bend" value={Math.round(kerfBend.bendProgress * 100)} min={0} max={100} step={1} unit="%"
+        change={pct => onPatchState({ kerfBend: { bendProgress: pct / 100 } })}/>
+      {slider('stripCount', state.surface.type === 'mobius' ? '分段条数 Strips' : '曲面分条 Strips', state.surface.type === 'mobius' ? 2 : 1, 8, 1)}
+      {slider('kerfRows', '切缝排数 Rows', 10, 56, 2)}
+      {slider('kerfCols', '横向单元 Cols', 2, 10, 1)}
+      <Slider label="切缝开度 Slit Ratio" value={Math.round(kerfBend.slitRatio * 100)} min={48} max={88} step={1} unit="%"
+        change={pct => onPatchState({ kerfBend: { slitRatio: pct / 100 } })}/>
+      <Slider label="曲率自适应 Adapt" value={Math.round(kerfBend.curvatureAdaptive * 100)} min={0} max={100} step={5} unit="%"
+        change={pct => onPatchState({ kerfBend: { curvatureAdaptive: pct / 100 } })}/>
+      <Slider label="实心边距 Margin" value={Math.round(kerfBend.borderMargin * 100)} min={4} max={20} step={1} unit="%"
+        change={pct => onPatchState({ kerfBend: { borderMargin: pct / 100 } })}/>
+      <Slider label="板厚 Thickness" value={material.thickness} min={.3} max={5} step={.1} unit=" mm"
+        change={thickness => onPatchState({ material: { thickness } })}/>
+      <Toggle label="边缘接缝定位孔（多片拼合）" value={kerfBend.seamHoles}
+        change={seamHoles => onPatchState({ kerfBend: { seamHoles } })}/>
+    </div>
+
+    {physics && (
+      <div className={`rounded border p-2 text-[10px] leading-snug ${safetyStyle}`}>
+        <div className="mb-1 flex items-center justify-between font-semibold">
+          <span>扭转弹簧力学估算</span>
+          <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[9.5px]">{safetyBadge}</span>
+        </div>
+        <div className="mb-1 grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono text-[9.5px]">
+          <span>弹簧臂长 Ls: {physics.avgSpringLengthMm} mm</span>
+          <span>弹簧间距 Ws: {physics.avgSpringWidthMm} mm</span>
+          <span>曲面最小 R: {Math.round(physics.surfaceMinRadiusMm)} mm</span>
+          <span>允许半径 R: {Math.round(physics.achievableRadiusMm)} mm</span>
+        </div>
+        <p className="opacity-90">{physics.summaryZh}</p>
+      </div>
+    )}
+  </>;
+}
+
 export function LeftControlRack(props: LeftControlRackProps) {
   const { state, viewport, onPatchState, onUpdateControlPoint, onResetControlPoints, onChangeViewport } = props;
   const { surface, module, kirigami, interlocking, weaving, selfLock, material } = state;
@@ -248,7 +326,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
           onClick={() => onPatchState(type === 'selfLock' && module !== 'selfLock'
             ? { module: type, selfLock: { viewMode: 'unit' } }
             : { module: type })}
-          className={card + (type === 'origami' ? 'col-span-2 flex items-center justify-center gap-3 py-2 [&>svg]:mx-0 ' : '') + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
+          className={card + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
           <Thumbnail kind={type}/>
           <span className="block text-xs font-semibold">{zh}</span>
           <span className="text-[10px] opacity-80">{en}</span>
@@ -256,6 +334,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
       </div>
 
       {module === 'origami' && <OrigamiControls state={state} onPatchState={onPatchState}/>}
+      {module === 'kerfBend' && <KerfBendControls state={state} output={props.output} onPatchState={onPatchState}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}
         <div className="mb-2 grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1" role="group" aria-label="自锁工作阶段">

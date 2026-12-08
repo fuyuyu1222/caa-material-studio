@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
-  InterlockingPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
+  InterlockingPattern, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
   SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
 } from '../types/design';
 
@@ -24,8 +24,8 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '三爪弧拱自锁环面', '鳞片斜插桦木拱门', '波浪编织穿榫亚克力双曲面', '莫比乌斯蜂巢切折',
-  '对比3种结构方案', '换成1.5mm桦木板并加固',
+  '十字晶格切缝弯木拱门', '三爪弧拱自锁环面', '鳞片斜插桦木拱门', '波浪编织穿榫亚克力双曲面',
+  '莫比乌斯蜂巢切折', '对比3种结构方案',
 ].map(prompt => ({ label: prompt, prompt }));
 
 type Patch = DeepPartial<DesignState>;
@@ -39,7 +39,7 @@ interface AgentResult {
 }
 
 type Rule = readonly [min: number, max: number, integer?: boolean] | readonly string[];
-const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami'] as const;
+const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami', 'kerfBend'] as const;
 const rules: Record<string, Rule> = {
   module: modules,
   'origami.pattern': ORIGAMI_PATTERN_PRESETS.map(p => p.id),
@@ -47,6 +47,9 @@ const rules: Record<string, Rule> = {
   'origami.hingeMode': ORIGAMI_HINGE_PRESETS.map(p => p.id),
   cols: [2, 48, true], rows: [1, 24, true], sheetWidth: [20, 3000], sheetHeight: [20, 3000],
   pleatAngle: [45, 135], curvature: [0, 1], fingerTeeth: [3, 7, true], 'origami.kerfTolerance': [-0.2, 0.5],
+  'kerfBend.pattern': KERF_PATTERN_PRESETS.map(p => p.id),
+  stripCount: [1, 8, true], kerfRows: [10, 56, true], kerfCols: [2, 10, true],
+  slitRatio: [0.48, 0.88], curvatureAdaptive: [0, 1], bendProgress: [0, 1], borderMargin: [0.04, 0.2],
   type: SURFACE_PRESETS.map(p => p.type),
   id: Object.keys(MATERIAL_PRESETS),
   'weaving.pattern': ['plain', 'twill', 'bias'],
@@ -167,6 +170,7 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
     weaving: { ...a.weaving, ...b.weaving },
     origami: { ...a.origami, ...b.origami },
     selfLock: { ...a.selfLock, ...b.selfLock },
+    kerfBend: { ...a.kerfBend, ...b.kerfBend },
   });
   const valid = merge(DEFAULT_DESIGN_STATE, safePatch(DEFAULT_DESIGN_STATE, base));
   const next = merge(valid, safePatch(valid, patch));
@@ -187,6 +191,23 @@ const materialWords: [RegExp, MaterialId][] = [
 ];
 const baffleWords = /错位|叠鳞|人字插接|鳞片|鱼鳞|瓦片|斜插|shingle|scale|staggered|baffle/i;
 const waveTenonWords = /波浪编织|编织穿榫|龙骨穿榫|wave[\s-]*weave|波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
+const kerfModuleWords = /切缝弯木|弯木|晶格铰链|活页铰链|活页木|kerf[\s-]*bend|lattice[\s-]*hinge|living[\s-]*hinge/i;
+const kerfExplicitPatternWords: [RegExp, KerfPattern][] = [
+  [/直线晶格|straight[\s-]*lattice/i, 'straight'],
+  [/波浪晶格|wave[\s-]*lattice/i, 'wave'],
+  [/十字晶格|cross[\s-]*lattice/i, 'cross'],
+  [/圆角晶格|圆角切缝|fillet[\s-]*lattice/i, 'fillet'],
+  [/蜂巢晶格|beehive[\s-]*lattice|beehive/i, 'beehive'],
+  [/巴斯蒂安|bastian/i, 'bastian'],
+];
+const kerfContextualPatternWords: [RegExp, KerfPattern][] = [
+  [/直线|straight/i, 'straight'],
+  [/波浪|wave/i, 'wave'],
+  [/十字|斜叉|cross/i, 'cross'],
+  [/圆角|梭形|fillet/i, 'fillet'],
+  [/蜂巢|六角|beehive|hex/i, 'beehive'],
+  [/巴斯蒂安|三角|bastian|triangle/i, 'bastian'],
+];
 const foldWords: [RegExp, OrigamiPattern][] = [
   [/环形\s*V|灯筒|cylindrical\s*v/i, 'cylindricalV'],
   [/V\s*折|v[\s-]*fold/i, 'vFoldSpan'],
@@ -202,6 +223,7 @@ const origamiWords: [RegExp, SelfLockPattern][] = [
   [/星穹|折拱|星形折纸|origami[\s-]*star|star[\s-]*origami/i, 'origamiStar'],
 ];
 const moduleWords: [RegExp, ModuleType][] = [
+  [kerfModuleWords, 'kerfBend'],
   [waveTenonWords, 'interlocking'], [baffleWords, 'interlocking'],
   [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
   [/互锁|肋片|华夫|斜交|菱格|interlock|waffle|diagrid/i, 'interlocking'],
@@ -215,11 +237,21 @@ const moduleNames: Record<ModuleType, string> = {
   weaving: '条带编织',
   origami: '折纸',
   selfLock: '自锁模块',
+  kerfBend: '切缝弯木',
 };
 const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|variant|inspir|alternatives/i;
 
 function proposals(patch: Patch): DesignVariantProposal[] {
   return [
+    {
+      name: '十字晶格弯木壳',
+      tagline: '高柔韧斜十字晶格切缝，随母曲面曲率自适应加密，平板直弯成拱。',
+      patch: {
+        ...patch,
+        module: 'kerfBend',
+        kerfBend: { pattern: 'cross', stripCount: 4, kerfRows: 24, curvatureAdaptive: 0.55, ...patch.kerfBend },
+      },
+    },
     {
       name: '三爪自锁壳',
       tagline: '三爪弧拱独立片材卡槽自锁，按 4 档标准尺寸直接连片咬合成形。',
@@ -236,15 +268,6 @@ function proposals(patch: Patch): DesignVariantProposal[] {
         ...patch,
         module: 'interlocking',
         interlocking: { pattern: 'diagrid', xSlices: 11, zSlices: 9, ribDepth: 26, ...patch.interlocking },
-      },
-    },
-    {
-      name: '蜂巢切折面',
-      tagline: '沿折脊排布六角蜂巢镂空，控制折深与开窗节奏。',
-      patch: {
-        ...patch,
-        module: 'kirigami',
-        kirigami: { cutoutPattern: 'hexCell', uCount: 20, foldDepth: 8, cutoutRatio: 0.42, ...patch.kirigami },
       },
     },
   ];
@@ -280,9 +303,15 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const structurePrompt = prompt.replace(/加大波浪|卡槽自锁/g, '');
   const origami = origamiWords.find(([re]) => re.test(structurePrompt))?.[1];
   const fold = foldWords.find(([re]) => re.test(structurePrompt))?.[1];
+  const explicitKerfPattern = kerfExplicitPatternWords.find(([re]) => re.test(structurePrompt))?.[1];
+  const explicitKerfModule = kerfModuleWords.test(structurePrompt) || Boolean(explicitKerfPattern);
   const hingeMode = /齿状榫卯|齿榫|finger[\s-]*joint/i.test(prompt) ? 'fingerJoint'
     : /激光折痕|压痕/i.test(prompt) ? 'scoreCrease' : undefined;
-  const module = fold ? 'origami' : origami ? 'selfLock' : hingeMode ? 'origami' : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
+  const module = fold ? 'origami'
+    : origami ? 'selfLock'
+      : hingeMode ? 'origami'
+        : explicitKerfModule ? 'kerfBend'
+          : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
   if (module) { patch.module = module; edits.push(moduleNames[module]); }
   if (module === 'origami') {
     const preset = ORIGAMI_PATTERN_PRESETS.find(p => p.id === fold);
@@ -297,11 +326,36 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   }
   const active = module ?? state.module;
 
+  if (active === 'kerfBend') {
+    const kerfPat = explicitKerfPattern
+      ?? kerfContextualPatternWords.find(([re]) => re.test(structurePrompt))?.[1];
+    if (kerfPat) {
+      const kPreset = KERF_PATTERN_PRESETS.find(p => p.id === kerfPat);
+      patch.kerfBend = { ...patch.kerfBend, pattern: kerfPat, ...(kPreset?.defaults ?? {}) };
+      if (kPreset) edits.push(kPreset.nameZh);
+    }
+    if (/曲率自适应|自适应加密|curvature[\s-]*adaptive/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, curvatureAdaptive: 0.75 };
+      edits.push('开启曲率自适应加密');
+    }
+    if (/展开|摊平|平铺|flatten|unroll/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, bendProgress: 0 };
+      edits.push('展开为平板');
+    } else if (/弯折|合拢|弯曲成形|bend/i.test(prompt) && !/切缝弯木|弯木|kerf[\s-]*bend/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, bendProgress: 1 };
+      edits.push('弯折成形');
+    }
+    if (/更柔|加密|更弯|flexible|denser/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, kerfRows: Math.min(48, state.kerfBend.kerfRows + 8) };
+      edits.push('加密切缝');
+    }
+  }
+
   // Sub-pattern recognition for all modules
   const selfPattern: SelfLockPattern | undefined = origami ?? (
     /三爪|弧拱|tripod/i.test(prompt) ? 'tripodShell'
       : /十字|星环|cross/i.test(prompt) ? 'crossLattice' : undefined);
-  if (selfPattern && module !== 'origami') {
+  if (selfPattern && module !== 'origami' && active !== 'kerfBend') {
     patch.module = 'selfLock';
     patch.selfLock = { ...patch.selfLock, pattern: selfPattern };
     if (origami) edits.push(SELFLOCK_PATTERN_PRESETS.find(p => p.id === origami)!.nameZh);
@@ -325,7 +379,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : baffleWords.test(structurePrompt) ? 'staggeredBaffle'
       : /斜交|菱格|diagrid/i.test(prompt) ? 'diagrid'
       : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
-  if (interPattern && !origami && module !== 'origami') {
+  if (interPattern && !origami && module !== 'origami' && active !== 'kerfBend') {
     patch.module = 'interlocking';
     patch.interlocking = { ...patch.interlocking, pattern: interPattern };
     edits.push(INTERLOCKING_PATTERN_PRESETS.find(p => p.id === interPattern)!.nameZh);
@@ -336,7 +390,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : /蜂巢|六角|hex/i.test(prompt) ? 'hexCell'
         : /百叶|折翼|chevron|louver/i.test(prompt) ? 'chevron'
           : /菱形窗|diamond/i.test(prompt) ? 'diamond' : undefined;
-  if (kiriPattern && !origami && module !== 'origami') {
+  if (kiriPattern && !origami && module !== 'origami' && active !== 'kerfBend') {
     patch.module = 'kirigami';
     patch.kirigami = { ...patch.kirigami, cutoutPattern: kiriPattern };
   }
@@ -367,13 +421,14 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (reinforce && active === 'weaving') patch.weaving = { ...patch.weaving, stripWidth: state.weaving.stripWidth + 2 };
   if (reinforce && active === 'kirigami') patch.kirigami = { ...patch.kirigami, foldDepth: state.kirigami.foldDepth + 2 };
   if (reinforce && active === 'selfLock') patch.selfLock = { ...patch.selfLock, unitScale: state.selfLock.unitScale + 0.08 };
+  if (reinforce && active === 'kerfBend') patch.kerfBend = { ...patch.kerfBend, borderMargin: Math.min(0.18, state.kerfBend.borderMargin + 0.02) };
   if (/透光|镂空|aperture|perforat/i.test(prompt) && active === 'kirigami') {
     patch.kirigami = { ...patch.kirigami, cutoutRatio: state.kirigami.cutoutRatio + 0.1 };
     edits.push('放大折片间的透光孔');
   }
   const weavePattern = /斜纹|twill/i.test(prompt) ? 'twill' : /平纹|plain/i.test(prompt) ? 'plain'
     : /45°|斜编|bias/i.test(prompt) ? 'bias' : undefined;
-  if (weavePattern) patch.weaving = { ...patch.weaving, pattern: weavePattern };
+  if (weavePattern && active !== 'kerfBend') patch.weaving = { ...patch.weaving, pattern: weavePattern };
 
   const id = materialWords.find(([re]) => re.test(prompt.replace(/金属夹扣/g, '')))?.[1];
   const material = MATERIAL_PRESETS[id ?? state.material.id];
@@ -389,21 +444,28 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (active === 'origami') {
     const mode = resolveOrigamiHingeMode(patch.origami?.hingeMode ?? state.origami.hingeMode, patch.material?.thickness ?? state.material.thickness);
     craftAdvice.push(mode === 'scoreCrease' ? '先用边料试刻，再按橙色山折与绿色谷折预压。' : '先试切一对互补齿榫，确认松紧和二面角再组装。');
+  } else if (active === 'kerfBend') {
+    craftAdvice.push('切缝弯木依赖木条扭转（Torsion）：切割时木纹方向应平行于切缝线，高曲率区可开启曲率自适应或切换十字晶格。');
   } else if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，也可直接在 3D 视口拖动操控点塑形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
   if (comparison.test(prompt)) return {
-    reply: '在同一张母曲面上比较三种代表结构：三爪自锁单元、45° 斜交华夫格与六角蜂巢切折。点选卡片即可实时试做。',
+    reply: '在同一张母曲面上比较三种代表结构：十字晶格切缝弯木、三爪自锁单元与 45° 斜交华夫格。点选卡片即可实时试做。',
     craftAdvice, variants: proposals(safe), engineSource: 'local',
   };
   const summary = edits.join('、');
   return {
-    reply: active === 'origami' ? `当前采用${summary || '折纸成型'}。可调节折展进度查看折面与接缝。` : edits.length ? `这版采用${summary}。你也可以在 3D 视口里直接拖动操控点微调曲面轮廓。`
-      : `当前采用${moduleNames[active]}。${stability.verdictZh} 想先调整结构还是拖动操控点微调拓扑形态？`,
+    reply: active === 'origami'
+      ? `当前采用${summary || '折纸成型'}。可调节折展进度查看折面与接缝。`
+      : active === 'kerfBend'
+        ? `当前采用${summary || '切缝弯木'}。可调节「展弯进度」预览从 2D 激光板材到 3D 曲面的连续弯折，或在 3D 视口拖动操控点塑形。`
+        : edits.length
+          ? `这版采用${summary}。你也可以在 3D 视口里直接拖动操控点微调曲面轮廓。`
+          : `当前采用${moduleNames[active]}。${stability.verdictZh} 想先调整结构还是拖动操控点微调拓扑形态？`,
     craftAdvice, engineSource: 'local', ...(Object.keys(safe).length && { patch: safe, appliedSummary: summary }),
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计导师。用自然中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体工艺建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。区分已有稳定性测量与设计预期。自锁连接方式按结构限定。tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计导师。用自然中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体工艺建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。区分已有稳定性测量与设计预期。切缝弯木（kerfBend）提供 straight/wave/cross/fillet/beehive/bastian 六种晶格铰链并支持曲率自适应密度。自锁连接方式按结构限定。tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

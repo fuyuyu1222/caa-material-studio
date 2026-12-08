@@ -10,9 +10,12 @@ export function exportLayoutToSVG(layout: NestedLayout2D, sheetIndex = 0): strin
   const cut: string[] = [], score: string[] = [], engrave: string[] = [];
   for (const placement of layout.placements) {
     if (placement.sheetIndex !== sheetIndex) continue;
-    const { contours, scores, circles, labels } = placedLaserGeometry(placement);
+    const { contours, cutPaths, scores, circles, labels } = placedLaserGeometry(placement);
     for (const loop of contours) {
       cut.push(`<polygon points="${loop.map(p => p.x + ',' + p.y).join(' ')}"/>`);
+    }
+    for (const path of cutPaths) {
+      cut.push(`<polyline points="${path.map(p => p.x + ',' + p.y).join(' ')}"/>`);
     }
     for (const c of circles) cut.push(`<circle cx="${c.x}" cy="${c.y}" r="${c.r}"/>`);
     for (const { start, end } of scores) {

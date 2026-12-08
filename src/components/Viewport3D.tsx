@@ -6,9 +6,10 @@ import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitContro
 import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
 import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
-import { ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
+import { KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
 import type {
   OrigamiCrease3D,
+  KerfCutSegment3D,
   ControlHandle3D,
   MaterialPreset,
   ModuleTierSummary,
@@ -106,9 +107,53 @@ function CreaseOverlay({ creases }: { creases: OrigamiCrease3D[] }) {
   </lineSegments>)}</>;
 }
 
+function KerfCutOverlay({
+  segments,
+  material,
+  opacity,
+}: {
+  segments: KerfCutSegment3D[];
+  material: MaterialPreset;
+  opacity: number;
+}) {
+  const positions = useMemo(() => {
+    const coords: number[] = [];
+    for (const { p1, p2, offsets } of segments) {
+      // Draw laser-cut kerf line on both outer and inner skins of the bent sheet
+      for (const side of [-1.04, 1.04]) {
+        for (const [i, endpoint] of [p1, p2].entries()) {
+          coords.push(
+            endpoint[0] + side * offsets[i][0],
+            endpoint[1] + side * offsets[i][1],
+            endpoint[2] + side * offsets[i][2],
+          );
+        }
+      }
+    }
+    return new Float32Array(coords);
+  }, [segments]);
+  const cutColor = material.category === 'wood' ? '#3B2314' : material.category === 'polymer' ? '#1E3A5F' : '#1F2937';
+  return (
+    <lineSegments renderOrder={3}>
+      <bufferGeometry>
+        <bufferAttribute attach="attributes-position" args={[positions, 3]} />
+      </bufferGeometry>
+      <lineBasicMaterial
+        color={cutColor}
+        transparent={opacity < 1}
+        opacity={opacity}
+        depthTest
+        depthWrite={false}
+        toneMapped={false}
+      />
+    </lineSegments>
+  );
+}
+
 function StudioPart({
   part,
   creases,
+  kerfCuts,
   index,
   material,
   viewport,
@@ -117,6 +162,7 @@ function StudioPart({
 }: {
   part: Part3DMeshData;
   creases?: OrigamiCrease3D[];
+  kerfCuts?: KerfCutSegment3D[];
   index: number;
   material: MaterialPreset;
   viewport: ViewportOptions;
@@ -173,6 +219,7 @@ function StudioPart({
 
   return <group ref={group}>
     {creases && creases.length > 0 && <CreaseOverlay creases={creases}/>}
+    {kerfCuts && kerfCuts.length > 0 && <KerfCutOverlay segments={kerfCuts} material={material} opacity={future || isDimmedByTier ? 0.18 : 0.92} />}
     <mesh geometry={part.geometry}>
       <meshStandardMaterial color={tint} metalness={metalness}
         roughness={roughness} side={DoubleSide} opacity={alpha}
@@ -648,6 +695,16 @@ function SizeLegendColumn({
                         vectorEffect="non-scaling-stroke"
                       />
                     ))}
+                    {(tier.previewCutPaths ?? []).map((path, idx) => (
+                      <polyline
+                        key={`p-${idx}`}
+                        points={path.map((p) => `${p.x},${p.y}`).join(' ')}
+                        fill="none"
+                        stroke={tier.color}
+                        strokeWidth={0.8}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    ))}
                     {(tier.previewCircles ?? []).map((circle, idx) => (
                       <circle
                         key={`ci-${idx}`}
@@ -729,6 +786,7 @@ export function Viewport3D({
   const isSelfLock = state.module === 'selfLock';
   const isSelfLockUnit = isSelfLock && state.selfLock.viewMode === 'unit';
   const isOrigami = state.module === 'origami';
+  const isKerfBend = state.module === 'kerfBend';
   const hideSurfaceGuides = isSelfLockUnit || isOrigami;
   const activeHinge = resolveOrigamiHingeMode(state.origami.hingeMode, state.material.thickness);
   const activeTier = hoveredTier ?? pinnedTier;
@@ -803,6 +861,7 @@ export function Viewport3D({
           key={part.id}
           part={part}
           creases={isOrigami && activeHinge === 'scoreCrease' ? output.origamiCreases3D : undefined}
+          kerfCuts={isKerfBend ? output.kerfCuts3D?.[part.id] : undefined}
           index={idx}
           step={isOrigami && activeHinge === 'scoreCrease' ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
           material={MATERIAL_PRESETS[state.material.id]}
@@ -909,23 +968,29 @@ export function Viewport3D({
           <label className="flex shrink-0 items-center gap-1.5">
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
               <Ruler size={12} className="shrink-0 text-swiss-cobalt" />
-              {isOrigami ? '折展' : '整体尺寸'}
+              {isOrigami ? '折展' : isKerfBend ? '展弯' : '整体尺寸'}
             </span>
             <input
               type="range"
-              aria-label={isOrigami ? '折展' : '整体尺寸'}
+              aria-label={isOrigami ? '折展' : isKerfBend ? '展弯' : '整体尺寸'}
               className="swiss-slider !w-20 shrink-0"
-              min={isOrigami ? 0 : 180}
-              max={isOrigami ? 100 : 450}
+              min={isOrigami || isKerfBend ? 0 : 180}
+              max={isOrigami || isKerfBend ? 100 : 450}
               step={1}
-              value={isOrigami ? Math.round(state.origami.foldProgress * 100) : state.surface.scale}
-              onChange={(e) => onPatchState(isOrigami ? { origami: { foldProgress: e.currentTarget.valueAsNumber / 100 } } : { surface: { scale: e.currentTarget.valueAsNumber } })}
+              value={isOrigami ? Math.round(state.origami.foldProgress * 100) : isKerfBend ? Math.round(state.kerfBend.bendProgress * 100) : state.surface.scale}
+              onChange={(e) => onPatchState(
+                isOrigami
+                  ? { origami: { foldProgress: e.currentTarget.valueAsNumber / 100 } }
+                  : isKerfBend
+                    ? { kerfBend: { bendProgress: e.currentTarget.valueAsNumber / 100 } }
+                    : { surface: { scale: e.currentTarget.valueAsNumber } },
+              )}
             />
             <span className="min-w-[2.9rem] shrink-0 whitespace-nowrap text-right font-mono font-bold tabular-nums text-swiss-cobalt">
-              {isOrigami ? Math.round(state.origami.foldProgress * 100) + '%' : Math.round(state.surface.scale) + ' mm'}
+              {isOrigami ? Math.round(state.origami.foldProgress * 100) + '%' : isKerfBend ? Math.round(state.kerfBend.bendProgress * 100) + '%' : Math.round(state.surface.scale) + ' mm'}
             </span>
           </label>
-          {(isSelfLock || isOrigami) && (
+          {(isSelfLock || isOrigami || isKerfBend) && (
             <label className="flex shrink-0 items-center gap-1.5 border-l border-swiss-line pl-2">
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
                 <Layers size={12} className="shrink-0 text-swiss-cobalt" />
@@ -978,6 +1043,8 @@ export function Viewport3D({
               <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
               {isOrigami && <><strong>{ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
                 <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整张片材' : `厚材齿状榫卯 · ${output.parts2D.length} 块折板`}</span></>}
+              {isKerfBend && <><strong>{KERF_PATTERN_PRESETS.find(p => p.id === state.kerfBend.pattern)?.nameZh}</strong>
+                {output.kerfPhysics && <span className="font-mono text-swiss-muted">R≥{Math.round(output.kerfPhysics.achievableRadiusMm)}mm</span>}</>}
               <strong>{stability.verdictZh}</strong>
               <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>
               <span className="font-mono">支撑 {stability.supportAreaCm2.toFixed(1)} cm²</span>

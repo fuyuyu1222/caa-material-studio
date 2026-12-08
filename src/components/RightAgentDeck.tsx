@@ -7,7 +7,7 @@ import type { RightAgentDeckProps } from '../types/ui';
 
 const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-swiss-cobaltHover';
 const outline = 'rounded-md border border-swiss-line bg-white px-2 py-1.5 text-xs hover:border-swiss-lineStrong hover:bg-swiss-subtle';
-const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织', selfLock: '自锁模块', origami: '折纸成型' };
+const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织', selfLock: '自锁模块', origami: '折纸成型', kerfBend: '切缝弯木' };
 const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
 const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
 

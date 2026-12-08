@@ -2,13 +2,14 @@ import { BufferGeometry } from 'three';
 import { groundParts } from './geometry';
 import { generateOrigami } from './origami';
 import { generateInterlocking } from './interlocking';
+import { generateKerfBend } from './kerfBend';
 import { generateKirigami } from './kirigami';
 import { nestLaserParts } from './nesting';
 import { generateSelfLock } from './selfLock';
 import { evaluateStability } from './stability';
 import { buildBaseSurfaceGeometry, createSurfaceEvaluator } from './surfaces';
 import { generateWeaving } from './weaving';
-import { SELFLOCK_PATTERN_PRESETS } from '../data/presets';
+import { KERF_PATTERN_PRESETS, SELFLOCK_PATTERN_PRESETS } from '../data/presets';
 import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
 import type {
   AssemblyStepInfo,
@@ -65,6 +66,7 @@ function buildGenericSizeTiers(parts2D: LaserPart2D[], parts3D: Part3DMeshData[]
       color,
       previewContours: rep.cutPolygons,
       previewHoles: rep.cutHoles,
+      ...(rep.cutPaths && { previewCutPaths: rep.cutPaths }),
       previewCircles: rep.cutCircles,
       previewScores: rep.scoreLines,
     });
@@ -109,6 +111,21 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
         '依次接入下一组折板，核对各接缝二面角。', '补齐最后一组，复核整体折角后少量点胶固定。'];
       return { step, partIds, title: `齿榫折板 · 第 ${step} 组`,
         description: `${partIds[0]}–${partIds[partIds.length - 1]}：${instructions[index]}` };
+    }
+    if (state.module === 'kerfBend') {
+      const kName = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern)?.nameZh ?? state.kerfBend.pattern;
+      const seamTip = state.kerfBend.seamHoles && parts3D.length > 1
+        ? '对齐边部定位孔，用黄铜铆钉、螺钉或蜡绳逐段固定接缝。'
+        : '沿两端实心边区轻压定型，可用隐藏底托或端面胶接锁固曲率。';
+      return {
+        step: index + 1,
+        partIds,
+        title: `切缝弯木 ${partIds.join(' / ')} · ${kName}`,
+        description:
+          (index === 0
+            ? `激光全切展开片材与内部 ${kName} 晶格切缝，清理切缝粉尘后，顺着曲率密集区由缓到急轻柔试弯。`
+            : '按绿色编号顺次弯曲当前片材，贴合前序已弯曲条带的边缘曲率。') + seamTip,
+      };
     }
     if (state.module === 'selfLock') {
       const { pattern, invertFold, viewMode } = state.selfLock;
@@ -227,12 +244,14 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiCreases3D' | 'interlockingGrid'>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfPhysics' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
   } else if (state.module === 'origami') {
     generated = generateOrigami(state);
+  } else if (state.module === 'kerfBend') {
+    generated = generateKerfBend(state, evaluator);
   } else if (state.module === 'interlocking') {
     generated = generateInterlocking(state, evaluator);
   } else if (state.module === 'selfLock') {
@@ -249,7 +268,15 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   }
 
   // Guarantee grounded minY === 0 across all 3D parts (especially after thickness/pleats)
-  groundParts(generated.parts3D);
+  const floorShift = groundParts(generated.parts3D);
+  if (floorShift !== 0 && generated.kerfCuts3D) {
+    for (const segs of Object.values(generated.kerfCuts3D)) {
+      for (const seg of segs) {
+        seg.p1[1] -= floorShift;
+        seg.p2[1] -= floorShift;
+      }
+    }
+  }
 
   const nestedLayout = nestLaserParts(
     generated.parts2D,
@@ -257,13 +284,15 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     state.material.bedHeight,
     6,
   );
-  const stability = evaluateStability(generated.parts3D, state, selfLockJointFit);
+  const stability = evaluateStability(generated.parts3D, state, selfLockJointFit, generated.kerfPhysics);
   const assemblySteps = buildAssemblySteps(state, generated.parts3D);
   const controlHandles = evaluator?.controlHandles() ?? [];
 
   return {
     baseSurfaceGeometry,
     ...(generated.origamiCreases3D && { origamiCreases3D: generated.origamiCreases3D }),
+    ...(generated.kerfCuts3D && { kerfCuts3D: generated.kerfCuts3D }),
+    ...(generated.kerfPhysics && { kerfPhysics: generated.kerfPhysics }),
     ...(generated.interlockingGrid && { interlockingGrid: generated.interlockingGrid }),
     ...(selfLockJointFit && { selfLockJointFit }),
     parts3D: generated.parts3D,

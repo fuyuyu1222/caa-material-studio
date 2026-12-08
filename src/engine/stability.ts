@@ -1,6 +1,15 @@
 import { Box3, Vector3 } from 'three';
-import { MATERIAL_PRESETS } from '../data/presets';
-import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, type DesignState, type Part3DMeshData, type Point2D, type SelfLockJointFit, type StabilityMetrics } from '../types/design';
+import { KERF_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
+import {
+  resolveOrigamiHingeMode,
+  resolveSelfLockJoinMode,
+  type DesignState,
+  type KerfPhysicsMetrics,
+  type Part3DMeshData,
+  type Point2D,
+  type SelfLockJointFit,
+  type StabilityMetrics,
+} from '../types/design';
 import { sheetMoments, signedArea } from './geometry';
 
 function cross(a: Point2D, b: Point2D, p: Point2D) {
@@ -41,7 +50,14 @@ function signedMargin(hull: Point2D[], p: Point2D) {
   return inside || nearest === 0 ? nearest : -nearest;
 }
 
-function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLevel'], hardwareCount: number, sheetCount: number, jointFit?: SelfLockJointFit) {
+function craftWarnings(
+  state: DesignState,
+  level: StabilityMetrics['stabilityLevel'],
+  hardwareCount: number,
+  sheetCount: number,
+  jointFit?: SelfLockJointFit,
+  kerfPhysics?: KerfPhysicsMetrics,
+) {
   const { material, module, interlocking, weaving, selfLock } = state;
   const preset = MATERIAL_PRESETS[material.id];
   const warnings: string[] = [];
@@ -78,6 +94,14 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
     warnings.unshift(resolveOrigamiHingeMode(state.origami.hingeMode, material.thickness) === 'fingerJoint'
       ? `共 ${sheetCount} 块折板（F01–F${String(sheetCount).padStart(2, '0')}）。按当前齿榫公差 ${state.origami.kerfTolerance.toFixed(2)} mm 试切并校正切缝补偿，按编号依次干装互补齿榫。核对二面角后，木板用木工胶、亚克力用适配胶少量点粘。`
       : '先用同批边料测试激光功率。按 3D 橙色山折在正面浅刻，绿色谷折翻面定位后浅刻，也可用虚线减弱折线。');
+  } else if (module === 'kerfBend') {
+    const kPreset = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern);
+    if (kerfPhysics) {
+      warnings.unshift(
+        `切缝弯木（${kPreset?.nameZh ?? state.kerfBend.pattern} · 弹簧臂长 ${kerfPhysics.avgSpringLengthMm} mm / 间距 ${kerfPhysics.avgSpringWidthMm} mm）：${kerfPhysics.summaryZh}。`,
+      );
+    }
+    warnings.push('木板激光切缝弯折依赖细桥扭转（Torsion）：建议让木纹尽量平行于切缝长向以减少沿纹劈裂，先切 1 片小样试弯并控制吹气防焦边。');
   } else if (module === 'interlocking') {
     const slot = (material.thickness + interlocking.kerfTolerance).toFixed(2);
     warnings.push(`当前槽宽 ${slot} mm。先切一对十字试槽，检查槽根到外缘及减重孔之间的窄颈，必要时加深肋板或取消邻近减重孔。`);
@@ -94,7 +118,12 @@ function craftWarnings(state: DesignState, level: StabilityMetrics['stabilityLev
   return warnings;
 }
 
-export function evaluateStability(parts3D: Part3DMeshData[], state: DesignState, jointFit?: SelfLockJointFit): StabilityMetrics {
+export function evaluateStability(
+  parts3D: Part3DMeshData[],
+  state: DesignState,
+  jointFit?: SelfLockJointFit,
+  kerfPhysics?: KerfPhysicsMetrics,
+): StabilityMetrics {
   const sheets = parts3D.filter(part => part.group !== 'RIVET');
   const bounds = new Box3(), vertex = new Vector3(), moment = new Vector3();
   let sheetArea = 0;
@@ -144,6 +173,6 @@ export function evaluateStability(parts3D: Part3DMeshData[], state: DesignState,
     groundHull2D: hull.map(p => [p.x, p.y]), supportAreaCm2: Math.abs(signedArea(hull)) / 100,
     estimatedWeightGrams: sheetArea * state.material.thickness * MATERIAL_PRESETS[state.material.id].densityKgM3 * 1e-6,
     partCount: sheets.length, isStandingStable: level === 'stable', stabilityLevel: level,
-    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, parts3D.length - sheets.length, sheets.length, jointFit),
+    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, parts3D.length - sheets.length, sheets.length, jointFit, kerfPhysics),
   };
 }
