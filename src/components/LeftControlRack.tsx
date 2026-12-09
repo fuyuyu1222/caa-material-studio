@@ -308,20 +308,22 @@ function OrigamiConnectionControls({ config, assembly, patch }: {
   const toggle = (p: OrigamiPortAnchor3D) => patch({ connectorKind: kind, connectionPorts: toggleOrigamiPort(config, active, p) });
 
   return <section className={origamiCard}>
-    <h3 className="font-semibold">连接设置</h3>
-    <div className="flex flex-wrap gap-1">
+    <div className="flex items-center justify-between">
+      <h3 className="text-xs font-semibold">连接设置</h3>
+      <div className="flex gap-1">
+        <button type="button" className={action} onClick={() => patch({ connectionPorts: [...other, ...suggestDefaultOrigamiPorts(candidates, kind)] })}>自动推荐</button>
+        <button type="button" className={action} onClick={() => patch({ connectionPorts: other })}>清空</button>
+      </div>
+    </div>
+    <div className="grid grid-cols-2 gap-1">
       {(['face', 'point'] as const).map(k => <button type="button" key={k} aria-pressed={kind === k}
         className={pill + (kind === k ? selected : idle)} onClick={() => patch({ connectorKind: k })}>
-        {k === 'face' ? '连接面 (Face)' : '连接点 (Point)'}
+        {k === 'face' ? '连接面' : '连接点'}
       </button>)}
     </div>
-    <div className="flex gap-1">
-      <button type="button" className={action} onClick={() => patch({ connectionPorts: [...other, ...suggestDefaultOrigamiPorts(candidates, kind)] })}>自动推荐</button>
-      <button type="button" className={action} onClick={() => patch({ connectionPorts: other })}>清空</button>
-    </div>
-    {active.length > 0 && <ul className="flex max-h-24 flex-wrap gap-1 overflow-auto">
+    {active.length > 0 && <ul className="flex max-h-20 flex-wrap gap-1 overflow-auto">
       {active.map((p, i) => <li key={p.portId} className="flex items-center gap-1 rounded bg-emerald-50 px-1.5 text-emerald-800">
-        <span title={p.portId}>P{i + 1} · {p.label}</span>
+        <span title={p.portId}>P{i + 1} · {kind === 'point' ? '点' : '面'}{p.targetIndex + 1}</span>
         <button type="button" aria-label={'移除' + p.label} className="px-1 py-0.5" onClick={() => toggle(p)}>×</button>
       </li>)}
     </ul>}
@@ -333,9 +335,7 @@ function OrigamiConnectionControls({ config, assembly, patch }: {
       </select>
       <button type="button" className={action} disabled={!choice} onClick={() => choice && toggle(choice)}>+ 添加</button>
     </div>
-    <p className="text-swiss-muted">{assembly.mode === 'single'
-      ? `点击右侧 3D 模型上的${kind === 'point' ? '顶点' : '面片'}可直接添加或取消连接。`
-      : active.length ? '在「单元与连接」中可直接点选 3D 端口。' : '当前装配使用自动推荐端口。'}</p>
+    <p className="text-swiss-muted">点击右侧 3D 模型上的{kind === 'point' ? '顶点' : '面片'}可直接增删</p>
   </section>;
 }
 
@@ -384,6 +384,7 @@ function OrigamiSnapControls({ config, assembly, patch, origamiSnapOptions, onCh
         <button type="button" className="px-2" aria-label={'移除 ' + u.id + ' 及其子模块'} onClick={() => removeBranch(u.id)}>×</button>
       </li>)}
     </ul>}
+    <p className="text-swiss-muted">也可直接点击 3D 模型上的橙色空端口吸附新模块</p>
   </section>;
 }
 
@@ -400,21 +401,43 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
     knifePleat: [6, 20, 2], vFoldSpan: [4, 16, 2], xFormSpan: [4, 16, 2],
     glideChevron: [4, 16, 2], waterbomb: [4, 16, 2],
   };
+  const modeSwitch = <OrigamiModeSwitch variant="panel" mode={origami.assemblyMode} change={assemblyMode => patch({ assemblyMode })} />;
+  const foldSlider = <Slider label="折叠进度" value={Math.round(origami.foldProgress * 100)} min={0} max={100} step={1} unit="%"
+    change={pct => patch({ foldProgress: pct / 100 })} />;
+
+  if (assembly && assembly.mode !== 'single') {
+    const unitName = custom && origami.customPattern ? origami.customPattern.name : ORIGAMI_PATTERN_PRESETS.find(p => p.id === pattern)?.nameZh;
+    const firstUnit = assembly.ports[0]?.unitId;
+    const activePortCount = assembly.ports.filter(p => p.unitId === firstUnit && p.kind === assembly.connectorKind).length;
+    return <>
+      {modeSwitch}
+      <section className={origamiCard}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 break-words">
+            <h3 className="text-[10px] font-semibold text-swiss-muted">当前折纸单元</h3>
+            <strong>{unitName}</strong>
+            <p>{activePortCount} 个连接{assembly.connectorKind === 'point' ? '点' : '面'} · {activeHinge === 'scoreCrease' ? '薄材折痕' : '厚材拼插'}</p>
+          </div>
+          <button type="button" className="shrink-0 text-[10px] font-semibold text-swiss-cobalt hover:underline"
+            onClick={() => patch({ assemblyMode: 'single' })}>修改单元</button>
+        </div>
+        {foldSlider}
+      </section>
+      {assembly.mode === 'snap' && <OrigamiSnapControls config={origami} assembly={assembly} patch={patch}
+        origamiSnapOptions={origamiSnapOptions} onChangeOrigamiSnapOptions={onChangeOrigamiSnapOptions} />}
+      {assembly.mode === 'surface' && <section className={origamiCard}>
+        <h3 className="font-semibold">三大曲面阵列参数</h3>
+        <Slider label="横向单元数" value={origami.surfaceCols ?? 6} min={2} max={14} step={1} change={surfaceCols => patch({ surfaceCols })} />
+        <Slider label="纵向单元数" value={origami.surfaceRows ?? 3} min={1} max={8} step={1} change={surfaceRows => patch({ surfaceRows })} />
+        <Slider label="单元缩放" value={origami.surfaceUnitScale ?? 1} min={0.5} max={1.6} step={0.05} change={surfaceUnitScale => patch({ surfaceUnitScale })} />
+        <p className="text-swiss-muted">共 {assembly.unitCount} 个单元 · 平均接缝 {assembly.meanGapMm.toFixed(1)} mm（可在下方切换莫比乌斯环 / 拱门环面 / 双曲马鞍面，或直接拖动 3D 蓝球调形）</p>
+      </section>}
+    </>;
+  }
+
   return <>
-    <div className="mb-2">
-      <OrigamiModeSwitch variant="panel" mode={origami.assemblyMode} change={assemblyMode => patch({ assemblyMode })} />
-    </div>
-    {assembly?.mode === 'snap' && <OrigamiSnapControls config={origami} assembly={assembly} patch={patch}
-      origamiSnapOptions={origamiSnapOptions} onChangeOrigamiSnapOptions={onChangeOrigamiSnapOptions} />}
-    {assembly?.mode === 'surface' && <section className={origamiCard}>
-      <h3 className="font-semibold">三大曲面阵列参数</h3>
-      <Slider label="横向单元数" value={origami.surfaceCols ?? 6} min={2} max={14} step={1} change={surfaceCols => patch({ surfaceCols })} />
-      <Slider label="纵向单元数" value={origami.surfaceRows ?? 3} min={1} max={8} step={1} change={surfaceRows => patch({ surfaceRows })} />
-      <Slider label="单元缩放" value={origami.surfaceUnitScale ?? 1} min={0.5} max={1.6} step={0.05} change={surfaceUnitScale => patch({ surfaceUnitScale })} />
-      <p className="text-swiss-muted">共 {assembly.unitCount} 个单元 · 平均接缝 {assembly.meanGapMm.toFixed(1)} mm（可在下方切换莫比乌斯环 / 拱门环面 / 双曲马鞍面，或直接拖动 3D 蓝球调形）</p>
-    </section>}
-    {assembly && <OrigamiConnectionControls config={origami} assembly={assembly} patch={patch} />}
-    <div role="group" aria-label="折纹来源" className="mb-2 grid grid-cols-2 gap-1">
+    {modeSwitch}
+    <div role="group" aria-label="折纹来源" className="my-2 grid grid-cols-2 gap-1">
       {(['preset','custom'] as const).map(mode => <button type="button" key={mode} aria-pressed={(origami.sourceMode ?? 'preset') === mode}
         className={pill+((origami.sourceMode ?? 'preset') === mode ? selected : idle)}
         onClick={() => onPatchState({origami:{ sourceMode:mode, ...(mode === 'custom' && {sheetWidth: Math.max(120,Math.min(480,origami.sheetWidth))}) }})}>{mode === 'preset' ? '预设折纹' : '导入图案'}</button>)}
@@ -432,8 +455,7 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
       : '当前方式：厚材齿形拼插（拆成独立折板 · 齿形互锁）'}</p>
     <div className="rounded border border-swiss-line bg-white p-2">
       <h3 className="text-xs font-semibold">折纸参数</h3>
-      <Slider label="折叠进度" value={Math.round(origami.foldProgress * 100)} min={0} max={100} step={1} unit="%"
-        change={pct => onPatchState({ origami: { foldProgress: pct / 100 } })}/>
+      {foldSlider}
       {custom ? <>
         <Slider label="折痕目标角" value={origami.customFoldAngle ?? 115} min={30} max={165} step={1} unit="°"
           change={customFoldAngle => onPatchState({ origami:{ customFoldAngle } })}/>
@@ -464,6 +486,15 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
         {slider('fingerTeeth', '拼齿数量', 3, 7, 2)}
         {slider('kerfTolerance', '槽宽余量', -.1, .4, .02, ' mm')}
       </>}
+    </div>
+    {assembly && <OrigamiConnectionControls config={origami} assembly={assembly} patch={patch} />}
+    <div className="mt-2 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/50 p-2">
+      <p className="mb-1.5 text-[11px] font-semibold text-swiss-cobalt">调好单元和连接后，选择一种组合呈现方式：</p>
+      <div className="grid grid-cols-2 gap-1.5">
+        {([['surface', '三大曲面', '按曲面自动生成 →'], ['snap', '逐个吸附', '点选端口拼接 →']] as const).map(([mode, label, hint]) =>
+          <button key={mode} type="button" className="rounded bg-swiss-cobalt px-2 py-1 text-xs font-semibold text-white"
+            onClick={() => patch({ assemblyMode: mode })}>{label}<span className="block text-[10px] font-normal">{hint}</span></button>)}
+      </div>
     </div>
     <OrigamiFileGuide custom={custom}/>
   </>;

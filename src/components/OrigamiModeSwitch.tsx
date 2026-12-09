@@ -9,7 +9,6 @@ const presentations = [
 const button = 'whitespace-nowrap rounded px-2 py-1 font-semibold ';
 const active = 'bg-swiss-cobalt text-white';
 const neutral = 'text-swiss-muted hover:bg-swiss-subtle';
-const composedAccent = 'border-swiss-cobalt/40 bg-swiss-cobaltSoft text-swiss-cobalt';
 
 export function OrigamiModeSwitch({ mode = 'single', change, variant = 'panel' }: {
   mode?: OrigamiAssemblyMode;
@@ -23,12 +22,13 @@ export function OrigamiModeSwitch({ mode = 'single', change, variant = 'panel' }
 
   const composed = mode !== 'single';
   const panel = variant === 'panel';
-  const heading = composed ? '当前呈现方式（二选一）' : '组合呈现方式（二选一）';
   const singleButton = <button type="button" aria-pressed={!composed}
     className={button + (composed ? neutral : active)} onClick={() => change('single')}>① 单元与连接</button>;
+  const composedButton = <button type="button" aria-pressed={composed} onClick={() => change(lastComposed.current)}
+    className={button + (composed ? active : neutral)}>② 组合呈现</button>;
   const inactivePresentation = panel
     ? 'border-swiss-line bg-white text-swiss-ink hover:border-swiss-cobalt'
-    : (composed ? 'bg-white/75 text-swiss-ink hover:bg-white' : neutral);
+    : 'bg-white/80 text-swiss-ink hover:bg-white';
   const choices = presentations.map(([id, label, description]) => (
     <button key={id} type="button" aria-pressed={mode === id} onClick={() => change(id)}
       className={button + (panel ? 'border ' : '') +
@@ -40,24 +40,23 @@ export function OrigamiModeSwitch({ mode = 'single', change, variant = 'panel' }
 
   if (!panel) return <div role="group" aria-label="折纸装配阶段" className="flex items-center text-[11px]">
     {singleButton}
-    <span aria-hidden="true" className="mx-1 h-5 w-px bg-swiss-line" />
-    <div role="group" aria-label="② 组合" className={'flex items-center gap-1 rounded border px-1.5 py-0.5 ' +
-      (composed ? composedAccent : 'border-transparent bg-swiss-subtle text-swiss-muted')}>
-      <span className="whitespace-nowrap px-1 text-[10px] font-semibold">② 组合</span>
-      {choices}
-    </div>
+    {composed ? <>
+      <span aria-hidden="true" className="mx-1 h-5 w-px bg-swiss-line" />
+      <div role="group" aria-label="② 组合" className="flex items-center gap-1 rounded bg-swiss-cobaltSoft px-1 py-0.5">
+        <span className="whitespace-nowrap px-1 text-[10px] font-semibold text-swiss-cobalt">② 组合</span>
+        {choices}
+      </div>
+    </> : composedButton}
   </div>;
 
-  return <div role="group" aria-label="折纸装配阶段" className="space-y-1 text-[11px]">
-    <div className="grid grid-cols-2 gap-1 rounded border border-swiss-line bg-white p-1">
+  return <div role="group" aria-label="折纸装配阶段" className="text-[11px]">
+    <div className="grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1">
       {singleButton}
-      <button type="button" aria-pressed={composed} onClick={() => change(lastComposed.current)}
-        className={button + 'border ' + (composed ? composedAccent : 'border-transparent ' + neutral)}>② 组合呈现</button>
+      {composedButton}
     </div>
-    <div role="group" aria-label={heading} className={'ml-3 rounded border bg-swiss-paper/90 p-1.5 ' +
-      (composed ? 'border-swiss-cobalt/40 border-l-2 border-l-swiss-cobalt' : 'border-swiss-line')}>
-      <div className={'mb-1 text-[10px] font-semibold ' + (composed ? 'text-swiss-cobalt' : 'text-swiss-muted')}>{heading}</div>
-      <div className="grid grid-cols-2 gap-1">{choices}</div>
-    </div>
+    {composed && <div role="group" aria-label="呈现方式（二选一）" className="mt-1.5 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/45 p-1.5">
+      <div className="mb-1 text-[10px] font-semibold text-swiss-cobalt">呈现方式（二选一）</div>
+      <div className="grid grid-cols-2 gap-1.5">{choices}</div>
+    </div>}
   </div>;
 }

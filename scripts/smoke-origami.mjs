@@ -114,7 +114,8 @@ try {
             if (foldProgress === 0) {
               const rack = renderToStaticMarkup(createElement(LeftControlRack, { state, output: out, viewport: {} }));
               assert(!rack.includes('曲面形状与调形'));
-              assert(rack.includes('连接面 (Face)') && rack.includes('连接点 (Point)'));
+              assert(rack.includes('>连接面<') && rack.includes('>连接点<'));
+              assert(!rack.includes('呈现方式（二选一）'));
               assert(rack.includes('折叠进度'));
               assert.equal(rack.includes('拼齿数量'), !thin);
               assert.equal(rack.includes('折叠扇翼变体（4 种）'), preset.id === 'knifePleat');
@@ -393,6 +394,7 @@ try {
   for (const label of ['① 单元与连接', '② 组合呈现', '三大曲面', '逐个吸附']) {
     assert(surfaceRack.includes('>' + label + '<'), 'Missing origami switch label: ' + label);
   }
+  assert(surfaceRack.includes('修改单元') && !surfaceRack.includes('折纸样式（8 种）'));
   assert(!surfaceRack.includes('③ 逐个吸附'));
   assert(surfaceRack.includes('曲面形状与调形') && surfaceRack.includes('横向单元数'));
   assert(normalSurface.origamiAssembly.ports.some((p,i) => faceVector(p.position).distanceTo(faceVector(movedSurface.origamiAssembly.ports[i].position)) > .1));
