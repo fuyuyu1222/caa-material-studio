@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import { ArrowRight, Move3d, RotateCcw } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { ArrowRight, Move3d, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import {
   ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
   KERF_PATTERN_PRESETS,
+  KERF_SHEET_SHAPE_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
   LASER_BED_PRESETS,
   MATERIAL_PRESETS,
@@ -12,8 +13,10 @@ import {
   KIRIGAMI_JOIN_PRESETS,
   SURFACE_PRESETS,
 } from '../data/presets';
+import { createDefaultKerfZone, resolveKerfSheetOutline, resolveKerfZones } from '../engine/kerfBend';
 import { placedLaserGeometry } from '../engine/nesting';
-import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode, type ModuleType, type SurfaceType } from '../types/design';
+import { parseVectorFile } from '../engine/vectorImport';
+import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode, type KerfBendZone, type ModuleType, type SurfaceType } from '../types/design';
 import type { LeftControlRackProps } from '../types/ui';
 
 const modules = [
@@ -235,23 +238,433 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
       : 'border-red-200 bg-red-50/80 text-red-800';
   const safetyBadge = physics?.bendSafety === 'safe' ? '可放心弯' : physics?.bendSafety === 'tight' ? '弯曲偏紧' : '容易折断';
 
-  const isWholeSheet = kerfBend.stripCount <= 1;
+  const zones: KerfBendZone[] = kerfBend.zones.length > 0 ? kerfBend.zones : [createDefaultKerfZone()];
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const safeIdx = Math.min(selectedIdx, zones.length - 1);
+  const activeZone = zones[safeIdx];
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<{ idx: number; mode: 'move' | 'rotate' } | null>(null);
+
+  const sheet = resolveKerfSheetOutline(kerfBend);
+  const resolvedZones = resolveKerfZones(kerfBend, sheet);
   const hasOverflow = output.nestedLayout.overflowParts.length > 0;
 
+  function patchZone(idx: number, update: Partial<KerfBendZone>) {
+    const next = zones.map((z, i) => (i === idx ? { ...z, ...update } : z));
+    onPatchState({ kerfBend: { zones: next } });
+  }
+
+  function addZone() {
+    if (zones.length >= 3) return;
+    const nextIdx = zones.length;
+    const candidateCenters = [0.5, 0.3, 0.7];
+    const usedX = zones.map((z) => z.centerX);
+    let cx = candidateCenters.find((c) => usedX.every((u) => Math.abs(u - c) > 0.16)) ?? 0.68;
+    if (zones.length === 1 && Math.abs(zones[0].centerX - 0.5) < 0.15) {
+      // Shift existing zone slightly left and put new zone on right for clean U-bend
+      const updatedFirst: KerfBendZone = { ...zones[0], centerX: 0.3, zoneWidth: Math.min(zones[0].zoneWidth, 0.28), bendAngleDeg: Math.min(110, zones[0].bendAngleDeg) };
+      const added = createDefaultKerfZone(`Z${nextIdx + 1}`, {
+        centerX: 0.7,
+        centerY: zones[0].centerY,
+        angleDeg: zones[0].angleDeg,
+        zoneWidth: 0.26,
+        bendAngleDeg: 95,
+      });
+      onPatchState({ kerfBend: { zones: [updatedFirst, added] } });
+      setSelectedIdx(1);
+      return;
+    }
+    cx = Math.max(0.15, Math.min(0.85, cx));
+    const added = createDefaultKerfZone(`Z${nextIdx + 1}`, {
+      centerX: cx,
+      centerY: activeZone.centerY,
+      angleDeg: activeZone.angleDeg,
+      zoneWidth: 0.24,
+      bendAngleDeg: 90,
+    });
+    onPatchState({ kerfBend: { zones: [...zones, added] } });
+    setSelectedIdx(nextIdx);
+  }
+
+  function removeZone(idx: number) {
+    if (zones.length <= 1) return;
+    const next = zones.filter((_, i) => i !== idx).map((z, i) => ({ ...z, id: `Z${i + 1}` }));
+    onPatchState({ kerfBend: { zones: next } });
+    setSelectedIdx(Math.max(0, idx - 1));
+  }
+
+  async function handleVectorUpload(file: File | null) {
+    if (!file) return;
+    setImportError(null);
+    try {
+      const content = await file.text();
+      const vec = parseVectorFile(file.name, content);
+      const clampedW = Math.max(120, Math.min(520, Math.round(vec.origWidth)));
+      const aspect = vec.origHeight / Math.max(1e-3, vec.origWidth);
+      const clampedH = Math.max(60, Math.min(360, Math.round(clampedW * aspect)));
+      const autoAngle = vec.origHeight > vec.origWidth * 1.15 ? 90 : 0;
+      onPatchState({
+        kerfBend: {
+          sheetShape: 'custom',
+          sheetWidth: clampedW,
+          sheetHeight: clampedH,
+          customVector: vec,
+          bendProgress: 1,
+          zones: [createDefaultKerfZone('Z1', { angleDeg: autoAngle, bendAngleDeg: 120, zoneWidth: 0.48 })],
+        },
+      });
+      setSelectedIdx(0);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : '读取文件失败');
+    }
+  }
+
+  const pad = Math.max(sheet.width, sheet.height) * 0.14;
+  const vbX = -pad;
+  const vbY = -pad;
+  const vbW = sheet.width + pad * 2;
+  const vbH = sheet.height + pad * 2;
+  const handleLen = Math.min(sheet.width, sheet.height) * 0.34;
+  const dotR = Math.max(4.5, Math.min(sheet.width, sheet.height) * 0.042);
+
+  function clientToBoard(clientX: number, clientY: number): { x: number; y: number } | null {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    // Account for preserveAspectRatio="xMidYMid meet"
+    const scale = Math.min(rect.width / vbW, rect.height / vbH);
+    const drawnW = vbW * scale;
+    const drawnH = vbH * scale;
+    const offsetX = (rect.width - drawnW) * 0.5;
+    const offsetY = (rect.height - drawnH) * 0.5;
+    const svgX = (clientX - rect.left - offsetX) / scale + vbX;
+    const svgY = (clientY - rect.top - offsetY) / scale + vbY;
+    // Flip Y from SVG (top-down) back to board (bottom-up)
+    return { x: svgX, y: sheet.height - svgY };
+  }
+
+  function handlePadPointerMove(e: React.PointerEvent<SVGSVGElement>) {
+    if (!dragState) return;
+    const pt = clientToBoard(e.clientX, e.clientY);
+    if (!pt) return;
+    const { idx, mode } = dragState;
+    if (mode === 'move') {
+      const cx = Math.max(0.05, Math.min(0.95, pt.x / Math.max(1, sheet.width)));
+      const cy = Math.max(0.05, Math.min(0.95, pt.y / Math.max(1, sheet.height)));
+      patchZone(idx, { centerX: Number(cx.toFixed(2)), centerY: Number(cy.toFixed(2)) });
+    } else {
+      const rz = resolvedZones[idx];
+      if (!rz) return;
+      const dx = pt.x - rz.center.x;
+      const dy = pt.y - rz.center.y;
+      if (Math.hypot(dx, dy) < 2) return;
+      let deg = (Math.atan2(dx, dy) * 180) / Math.PI;
+      if (deg > 90) deg -= 180;
+      if (deg < -90) deg += 180;
+      patchZone(idx, { angleDeg: Math.round(deg) });
+    }
+  }
+
+  function handlePadPointerUp(e: React.PointerEvent<SVGSVGElement>) {
+    if (dragState) {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      setDragState(null);
+    }
+  }
+
   return <>
-    <div className="mb-2 grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1" role="group" aria-label="切缝弯板方式">
-      <button type="button" aria-pressed={isWholeSheet}
-        onClick={() => onPatchState({ kerfBend: { stripCount: 1, kerfCols: Math.max(5, kerfBend.kerfCols) } })}
-        className={'rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ' + (isWholeSheet ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
-        一整块板
+    {/* 1. Flat Sheet Outline & SVG/DXF Vector Import */}
+    <fieldset className="mb-2">
+      <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">平面板材轮廓 / 导入矢量</legend>
+      <div className="mb-1.5 grid grid-cols-3 gap-1">
+        {KERF_SHEET_SHAPE_PRESETS.map(p => (
+          <button type="button" key={p.id} aria-pressed={kerfBend.sheetShape === p.id}
+            className={pill + '!px-1 text-center ' + (kerfBend.sheetShape === p.id ? selected : idle)}
+            onClick={() => { setImportError(null); onPatchState({ kerfBend: { sheetShape: p.id } }); }}>
+            <span className="block font-semibold">{p.nameZh}</span>
+          </button>
+        ))}
+      </div>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".svg,.dxf,image/svg+xml"
+        className="hidden"
+        onChange={e => {
+          const f = e.currentTarget.files?.[0] ?? null;
+          void handleVectorUpload(f);
+          e.currentTarget.value = '';
+        }}
+      />
+      <button
+        type="button"
+        onClick={() => fileInputRef.current?.click()}
+        className={'flex w-full items-center justify-center gap-1.5 rounded border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ' +
+          (kerfBend.sheetShape === 'custom'
+            ? 'border-swiss-cobalt bg-swiss-cobaltSoft text-swiss-cobalt'
+            : 'border-dashed border-swiss-cobalt/60 bg-white text-swiss-cobalt hover:bg-swiss-cobaltSoft/50')}
+      >
+        <Upload size={13} />
+        <span>导入 SVG / DXF 平面图形</span>
       </button>
-      <button type="button" aria-pressed={!isWholeSheet}
-        onClick={() => onPatchState({ kerfBend: { stripCount: Math.max(2, kerfBend.stripCount === 1 ? 4 : kerfBend.stripCount) } })}
-        className={'rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ' + (!isWholeSheet ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
-        多片拼接
-      </button>
+      {kerfBend.sheetShape === 'custom' && kerfBend.customVector && (
+        <div className="mt-1 flex items-center justify-between rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft/40 px-2 py-1 text-[10px]">
+          <span className="truncate font-semibold text-swiss-cobalt" title={kerfBend.customVector.name}>
+            已导入：{kerfBend.customVector.name}
+          </span>
+          <span className="shrink-0 font-mono text-[9.5px] text-swiss-muted">
+            {Math.round(sheet.width)}×{Math.round(sheet.height)} mm
+            {kerfBend.customVector.holes.length > 0 ? ` · ${kerfBend.customVector.holes.length}孔` : ''}
+          </span>
+        </div>
+      )}
+      {importError && (
+        <p role="alert" className="mt-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-700">
+          {importError}
+        </p>
+      )}
+      <div className="mt-1.5 rounded border border-swiss-line bg-white px-2 py-1">
+        {slider('sheetWidth', '板材宽度', 100, 560, 5, ' mm')}
+        {kerfBend.sheetShape !== 'custom' && slider('sheetHeight', '板材高度', 60, 380, 5, ' mm')}
+      </div>
+    </fieldset>
+
+    {/* 2. Interactive 2D Kerf Position & Direction Board */}
+    <div className="mb-2 rounded border border-swiss-line bg-white p-2">
+      <div className="mb-1.5 flex items-center justify-between gap-1">
+        <span className="text-[11px] font-semibold text-swiss-ink">手动设定切缝位置与方向</span>
+        {zones.length < 3 && (
+          <button
+            type="button"
+            onClick={addZone}
+            className="inline-flex items-center gap-0.5 rounded border border-swiss-line px-1.5 py-0.5 text-[10px] font-medium text-swiss-cobalt hover:border-swiss-cobalt hover:bg-swiss-cobaltSoft/50"
+          >
+            <Plus size={11} />添加弯折区
+          </button>
+        )}
+      </div>
+
+      {/* Zone selector pills */}
+      <div className="mb-1.5 flex flex-wrap items-center gap-1">
+        {zones.map((z, idx) => (
+          <div key={z.id + idx} className="inline-flex items-center">
+            <button
+              type="button"
+              aria-pressed={safeIdx === idx}
+              onClick={() => setSelectedIdx(idx)}
+              className={'rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors ' + (safeIdx === idx ? selected : idle)}
+            >
+              切缝区 {idx + 1} ({z.angleDeg}° / {z.bendAngleDeg}°)
+            </button>
+            {zones.length > 1 && safeIdx === idx && (
+              <button
+                type="button"
+                aria-label={`删除切缝区 ${idx + 1}`}
+                onClick={() => removeZone(idx)}
+                className="ml-0.5 rounded p-0.5 text-swiss-muted hover:text-red-600"
+              >
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {/* Interactive 2D SVG Pad */}
+      <svg
+        ref={svgRef}
+        role="img"
+        aria-label="切缝位置与方向交互预览板"
+        viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
+        className="mb-1.5 block h-36 w-full touch-none select-none rounded border border-swiss-line/80 bg-[#FAFAF8]"
+        onPointerMove={handlePadPointerMove}
+        onPointerUp={handlePadPointerUp}
+        onPointerCancel={handlePadPointerUp}
+      >
+        <defs>
+          <clipPath id="kerf-pad-sheet-clip">
+            <polygon points={sheet.outerLoop.map(p => `${p.x},${p.y}`).join(' ')} />
+          </clipPath>
+        </defs>
+        <g transform={`translate(0 ${sheet.height}) scale(1 -1)`}>
+          {/* Board outer silhouette */}
+          <polygon
+            points={sheet.outerLoop.map(p => `${p.x},${p.y}`).join(' ')}
+            fill="#EFECE4"
+            stroke="#4B5563"
+            vectorEffect="non-scaling-stroke"
+            strokeWidth="1.2"
+          />
+          {/* Interior holes */}
+          {sheet.holes.map((hole, hi) => (
+            <polygon
+              key={hi}
+              points={hole.map(p => `${p.x},${p.y}`).join(' ')}
+              fill="#FAFAF8"
+              stroke="#6B7280"
+              vectorEffect="non-scaling-stroke"
+              strokeWidth="1"
+            />
+          ))}
+
+          {/* Kerf strip zones clipped to silhouette */}
+          <g clipPath="url(#kerf-pad-sheet-clip)">
+            {resolvedZones.map((rz, idx) => {
+              const isAct = idx === safeIdx;
+              const vPad = Math.max(sheet.width, sheet.height) * 0.08;
+              const v0 = rz.vMinMm - vPad;
+              const v1 = rz.vMaxMm + vPad;
+              const corners = [
+                { x: rz.center.x - rz.halfWidthMm * rz.u.x + v0 * rz.v.x, y: rz.center.y - rz.halfWidthMm * rz.u.y + v0 * rz.v.y },
+                { x: rz.center.x + rz.halfWidthMm * rz.u.x + v0 * rz.v.x, y: rz.center.y + rz.halfWidthMm * rz.u.y + v0 * rz.v.y },
+                { x: rz.center.x + rz.halfWidthMm * rz.u.x + v1 * rz.v.x, y: rz.center.y + rz.halfWidthMm * rz.u.y + v1 * rz.v.y },
+                { x: rz.center.x - rz.halfWidthMm * rz.u.x + v1 * rz.v.x, y: rz.center.y - rz.halfWidthMm * rz.u.y + v1 * rz.v.y },
+              ];
+              const previewLines = 5;
+              const lines = Array.from({ length: previewLines }, (_, li) => {
+                const t = (li + 0.5) / previewLines;
+                const uOff = -rz.halfWidthMm + t * rz.halfWidthMm * 2;
+                return {
+                  x1: rz.center.x + uOff * rz.u.x + v0 * rz.v.x,
+                  y1: rz.center.y + uOff * rz.u.y + v0 * rz.v.y,
+                  x2: rz.center.x + uOff * rz.u.x + v1 * rz.v.x,
+                  y2: rz.center.y + uOff * rz.u.y + v1 * rz.v.y,
+                };
+              });
+              return (
+                <g key={rz.id + idx}>
+                  <polygon
+                    points={corners.map(c => `${c.x},${c.y}`).join(' ')}
+                    fill={isAct ? '#2546F0' : '#64748B'}
+                    fillOpacity={isAct ? 0.16 : 0.1}
+                    stroke={isAct ? '#2546F0' : '#94A3B8'}
+                    vectorEffect="non-scaling-stroke"
+                    strokeWidth={isAct ? '1' : '0.7'}
+                    strokeDasharray="3 2"
+                  />
+                  {lines.map((ln, li) => (
+                    <line
+                      key={li}
+                      x1={ln.x1} y1={ln.y1} x2={ln.x2} y2={ln.y2}
+                      stroke={isAct ? '#DC2626' : '#9CA3AF'}
+                      strokeOpacity={isAct ? 0.65 : 0.45}
+                      vectorEffect="non-scaling-stroke"
+                      strokeWidth="0.9"
+                      strokeDasharray={li % 2 === 0 ? '6 3' : '3 3'}
+                    />
+                  ))}
+                </g>
+              );
+            })}
+          </g>
+
+          {/* Draggable handles for every zone */}
+          {resolvedZones.map((rz, idx) => {
+            const isAct = idx === safeIdx;
+            const rotX = rz.center.x + rz.v.x * handleLen;
+            const rotY = rz.center.y + rz.v.y * handleLen;
+            const bendArrowLen = Math.min(rz.halfWidthMm * 0.9, handleLen * 0.72);
+            return (
+              <g key={'h-' + rz.id + idx}>
+                {/* Bend direction reference line (perpendicular to slits) */}
+                {isAct && (
+                  <line
+                    x1={rz.center.x - rz.u.x * bendArrowLen}
+                    y1={rz.center.y - rz.u.y * bendArrowLen}
+                    x2={rz.center.x + rz.u.x * bendArrowLen}
+                    y2={rz.center.y + rz.u.y * bendArrowLen}
+                    stroke="#2546F0"
+                    strokeOpacity="0.55"
+                    vectorEffect="non-scaling-stroke"
+                    strokeWidth="1.2"
+                  />
+                )}
+                {/* Direction stem + orange rotation knob */}
+                {isAct && (
+                  <>
+                    <line
+                      x1={rz.center.x} y1={rz.center.y} x2={rotX} y2={rotY}
+                      stroke="#EA580C"
+                      vectorEffect="non-scaling-stroke"
+                      strokeWidth="1.3"
+                      strokeDasharray="3 2"
+                    />
+                    <circle
+                      cx={rotX} cy={rotY} r={dotR * 0.95}
+                      fill="#F97316" stroke="#FFFFFF" strokeWidth={dotR * 0.35}
+                      style={{ cursor: 'grab' }}
+                      onPointerDown={e => {
+                        e.stopPropagation();
+                        setSelectedIdx(idx);
+                        svgRef.current?.setPointerCapture(e.pointerId);
+                        setDragState({ idx, mode: 'rotate' });
+                      }}
+                    />
+                  </>
+                )}
+                {/* Blue center position handle */}
+                <circle
+                  cx={rz.center.x} cy={rz.center.y} r={isAct ? dotR * 1.15 : dotR * 0.85}
+                  fill={isAct ? '#2546F0' : '#64748B'}
+                  stroke="#FFFFFF"
+                  strokeWidth={dotR * 0.35}
+                  style={{ cursor: 'move' }}
+                  onPointerDown={e => {
+                    e.stopPropagation();
+                    setSelectedIdx(idx);
+                    svgRef.current?.setPointerCapture(e.pointerId);
+                    setDragState({ idx, mode: 'move' });
+                  }}
+                />
+              </g>
+            );
+          })}
+        </g>
+      </svg>
+      <p className="mb-1.5 text-[9.5px] leading-snug text-swiss-muted">
+        拖动<span className="font-semibold text-swiss-cobalt">蓝点</span>调切缝位置，拖动<span className="font-semibold text-orange-600">橙点</span>旋转切缝方向；弯折方向始终垂直于切缝。
+      </p>
+
+      {/* Sliders for active zone */}
+      <Slider label="弯曲程度" value={Math.round(kerfBend.bendProgress * 100)} min={0} max={100} step={1} unit="%"
+        change={pct => onPatchState({ kerfBend: { bendProgress: pct / 100 } })}/>
+      <Slider label="弯折角度" value={Math.round(activeZone.bendAngleDeg)} min={-180} max={180} step={5} unit="°"
+        change={bendAngleDeg => patchZone(safeIdx, { bendAngleDeg })}/>
+      <div className="mb-1 flex justify-end gap-1">
+        {[90, 135, 160, -90].map(deg => (
+          <button key={deg} type="button"
+            onClick={() => patchZone(safeIdx, { bendAngleDeg: deg })}
+            className={'rounded border px-1.5 py-0.5 font-mono text-[9.5px] ' + (Math.round(activeZone.bendAngleDeg) === deg ? selected : idle)}>
+            {deg > 0 ? `+${deg}°` : `${deg}°`}
+          </button>
+        ))}
+      </div>
+      <Slider label="切缝方向" value={Math.round(activeZone.angleDeg)} min={-90} max={90} step={1} unit="°"
+        change={angleDeg => patchZone(safeIdx, { angleDeg })}/>
+      <div className="mb-1 flex justify-end gap-1">
+        {([[0, '0° 竖缝'], [45, '45° 斜缝'], [90, '90° 横缝']] as const).map(([deg, label]) => (
+          <button key={deg} type="button"
+            onClick={() => patchZone(safeIdx, { angleDeg: deg })}
+            className={'rounded border px-1.5 py-0.5 text-[9.5px] ' + (Math.round(activeZone.angleDeg) === deg ? selected : idle)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <Slider label="左右位置" value={Math.round(activeZone.centerX * 100)} min={5} max={95} step={1} unit="%"
+        change={pct => patchZone(safeIdx, { centerX: pct / 100 })}/>
+      <Slider label="上下位置" value={Math.round(activeZone.centerY * 100)} min={5} max={95} step={1} unit="%"
+        change={pct => patchZone(safeIdx, { centerY: pct / 100 })}/>
+      <Slider label="切缝区宽" value={Math.round(activeZone.zoneWidth * 100)} min={12} max={92} step={1} unit="%"
+        change={pct => patchZone(safeIdx, { zoneWidth: pct / 100 })}/>
     </div>
 
+    {/* 3. Kerf Pattern (6 Patterns) & Cut Parameters */}
     <fieldset className="mb-2">
       <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">切缝样式（6 种）</legend>
       <div className="grid grid-cols-2 gap-1.5">
@@ -273,29 +686,17 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
     </fieldset>
 
     <div className="mb-2 rounded border border-swiss-line bg-white p-2">
-      <h3 className="mb-1 text-[11px] font-semibold text-swiss-ink">
-        {isWholeSheet ? '整板弯曲与切缝参数' : '分片弯曲与切缝参数'}
-      </h3>
-      <Slider label="弯曲程度" value={Math.round(kerfBend.bendProgress * 100)} min={0} max={100} step={1} unit="%"
-        change={pct => onPatchState({ kerfBend: { bendProgress: pct / 100 } })}/>
-      {!isWholeSheet && slider('stripCount', '分片数量', 2, 8, 1)}
-      {slider('kerfRows', '切缝排数', 10, 56, 2)}
-      {slider('kerfCols', '横向列数', 2, 10, 1)}
+      <h3 className="mb-1 text-[11px] font-semibold text-swiss-ink">切缝细部参数</h3>
+      {slider('kerfRows', '切缝排数', 8, 48, 2)}
+      {slider('kerfCols', '横向列数', 2, 12, 1)}
       <Slider label="切口长度" value={Math.round(kerfBend.slitRatio * 100)} min={48} max={88} step={1} unit="%"
         change={pct => onPatchState({ kerfBend: { slitRatio: pct / 100 } })}/>
-      <Slider label="弯处加密" value={Math.round(kerfBend.curvatureAdaptive * 100)} min={0} max={100} step={5} unit="%"
-        change={pct => onPatchState({ kerfBend: { curvatureAdaptive: pct / 100 } })}/>
-      <Slider label="留边宽度" value={Math.round(kerfBend.borderMargin * 100)} min={4} max={20} step={1} unit="%"
-        change={pct => onPatchState({ kerfBend: { borderMargin: pct / 100 } })}/>
+      {slider('edgeMarginMm', '留边宽度', 1.5, 12, 0.5, ' mm')}
       <Slider label="板材厚度" value={material.thickness} min={.3} max={5} step={.1} unit=" mm"
         change={thickness => onPatchState({ material: { thickness } })}/>
-      <Toggle
-        label={isWholeSheet ? '接缝对位孔（首尾对齐）' : '拼片对位孔（多片拼合）'}
-        value={kerfBend.seamHoles}
-        change={seamHoles => onPatchState({ kerfBend: { seamHoles } })}/>
-      {isWholeSheet && hasOverflow && (
+      {hasOverflow && (
         <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] leading-snug text-amber-900">
-          当前整板超出板幅（{material.bedWidth}×{material.bedHeight} mm），可在下方调小整体大小，或换 900×600 大幅面。
+          当前整板超出板幅（{material.bedWidth}×{material.bedHeight} mm），可调小板材宽度，或换 900×600 大幅面。
         </p>
       )}
     </div>
@@ -309,7 +710,7 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
         <div className="mb-1 grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono text-[9.5px]">
           <span>连接桥长: {physics.avgSpringLengthMm} mm</span>
           <span>切缝间距: {physics.avgSpringWidthMm} mm</span>
-          <span>当前最急弯 R: {Math.round(physics.surfaceMinRadiusMm)} mm</span>
+          <span>当前弯曲 R: {Math.round(physics.surfaceMinRadiusMm)} mm</span>
           <span>建议最小 R: {Math.round(physics.achievableRadiusMm)} mm</span>
         </div>
         <p className="opacity-90">{physics.summaryZh}</p>
@@ -525,7 +926,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>
 
     {/* STEP 2: SURFACE TOPOLOGY (3 TOPOLOGIES) & INTERACTIVE CONTROL POINTS */}
-    {module !== 'origami' && <Section step="2" zh="曲面形状与调形" en="SURFACE SHAPE">
+    {module !== 'origami' && module !== 'kerfBend' && <Section step="2" zh="曲面形状与调形" en="SURFACE SHAPE">
       {isSelfLockUnit && (
         <div className="mb-2 rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 px-2 py-1 text-[10px] text-swiss-cobalt">
           点选下方任一形状，自动用当前拼片拼成整体曲面。
@@ -610,7 +1011,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>}
 
     {/* STEP 3: MATERIAL & LASER BED */}
-    <Section step={module === 'origami' ? '2' : '3'} zh="材料与板幅" en="MATERIAL & BED">
+    <Section step={module === 'origami' || module === 'kerfBend' ? '2' : '3'} zh="材料与板幅" en="MATERIAL & BED">
       <div className="mb-2 grid grid-cols-4 gap-1">
         {Object.values(MATERIAL_PRESETS).map(p => {
           const texture = p.category === 'metal' ? '105deg' : '7deg';
@@ -635,7 +1036,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>
 
     {/* STEP 4: 2D BLUEPRINT */}
-    <Section step={module === 'origami' ? '3' : '4'} zh="2D 切割图纸" en="2D CUT SHEET">
+    <Section step={module === 'origami' || module === 'kerfBend' ? '3' : '4'} zh="2D 切割图纸" en="2D CUT SHEET">
       <Blueprint output={props.output} onOpenBlueprint={props.onOpenBlueprint}/>
     </Section>
   </aside>;

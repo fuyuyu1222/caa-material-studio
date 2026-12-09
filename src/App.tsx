@@ -82,10 +82,10 @@ const WELCOME_MESSAGE: AgentMessage = {
   timestamp: Date.now(),
   engineSource: 'local',
   content:
-    '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选结构方式「自锁拼片 / 开槽插接 / 切割折叠 / 条带编织 / 折纸成型 / 切缝弯板」；② 折纸与切缝弯板可直接拖动「折叠 / 弯曲」滑杆看平板变立体；③ 除折纸外都可以选「莫比乌斯环 / 圆环拱门 / 马鞍曲面」，还能在 3D 画面里直接拖动圆点调形，或者直接打字告诉我你的想法。',
+    '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选结构方式「自锁拼片 / 开槽插接 / 切割折叠 / 条带编织 / 折纸成型 / 切缝弯板」；② 「切缝弯板」支持直接导入 SVG / DXF 平面图形，手动拖动设定切缝位置与方向并自动弯折成型；③ 其余曲面结构可在 3D 画面里直接拖动圆点调形，或打字告诉我你的想法。',
   craftAdvice: [
     '激光切割提示：导出的 DXF / SVG 已按 1:1 毫米分好红（切穿）、蓝（折痕）、绿（编号刻字）三层。',
-    '拖动 3D 圆点调形后，站立稳定性和 2D 切割图纸会实时同步更新。',
+    '在「切缝弯板」中可上传自定义平面矢量文件，实时拖动蓝点调位置、橙点调切缝方向。',
   ],
 };
 
@@ -186,7 +186,7 @@ export default function App() {
         }
         if (next.module === 'kerfBend') {
           const kPattern = KERF_PATTERN_PRESETS.find(p => p.id === next.kerfBend.pattern);
-          return { ...next, title: `${sName} · ${matName}${kPattern?.nameZh ?? next.kerfBend.pattern}` };
+          return { ...next, title: `${matName} · ${kPattern?.nameZh ?? next.kerfBend.pattern}弯板` };
         }
         return {
           ...next,

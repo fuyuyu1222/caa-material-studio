@@ -3,8 +3,8 @@ import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoi
 import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
-  InterlockingPattern, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
-  SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
+  ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
+  Point2D, SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
 } from '../types/design';
 
 const official = 'https://api.deepseek.com';
@@ -24,7 +24,7 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '十字切缝整板弯木拱门', '三爪拼片圆环拱门', '鱼鳞斜插桦木拱门', '波浪穿插亚克力马鞍',
+  '十字切缝整板弯板', '三爪拼片圆环拱门', '鱼鳞斜插桦木拱门', '波浪穿插亚克力马鞍',
   '莫比乌斯蜂巢切折', '对比3种结构方案',
 ].map(prompt => ({ label: prompt, prompt }));
 
@@ -48,8 +48,11 @@ const rules: Record<string, Rule> = {
   cols: [2, 48, true], rows: [1, 24, true], sheetWidth: [20, 3000], sheetHeight: [20, 3000],
   pleatAngle: [45, 135], curvature: [0, 1], fingerTeeth: [3, 7, true], 'origami.kerfTolerance': [-0.2, 0.5],
   'kerfBend.pattern': KERF_PATTERN_PRESETS.map(p => p.id),
-  stripCount: [1, 8, true], kerfRows: [10, 56, true], kerfCols: [2, 10, true],
-  slitRatio: [0.48, 0.88], curvatureAdaptive: [0, 1], bendProgress: [0, 1], borderMargin: [0.04, 0.2],
+  'kerfBend.sheetShape': ['rect', 'rounded', 'arch', 'custom'],
+  'kerfBend.sheetWidth': [100, 560],
+  'kerfBend.sheetHeight': [60, 380],
+  kerfRows: [8, 48, true], kerfCols: [2, 12, true],
+  slitRatio: [0.48, 0.88], bendProgress: [0, 1], edgeMarginMm: [1.5, 12],
   type: SURFACE_PRESETS.map(p => p.type),
   id: Object.keys(MATERIAL_PRESETS),
   'weaving.pattern': ['plain', 'twill', 'bias'],
@@ -98,6 +101,54 @@ function cleanControlPoints(input: unknown, type: SurfaceType): SurfaceControlPo
   });
 }
 
+function cleanKerfZones(input: unknown): KerfBendZone[] | undefined {
+  if (!Array.isArray(input) || input.length === 0) return undefined;
+  const clamp = (v: unknown, lo: number, hi: number, fb: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fb;
+  const cleaned = input.slice(0, 3).map((item, idx) => {
+    const raw = record(item);
+    return {
+      id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 12) : `Z${idx + 1}`,
+      centerX: clamp(raw.centerX, 0.05, 0.95, 0.5),
+      centerY: clamp(raw.centerY, 0.05, 0.95, 0.5),
+      angleDeg: clamp(raw.angleDeg, -90, 90, 0),
+      zoneWidth: clamp(raw.zoneWidth, 0.12, 0.92, 0.5),
+      bendAngleDeg: clamp(raw.bendAngleDeg, -180, 180, 135),
+    };
+  });
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function cleanPointLoop(input: unknown): Point2D[] | undefined {
+  if (!Array.isArray(input) || input.length < 3) return undefined;
+  const pts: Point2D[] = [];
+  for (const item of input) {
+    const p = record(item);
+    if (typeof p.x === 'number' && Number.isFinite(p.x) && typeof p.y === 'number' && Number.isFinite(p.y)) {
+      pts.push({ x: p.x, y: p.y });
+    }
+  }
+  return pts.length >= 3 ? pts : undefined;
+}
+
+function cleanImportedVector(input: unknown): ImportedVector2D | undefined {
+  const raw = record(input);
+  const outerLoop = cleanPointLoop(raw.outerLoop);
+  if (!outerLoop) return undefined;
+  const holes: Point2D[][] = Array.isArray(raw.holes)
+    ? raw.holes.map(cleanPointLoop).filter((h): h is Point2D[] => Boolean(h))
+    : [];
+  const origWidth = typeof raw.origWidth === 'number' && Number.isFinite(raw.origWidth) && raw.origWidth > 0 ? raw.origWidth : 200;
+  const origHeight = typeof raw.origHeight === 'number' && Number.isFinite(raw.origHeight) && raw.origHeight > 0 ? raw.origHeight : 120;
+  return {
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 120) : 'custom.svg',
+    outerLoop,
+    holes,
+    origWidth,
+    origHeight,
+  };
+}
+
 // Walk the preset's known fields only. Preserve sparse patches for variant cards and later edits.
 function clean(input: unknown, shape: object, surfaceType: SurfaceType, section = ''): Record<string, unknown> {
   const data = record(input);
@@ -109,6 +160,11 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
     if (key === 'controlPoints' && section === 'surface') {
       const cleanedPts = cleanControlPoints(value, surfaceType);
       if (cleanedPts) result[key] = cleanedPts;
+      continue;
+    }
+    if (key === 'zones' && section === 'kerfBend') {
+      const cleanedZones = cleanKerfZones(value);
+      if (cleanedZones) result[key] = cleanedZones;
       continue;
     }
     const scopedKey = section ? `${section}.${key}` : key;
@@ -129,6 +185,10 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
       if (key === 'title' && value.trim()) result[key] = value.trim().slice(0, 120);
       else if (Array.isArray(rule) && (rule as readonly string[]).includes(value)) result[key] = value;
     }
+  }
+  if (section === 'kerfBend' && data.customVector != null) {
+    const vec = cleanImportedVector(data.customVector);
+    if (vec) result.customVector = vec;
   }
   return result;
 }
@@ -170,7 +230,12 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
     weaving: { ...a.weaving, ...b.weaving },
     origami: { ...a.origami, ...b.origami },
     selfLock: { ...a.selfLock, ...b.selfLock },
-    kerfBend: { ...a.kerfBend, ...b.kerfBend },
+    kerfBend: {
+      ...a.kerfBend,
+      ...b.kerfBend,
+      zones: (b.kerfBend?.zones as KerfBendZone[] | undefined) ?? a.kerfBend.zones,
+      customVector: (b.kerfBend?.customVector as ImportedVector2D | undefined) ?? a.kerfBend.customVector,
+    },
   });
   const valid = merge(DEFAULT_DESIGN_STATE, safePatch(DEFAULT_DESIGN_STATE, base));
   const next = merge(valid, safePatch(valid, patch));
@@ -244,12 +309,12 @@ const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|vari
 function proposals(patch: Patch): DesignVariantProposal[] {
   return [
     {
-      name: '十字切缝整板弯木',
-      tagline: '一整块板激光切出柔韧十字切缝，弯处自动加密，平板直接弯成拱形。',
+      name: '十字切缝整板弯板',
+      tagline: '一整块平板激光切出柔韧十字切缝，可手动设定切缝位置与方向并自动弯折。',
       patch: {
         ...patch,
         module: 'kerfBend',
-        kerfBend: { pattern: 'cross', stripCount: 1, kerfRows: 30, kerfCols: 6, curvatureAdaptive: 0.55, ...patch.kerfBend },
+        kerfBend: { pattern: 'cross', sheetShape: 'rect', sheetWidth: 300, sheetHeight: 160, kerfRows: 22, kerfCols: 5, ...patch.kerfBend },
       },
     },
     {
@@ -334,17 +399,58 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       patch.kerfBend = { ...patch.kerfBend, pattern: kerfPat, ...(kPreset?.defaults ?? {}) };
       if (kPreset) edits.push(kPreset.nameZh);
     }
-    if (/整板|一整块|一块板|单片|single[\s-]*sheet/i.test(prompt)) {
-      patch.kerfBend = { ...patch.kerfBend, stripCount: 1 };
-      edits.push('一整块板');
-    } else if (/分片|分条|多片|多条|花瓣|strips/i.test(prompt)) {
-      patch.kerfBend = { ...patch.kerfBend, stripCount: Math.max(2, state.kerfBend.stripCount === 1 ? 4 : state.kerfBend.stripCount) };
-      edits.push('多片拼接');
+    if (/拱形板|拱形轮廓/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, sheetShape: 'arch' };
+      edits.push('拱形板');
+    } else if (/圆角板|圆角矩形/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, sheetShape: 'rounded' };
+      edits.push('圆角板');
+    } else if (/矩形板|方板/i.test(prompt)) {
+      patch.kerfBend = { ...patch.kerfBend, sheetShape: 'rect' };
+      edits.push('矩形板');
     }
-    if (/弯处加密|曲率自适应|自适应加密|curvature[\s-]*adaptive/i.test(prompt)) {
-      patch.kerfBend = { ...patch.kerfBend, curvatureAdaptive: 0.75 };
-      edits.push('开启弯处加密');
+
+    let zones: KerfBendZone[] | undefined;
+    const ensureZones = () => {
+      if (!zones) {
+        zones = (state.kerfBend.zones.length > 0 ? state.kerfBend.zones : [
+          { id: 'Z1', centerX: 0.5, centerY: 0.5, angleDeg: 0, zoneWidth: 0.52, bendAngleDeg: 145 },
+        ]).map((z) => ({ ...z }));
+      }
+      return zones;
+    };
+
+    if (/双弯|U形|U型|两处切缝|双切缝/i.test(prompt)) {
+      zones = [
+        { id: 'Z1', centerX: 0.3, centerY: 0.5, angleDeg: 0, zoneWidth: 0.25, bendAngleDeg: 95 },
+        { id: 'Z2', centerX: 0.7, centerY: 0.5, angleDeg: 0, zoneWidth: 0.25, bendAngleDeg: 95 },
+      ];
+      edits.push('双弯折区');
     }
+    if (/斜缝|斜向切缝|45°|45度/i.test(prompt)) {
+      for (const z of ensureZones()) z.angleDeg = 45;
+      edits.push('45° 斜缝');
+    } else if (/横缝|横向切缝|90°/i.test(prompt)) {
+      for (const z of ensureZones()) z.angleDeg = 90;
+      edits.push('90° 横缝');
+    } else if (/竖缝|竖向切缝|0°/i.test(prompt)) {
+      for (const z of ensureZones()) z.angleDeg = 0;
+      edits.push('0° 竖缝');
+    }
+    if (/反弯|向上弯|凹槽/i.test(prompt)) {
+      for (const z of ensureZones()) z.bendAngleDeg = -Math.abs(z.bendAngleDeg || 110);
+      edits.push('反向弯折');
+    }
+    const bendDegMatch = prompt.match(/弯(?:折|曲)?\s*(-?\d{2,3})\s*(?:度|°)/);
+    if (bendDegMatch) {
+      const deg = Math.max(-180, Math.min(180, Number(bendDegMatch[1])));
+      for (const z of ensureZones()) z.bendAngleDeg = deg;
+      edits.push(`弯折 ${deg}°`);
+    }
+    if (zones) {
+      patch.kerfBend = { ...patch.kerfBend, zones };
+    }
+
     if (/展开|摊平|平铺|flatten|unroll/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, bendProgress: 0 };
       edits.push('展开为平板');
@@ -353,7 +459,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       edits.push('弯折成形');
     }
     if (/更柔|加密|更弯|flexible|denser/i.test(prompt)) {
-      patch.kerfBend = { ...patch.kerfBend, kerfRows: Math.min(48, state.kerfBend.kerfRows + 8) };
+      patch.kerfBend = { ...patch.kerfBend, kerfRows: Math.min(48, state.kerfBend.kerfRows + 6) };
       edits.push('加密切缝');
     }
   }
@@ -428,7 +534,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (reinforce && active === 'weaving') patch.weaving = { ...patch.weaving, stripWidth: state.weaving.stripWidth + 2 };
   if (reinforce && active === 'kirigami') patch.kirigami = { ...patch.kirigami, foldDepth: state.kirigami.foldDepth + 2 };
   if (reinforce && active === 'selfLock') patch.selfLock = { ...patch.selfLock, unitScale: state.selfLock.unitScale + 0.08 };
-  if (reinforce && active === 'kerfBend') patch.kerfBend = { ...patch.kerfBend, borderMargin: Math.min(0.18, state.kerfBend.borderMargin + 0.02) };
+  if (reinforce && active === 'kerfBend') patch.kerfBend = { ...patch.kerfBend, edgeMarginMm: Math.min(12, state.kerfBend.edgeMarginMm + 1.5) };
   if (/透光|镂空|aperture|perforat/i.test(prompt) && active === 'kirigami') {
     patch.kirigami = { ...patch.kirigami, cutoutRatio: state.kirigami.cutoutRatio + 0.1 };
     edits.push('放大折片间的透光孔');
@@ -452,11 +558,11 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     const mode = resolveOrigamiHingeMode(patch.origami?.hingeMode ?? state.origami.hingeMode, patch.material?.thickness ?? state.material.thickness);
     craftAdvice.push(mode === 'scoreCrease' ? '先用边角料试刻，再按橙色山折与绿色谷折预折。' : '先试切一对齿形拼插，确认松紧再组装。');
   } else if (active === 'kerfBend') {
-    craftAdvice.push('切缝弯板时木纹尽量与切缝平行；弯得比较急的地方，可以调高「弯处加密」或改用「十字切缝」。');
+    craftAdvice.push('切缝弯板支持导入 SVG / DXF 平面轮廓，拖动左侧蓝点调位置、橙点调切缝方向；木纹尽量与切缝平行。');
   } else if (reinforce) craftAdvice.push('改动后再看看底部支撑是否稳定，也可以直接在 3D 画面里拖圆点调形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
   if (comparison.test(prompt)) return {
-    reply: '在同一形状下对比三种典型做法：十字切缝整板弯木、三爪自锁拼片、斜交菱格插接。点卡片即可直接切换。',
+    reply: '对比三种典型做法：十字切缝整板弯板、三爪自锁拼片、斜交菱格插接。点卡片即可直接切换。',
     craftAdvice, variants: proposals(safe), engineSource: 'local',
   };
   const summary = edits.join('、');
@@ -464,7 +570,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     reply: active === 'origami'
       ? `当前使用${summary || '折纸成型'}。可拖动「折叠进度」查看展开和折叠效果。`
       : active === 'kerfBend'
-        ? `当前使用${summary || '切缝弯板'}。可拖动「弯曲程度」看平板怎么一步步弯成立体，或在 3D 里拖圆点调形。`
+        ? `当前使用${summary || '切缝弯板'}。可在左侧导入 SVG / DXF 图形，手动拖动切缝位置与方向，并拖动「弯曲程度」查看自动弯折效果。`
         : edits.length
           ? `已切换为${summary}。你也可以在 3D 画面里直接拖圆点微调形状。`
           : `当前使用${moduleNames[active]}。${stability.verdictZh} 想换一种结构，还是直接拖圆点调形？`,
@@ -472,7 +578,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持一整块板弯曲与弯处加密。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

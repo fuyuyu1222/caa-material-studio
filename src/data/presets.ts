@@ -3,7 +3,9 @@ import type {
   DesignState, OrigamiConfig, OrigamiPattern,
   InterlockingPattern,
   KerfBendConfig,
+  KerfBendZone,
   KerfPattern,
+  KerfSheetShape,
   KirigamiCutoutPattern,
   MaterialId,
   MaterialPreset,
@@ -205,6 +207,12 @@ export const ORIGAMI_HINGE_PRESETS = [
   { id: 'fingerJoint', nameZh: '齿形拼插', nameEn: 'Finger Joint' },
 ] as const;
 
+export const KERF_SHEET_SHAPE_PRESETS: Array<{ id: Exclude<KerfSheetShape, 'custom'>; nameZh: string; nameEn: string }> = [
+  { id: 'rect', nameZh: '矩形板', nameEn: 'Rectangle' },
+  { id: 'rounded', nameZh: '圆角板', nameEn: 'Rounded' },
+  { id: 'arch', nameZh: '拱形板', nameEn: 'Arch' },
+];
+
 export const KERF_PATTERN_PRESETS: Array<{
   id: KerfPattern;
   nameZh: string;
@@ -216,32 +224,32 @@ export const KERF_PATTERN_PRESETS: Array<{
   {
     id: 'straight', nameZh: '直线切缝', nameEn: 'Straight', flexLabel: '经典好弯',
     noteZh: '最常用的交错直线切缝，好切、不易断，适合大多数弧面。',
-    defaults: { kerfRows: 30, kerfCols: 6, slitRatio: 0.74 },
+    defaults: { kerfRows: 22, kerfCols: 5, slitRatio: 0.74 },
   },
   {
     id: 'wave', nameZh: '波浪切缝', nameEn: 'Wave', flexLabel: '柔韧顺滑',
     noteZh: '错位 S 形波浪切口，单向弯曲很柔软，侧面光影柔和。',
-    defaults: { kerfRows: 28, kerfCols: 6, slitRatio: 0.74 },
+    defaults: { kerfRows: 20, kerfCols: 5, slitRatio: 0.74 },
   },
   {
     id: 'cross', nameZh: '十字切缝', nameEn: 'Cross', flexLabel: '最柔软',
     noteZh: '6 种纹样中最柔软的一种，急弯不易断，薄板还能微幅斜弯。',
-    defaults: { kerfRows: 30, kerfCols: 6, slitRatio: 0.78 },
+    defaults: { kerfRows: 22, kerfCols: 5, slitRatio: 0.78 },
   },
   {
     id: 'fillet', nameZh: '圆角水滴', nameEn: 'Fillet', flexLabel: '防开裂',
     noteZh: '把尖角改成圆弧水滴孔，减少裂口，适合脆木板和亚克力。',
-    defaults: { kerfRows: 26, kerfCols: 6, slitRatio: 0.72 },
+    defaults: { kerfRows: 20, kerfCols: 5, slitRatio: 0.72 },
   },
   {
     id: 'beehive', nameZh: '六角蜂巢', nameEn: 'Beehive', flexLabel: '缓弯透光',
     noteZh: '六角开孔加外圈断缝，弯曲幅度较小，适合缓弯透光灯罩。',
-    defaults: { kerfRows: 24, kerfCols: 5, slitRatio: 0.70 },
+    defaults: { kerfRows: 18, kerfCols: 4, slitRatio: 0.70 },
   },
   {
     id: 'bastian', nameZh: '三角切缝', nameEn: 'Bastian', flexLabel: '几何肌理',
     noteZh: '嵌套三角断口纹样，弯折时呈现独特的几何弹性肌理。',
-    defaults: { kerfRows: 24, kerfCols: 5, slitRatio: 0.72 },
+    defaults: { kerfRows: 18, kerfCols: 4, slitRatio: 0.72 },
   },
 ];
 
@@ -259,8 +267,10 @@ function recipe(
   overrides?: {
     origamiPattern?: OrigamiPattern;
     kerfPattern?: KerfPattern;
-    kerfStrips?: number;
-    kerfAdaptive?: number;
+    kerfSheetShape?: Exclude<KerfSheetShape, 'custom'>;
+    kerfWidth?: number;
+    kerfHeight?: number;
+    kerfZones?: KerfBendZone[];
     kirigamiJoin?: KirigamiJoinMode;
     kirigamiPattern?: KirigamiCutoutPattern;
     interlockingPattern?: InterlockingPattern;
@@ -273,6 +283,9 @@ function recipe(
   },
 ): DesignState {
   const preset = SURFACE_PRESETS.find((p) => p.type === type)!;
+  const defaultZones: KerfBendZone[] = [
+    { id: 'Z1', centerX: 0.5, centerY: 0.5, angleDeg: 0, zoneWidth: 0.52, bendAngleDeg: 145 },
+  ];
   return {
     title,
     surface: {
@@ -317,14 +330,15 @@ function recipe(
     },
     kerfBend: {
       pattern: overrides?.kerfPattern ?? 'straight',
-      stripCount: overrides?.kerfStrips ?? 1,
-      kerfRows: 30,
-      kerfCols: 6,
+      sheetShape: overrides?.kerfSheetShape ?? 'rect',
+      sheetWidth: overrides?.kerfWidth ?? 300,
+      sheetHeight: overrides?.kerfHeight ?? 160,
+      zones: (overrides?.kerfZones ?? defaultZones).map((z) => ({ ...z })),
+      kerfRows: 22,
+      kerfCols: 5,
       slitRatio: 0.74,
-      curvatureAdaptive: overrides?.kerfAdaptive ?? 0.6,
       bendProgress: 1,
-      borderMargin: 0.08,
-      seamHoles: true,
+      edgeMarginMm: 4,
       ...KERF_PATTERN_PRESETS.find(p => p.id === overrides?.kerfPattern)?.defaults,
     },
     material: {
@@ -338,8 +352,23 @@ function recipe(
 
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪拼片 · 桦木单件', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
-  recipe('切缝弯板 · 整板桦木拱门', 'torus', 'kerfBend', 'birch', { kerfPattern: 'cross', kerfStrips: 1, kerfAdaptive: 0.65 }),
-  recipe('圆角切缝 · 整板胡桃木马鞍', 'saddle', 'kerfBend', 'walnut', { kerfPattern: 'fillet', kerfStrips: 1, kerfAdaptive: 0.55 }),
+  recipe('切缝弯板 · 整板桦木拱', 'torus', 'kerfBend', 'birch', {
+    kerfPattern: 'cross',
+    kerfSheetShape: 'rect',
+    kerfWidth: 300,
+    kerfHeight: 160,
+    kerfZones: [{ id: 'Z1', centerX: 0.5, centerY: 0.5, angleDeg: 0, zoneWidth: 0.52, bendAngleDeg: 145 }],
+  }),
+  recipe('圆角切缝 · 胡桃木双弯座', 'saddle', 'kerfBend', 'walnut', {
+    kerfPattern: 'fillet',
+    kerfSheetShape: 'rounded',
+    kerfWidth: 320,
+    kerfHeight: 160,
+    kerfZones: [
+      { id: 'Z1', centerX: 0.3, centerY: 0.5, angleDeg: 0, zoneWidth: 0.25, bendAngleDeg: 95 },
+      { id: 'Z2', centerX: 0.7, centerY: 0.5, angleDeg: 0, zoneWidth: 0.25, bendAngleDeg: 95 },
+    ],
+  }),
   recipe('鱼鳞斜插 · 桦木拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'staggeredBaffle', lighteningHoles: false }),
   recipe('波浪穿插 · 亚克力马鞍', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveTenon', lighteningHoles: false }),
   recipe('蜂巢切折 · 铝板莫比乌斯环', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell', kirigamiJoin: 'rivet' }),

@@ -113,7 +113,13 @@ function craftWarnings(
   if (join === 'glueTab') warnings.push('先干配折带，再在搭接耳上薄涂适合片材的胶，压合至固化。');
   if (join === 'tabSlot') warnings.push('沿压痕折起插舌，穿过邻片接收槽，将舌肩扣在背面即可免胶锁定。');
   if (level !== 'stable') {
-    warnings.push(module === 'origami' ? '接地支撑偏窄。调节折展进度，检查接地折边，并用小样复查站立状态。' : '接地支撑偏窄。加宽底座或拖动底部操控点扩大着地支撑面，再用实物小样复查。');
+    warnings.push(
+      module === 'origami'
+        ? '接地支撑偏窄。调节折展进度，检查接地折边，并用小样复查站立状态。'
+        : module === 'kerfBend'
+          ? '接地支撑偏窄。可调大弯折角度（如 110°–150°）或调整切缝位置，使两端平稳落地。'
+          : '接地支撑偏窄。加宽底座或拖动底部操控点扩大着地支撑面，再用实物小样复查。',
+    );
   }
   return warnings;
 }

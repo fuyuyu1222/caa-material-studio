@@ -787,7 +787,7 @@ export function Viewport3D({
   const isSelfLockUnit = isSelfLock && state.selfLock.viewMode === 'unit';
   const isOrigami = state.module === 'origami';
   const isKerfBend = state.module === 'kerfBend';
-  const hideSurfaceGuides = isSelfLockUnit || isOrigami;
+  const hideSurfaceGuides = isSelfLockUnit || isOrigami || isKerfBend;
   const activeHinge = resolveOrigamiHingeMode(state.origami.hingeMode, state.material.thickness);
   const activeTier = hoveredTier ?? pinnedTier;
 
@@ -823,7 +823,11 @@ export function Viewport3D({
     return box;
   }, [parts3D]);
   const stageSize = Math.max(isSelfLockUnit ? 180 : 300, ...stability.boundingBoxMm) * 3;
-  const cameraResetKey = isOrigami ? `origami:${state.origami.pattern}` : `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
+  const cameraResetKey = isOrigami
+    ? `origami:${state.origami.pattern}`
+    : isKerfBend
+      ? `kerfBend:${state.kerfBend.sheetShape}:${state.kerfBend.customVector?.name ?? ''}`
+      : `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
 
   const rail = [
     { icon: Tag, label: '零件标签与尺寸分色模拟', active: viewport.showPartLabels, click: () => onChangeViewport({ showPartLabels: !viewport.showPartLabels }) },
@@ -1044,6 +1048,7 @@ export function Viewport3D({
               {isOrigami && <><strong>{ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
                 <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整板' : `厚材齿形拼插 · ${output.parts2D.length} 块`}</span></>}
               {isKerfBend && <><strong>{KERF_PATTERN_PRESETS.find(p => p.id === state.kerfBend.pattern)?.nameZh}</strong>
+                <span>{Math.max(1, state.kerfBend.zones.length)} 处切缝</span>
                 {output.kerfPhysics && <span className="font-mono text-swiss-muted">R≥{Math.round(output.kerfPhysics.achievableRadiusMm)}mm</span>}</>}
               <strong>{stability.verdictZh}</strong>
               <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
 import { DEEPSEEK_PROMPT_CHIPS, isDeepSeekConfigured } from '../ai/deepseek';
-import { ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type { AgentMessage, DesignVariantProposal } from '../types/design';
 import type { RightAgentDeckProps } from '../types/ui';
 
@@ -125,7 +125,12 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
                 <span className={'shrink-0 rounded px-2 py-0.5 text-xs ' + levelColors[s.stabilityLevel]}>{levels[s.stabilityLevel]}</span>
               </div>
               <div className="flex flex-wrap gap-1 text-[11px]">
-                {[s.state.module === 'origami' ? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh : SURFACE_PRESETS.find(p => p.type === s.state.surface.type)?.nameZh ?? s.state.surface.type,
+                {[
+                  s.state.module === 'origami'
+                    ? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh
+                    : s.state.module === 'kerfBend'
+                      ? (KERF_PATTERN_PRESETS.find(p => p.id === s.state.kerfBend.pattern)?.nameZh ?? '整板')
+                      : SURFACE_PRESETS.find(p => p.type === s.state.surface.type)?.nameZh ?? s.state.surface.type,
                   moduleNames[s.state.module], MATERIAL_PRESETS[s.state.material.id].nameZh].map(tag =>
                   <span key={tag} className="rounded bg-swiss-subtle px-1.5 py-0.5">{tag}</span>)}
               </div>

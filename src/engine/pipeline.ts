@@ -89,25 +89,24 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
       { step: 2, partIds: ['O-SHEET'], title: '预压与折展', description: '沿山谷折痕预压并逐步折展成型，依次调整相邻折面。' },
     ];
   }
-  if (state.module === 'kerfBend' && parts3D.length === 1) {
+  if (state.module === 'kerfBend') {
     const kName = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern)?.nameZh ?? state.kerfBend.pattern;
-    const closeTip = state.surface.type === 'saddle'
-      ? '轻压两端实心边，放在底座或卡槽上固定弯度。'
-      : state.kerfBend.seamHoles
-        ? '对齐两端对位孔，用铆钉、螺丝或细绳锁紧合缝。'
-        : '弯到目标弧度后，在合缝处点胶或贴背条固定。';
+    const zoneCount = Math.max(1, state.kerfBend.zones.length);
+    const id = parts3D[0]?.id ?? 'KB1';
     return [
       {
         step: 1,
-        partIds: [parts3D[0].id],
+        partIds: [id],
         title: `整板激光切缝 · ${kName}`,
-        description: `整块板顺木纹放入激光机，一次切出外框与「${kName}」，清灰后从缓弯处轻轻试弯。`,
+        description: `整块板放入激光机，一次切出外轮廓与 ${zoneCount} 处「${kName}」切缝区；切后清理缝内灰尘并轻轻试弯。`,
       },
       {
         step: 2,
-        partIds: [parts3D[0].id],
-        title: '整板弯折成型',
-        description: `沿切缝方向均匀用力弯成曲面。${closeTip}`,
+        partIds: [id],
+        title: '按切缝方向弯折成型',
+        description: zoneCount > 1
+          ? `依次沿 ${zoneCount} 处切缝区均匀弯到设定角度，弯好后可用底座、背条或点胶定型。`
+          : '沿切缝方向均匀用力弯到目标角度，放置平稳或配合底座/卡槽固定弯度。',
       },
     ];
   }
@@ -133,21 +132,6 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
         '依次接入下一组折板，核对各接缝角度。', '补齐最后一组，复核整体角度后少量点胶固定。'];
       return { step, partIds, title: `拼插折板 · 第 ${step} 组`,
         description: `${partIds[0]}–${partIds[partIds.length - 1]}：${instructions[index]}` };
-    }
-    if (state.module === 'kerfBend') {
-      const kName = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern)?.nameZh ?? state.kerfBend.pattern;
-      const seamTip = state.kerfBend.seamHoles && parts3D.length > 1
-        ? '对齐边孔，用铆钉、螺丝或细绳固定接缝。'
-        : '沿两端实心边轻压定型，可用底托或点胶固定。';
-      return {
-        step: index + 1,
-        partIds,
-        title: `切缝弯板 ${partIds.join(' / ')} · ${kName}`,
-        description:
-          (index === 0
-            ? `激光切出外框与「${kName}」，清灰后从缓弯处轻轻试弯。`
-            : '按编号依次弯好下一片，与前一片边缘对齐贴合。') + seamTip,
-      };
     }
     if (state.module === 'selfLock') {
       const { pattern, invertFold, viewMode } = state.selfLock;
@@ -261,7 +245,8 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
 }
 
 export function runDesignPipeline(state: DesignState): PipelineOutput {
-  const evaluator = state.module === 'origami' ? undefined : createSurfaceEvaluator(state.surface);
+  const standalone = state.module === 'origami' || state.module === 'kerfBend';
+  const evaluator = standalone ? undefined : createSurfaceEvaluator(state.surface);
   const baseSurfaceGeometry = evaluator ? buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator) : new BufferGeometry();
 
   let moduleTiers: PipelineOutput['moduleTiers'];
@@ -273,7 +258,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   } else if (state.module === 'origami') {
     generated = generateOrigami(state);
   } else if (state.module === 'kerfBend') {
-    generated = generateKerfBend(state, evaluator);
+    generated = generateKerfBend(state);
   } else if (state.module === 'interlocking') {
     generated = generateInterlocking(state, evaluator);
   } else if (state.module === 'selfLock') {

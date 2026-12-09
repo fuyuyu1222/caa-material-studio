@@ -208,25 +208,55 @@ export function resolveOrigamiHingeMode(hingeMode: OrigamiHingeMode | undefined,
   return thickness > 1.5 ? 'fingerJoint' : 'scoreCrease';
 }
 
+export type KerfSheetShape = 'rect' | 'rounded' | 'arch' | 'custom';
+
+export interface KerfBendZone {
+  id: string;
+  /** Normalized center X on flat sheet (0.05 - 0.95) */
+  centerX: number;
+  /** Normalized center Y on flat sheet (0.05 - 0.95) */
+  centerY: number;
+  /** Slit direction angle in degrees (-90 - 90; 0 = vertical slits, bends left-right) */
+  angleDeg: number;
+  /** Kerf strip width ratio along the bend axis (0.12 - 0.92) */
+  zoneWidth: number;
+  /** Target bend angle in degrees (-180 - 180; positive = arch downward, negative = cradle upward) */
+  bendAngleDeg: number;
+}
+
+export interface ImportedVector2D {
+  name: string;
+  /** Outer contour loop in mm (normalized lower-left to 0,0) */
+  outerLoop: Point2D[];
+  /** Interior hole loops in mm */
+  holes: Point2D[][];
+  origWidth: number;
+  origHeight: number;
+}
+
 export interface KerfBendConfig {
-  /** Lattice hinge kerf pattern (from Curved Laser Bent Wood) */
+  /** Lattice hinge kerf pattern (6 patterns from Curved Laser Bent Wood) */
   pattern: KerfPattern;
-  /** Number of developable curved wood strips discretizing the surface (1 - 8) */
-  stripCount: number;
-  /** Number of kerf rows along the bending direction (10 - 56) */
+  /** Built-in flat sheet shape or imported 2D vector outline */
+  sheetShape: KerfSheetShape;
+  /** Target flat sheet width in mm (100 - 560) */
+  sheetWidth: number;
+  /** Target flat sheet height in mm (60 - 380; scales proportionally for custom vector) */
+  sheetHeight: number;
+  /** Imported 2D SVG / DXF shape when sheetShape === 'custom' */
+  customVector?: ImportedVector2D;
+  /** Manual kerf bending zones (1 - 3 zones with position, direction, width, bend angle) */
+  zones: KerfBendZone[];
+  /** Number of kerf rows across each bending zone (8 - 48) */
   kerfRows: number;
-  /** Number of lattice cells across each strip width (2 - 10) */
+  /** Number of lattice cells along the slit direction (2 - 12) */
   kerfCols: number;
-  /** Cut coverage ratio (0.48 - 0.88): higher = longer torsional springs, smaller bend radius */
+  /** Cut coverage ratio (0.48 - 0.88): higher = longer bridges, tighter bend */
   slitRatio: number;
-  /** Curvature-adaptive density weight (0 = uniform UV morph, 1 = dense at tight bends) */
-  curvatureAdaptive: number;
-  /** Flat-to-bent preview progress (0 = flat laser sheet, 1 = curved 3D surface) */
+  /** Flat-to-bent preview progress (0 = flat laser sheet, 1 = full target bend) */
   bendProgress: number;
-  /** Solid un-cut border margin ratio along strip perimeter (0.04 - 0.2) */
-  borderMargin: number;
-  /** Add mating seam alignment / rivet holes when stripCount > 1 */
-  seamHoles: boolean;
+  /** Solid uncut perimeter margin in mm (1.5 - 12 mm) */
+  edgeMarginMm: number;
 }
 
 export interface KerfCutSegment3D {
