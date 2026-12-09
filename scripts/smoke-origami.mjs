@@ -390,6 +390,10 @@ try {
     state, output, viewport: {}, origamiSnapOptions: { rollDeg: 90, tiltDeg: 15 },
   }));
   const surfaceRack = renderRack(surfaceState, normalSurface);
+  for (const label of ['① 单元与连接', '② 组合呈现', '三大曲面', '逐个吸附']) {
+    assert(surfaceRack.includes('>' + label + '<'), 'Missing origami switch label: ' + label);
+  }
+  assert(!surfaceRack.includes('③ 逐个吸附'));
   assert(surfaceRack.includes('曲面形状与调形') && surfaceRack.includes('横向单元数'));
   assert(normalSurface.origamiAssembly.ports.some((p,i) => faceVector(p.position).distanceTo(faceVector(movedSurface.origamiAssembly.ports[i].position)) > .1));
   release(normalSurface);

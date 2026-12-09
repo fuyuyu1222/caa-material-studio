@@ -914,7 +914,7 @@ export function Viewport3D({
     </Canvas>
 
     {isOrigami && <div className={panel + ' absolute left-3 top-3 p-1 shadow-sm'}>
-      <OrigamiModeSwitch mode={state.origami.assemblyMode} change={assemblyMode => onPatchState({ origami: { assemblyMode } })} />
+      <OrigamiModeSwitch variant="toolbar" mode={state.origami.assemblyMode} change={assemblyMode => onPatchState({ origami: { assemblyMode } })} />
     </div>}
     {/* Top-left quick stage switcher when in Self-Lock mode */}
     {isSelfLock && (

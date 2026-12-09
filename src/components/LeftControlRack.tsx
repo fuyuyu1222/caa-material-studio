@@ -401,8 +401,8 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
     glideChevron: [4, 16, 2], waterbomb: [4, 16, 2],
   };
   return <>
-    <div className="mb-2 rounded border border-swiss-line bg-white p-1">
-      <OrigamiModeSwitch mode={origami.assemblyMode} change={assemblyMode => patch({ assemblyMode })} />
+    <div className="mb-2">
+      <OrigamiModeSwitch variant="panel" mode={origami.assemblyMode} change={assemblyMode => patch({ assemblyMode })} />
     </div>
     {assembly?.mode === 'snap' && <OrigamiSnapControls config={origami} assembly={assembly} patch={patch}
       origamiSnapOptions={origamiSnapOptions} onChangeOrigamiSnapOptions={onChangeOrigamiSnapOptions} />}
