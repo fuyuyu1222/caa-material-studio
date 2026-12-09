@@ -251,7 +251,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfPhysics' | 'interlockingGrid'>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfPhysics' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
@@ -293,10 +293,22 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   );
   const stability = evaluateStability(generated.parts3D, state, selfLockJointFit, generated.kerfPhysics);
   const assemblySteps = buildAssemblySteps(state, generated.parts3D);
+  const pattern = state.module === 'origami' && state.origami.sourceMode === 'custom' && state.origami.customPattern;
+  if (pattern) {
+    for (const step of assemblySteps) {
+      step.title = pattern.name + ' · ' + step.title;
+      step.description += ` 山折 ${pattern.mountainCount} · 谷折 ${pattern.valleyCount} · 折叠进度 ${Math.round(state.origami.foldProgress*100)}%`;
+    }
+    for (const crease of generated.origamiCreases3D ?? []) {
+      crease.p1[1] -= floorShift;
+      crease.p2[1] -= floorShift;
+    }
+  }
   const controlHandles = evaluator?.controlHandles() ?? [];
 
   return {
     baseSurfaceGeometry,
+    ...(generated.origamiSheetWidth !== undefined && { origamiSheetWidth:generated.origamiSheetWidth }),
     ...(generated.origamiCreases3D && { origamiCreases3D: generated.origamiCreases3D }),
     ...(generated.kerfCuts3D && { kerfCuts3D: generated.kerfCuts3D }),
     ...(generated.kerfPhysics && { kerfPhysics: generated.kerfPhysics }),

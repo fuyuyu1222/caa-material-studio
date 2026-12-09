@@ -62,12 +62,16 @@ function craftWarnings(
   const preset = MATERIAL_PRESETS[material.id];
   const warnings: string[] = [];
   switch (material.id) {
+    case 'basswood':
     case 'birch':
     case 'walnut':
       warnings.push(`${preset.nameZh}急折时面层容易沿木纹开裂。按实际纹向切两根试条，逐步收小弯曲半径，观察受拉面后再排版。`);
       break;
     case 'acrylic':
       warnings.push('亚克力冷弯时孔边和槽角容易脆裂。急弯先用同厚 PMMA 边料试热弯，装配前检查孔边有无白化。');
+      break;
+    case 'polypropylene':
+      warnings.push(preset.laserNotes);
       break;
     case 'cardboard':
       warnings.push('卡纸先在同批边料上试压痕，沿纸纹和横纸纹各折一次，选折线清晰且纸桥保持完整的方向。');

@@ -44,6 +44,18 @@ export const MATERIAL_PRESETS: Record<MaterialId, MaterialPreset> = {
     color: '#DBC398', secondaryColor: '#AC885D', metalness: 0, roughness: 0.68,
     laserNotes: '选用激光胶合板，排版时留意木纹方向。先试切槽宽再整版加工。',
   },
+  basswood: {
+    id: 'basswood', nameZh: '椴木板', nameEn: 'Basswood', category: 'wood',
+    densityKgM3: 420, defaultThickness: 3, minBendRadiusMm: 180,
+    color: '#E3CA9E', secondaryColor: '#C2A47D', metalness: 0, roughness: 0.72,
+    laserNotes: '测量实际板厚，在边料上试切一对拼齿，确认配合后再切整板。',
+  },
+  polypropylene: {
+    id: 'polypropylene', nameZh: '聚丙烯薄片', nameEn: 'Polypropylene', category: 'polymer',
+    densityKgM3: 910, defaultThickness: 0.8, minBendRadiusMm: 2,
+    color: '#D6DCDD', secondaryColor: '#A8B5B8', metalness: 0, roughness: 0.53,
+    laserNotes: '先在同厚边料上试压痕，反复折展，确认折线连续。',
+  },
   walnut: {
     id: 'walnut', nameZh: '胡桃木', nameEn: 'Walnut veneer', category: 'wood',
     densityKgM3: 610, defaultThickness: 0.8, minBendRadiusMm: 45,

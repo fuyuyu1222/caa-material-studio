@@ -2,6 +2,7 @@ import { Box3, ShapeUtils, Vector2, Vector3 } from 'three';
 import { ORIGAMI_PATTERN_PRESETS } from '../data/presets';
 import { resolveOrigamiHingeMode, type DesignState, type LaserPart2D, type OrigamiCrease3D, type Part3DMeshData } from '../types/design';
 import { meshPart, newLaserPart, normalizePart, thickenSheet } from './geometry';
+import { buildCustomOrigamiFold } from './customOrigamiSolver';
 import { buildOrigamiFold, creaseEdges, type FoldMesh, type FoldEdge } from './origamiKinematics';
 
 function inCircle(loop: Vector2[]) {
@@ -11,6 +12,12 @@ function inCircle(loop: Vector2[]) {
     const e=loop[(i+1)%loop.length].clone().sub(a).normalize(), n=new Vector2(-e.y,e.x);
     return {n,k:n.dot(a)};
   });
+  // Imported curves can have hundreds of sides. A concentric inscribed disk
+  // is sufficient to bound teeth and place labels on these convex plates.
+  if (loop.length > 8) {
+    const center = loop.reduce((p,v) => p.add(v),new Vector2()).divideScalar(loop.length);
+    return { center, radius:sides.reduce((r,s) => Math.min(r,s.n.dot(center)-s.k),Infinity) };
+  }
   let center=new Vector2(), radius=0;
   for(let i=0;i<sides.length;i++) for(let j=i+1;j<sides.length;j++) for(let k=j+1;k<sides.length;k++) {
     const a=sides[i], b=sides[j], c=sides[k];
@@ -23,8 +30,9 @@ function inCircle(loop: Vector2[]) {
   return {center,radius};
 }
 
-function frame(mesh: FoldMesh, face: number[]) {
-  const [a,b,c]=face, origin=mesh.folded[a], u=mesh.folded[b].clone().sub(origin).normalize();
+function frame(mesh: FoldMesh, face: number[], imported: boolean) {
+  const [a,b]=face, c=imported ? face.find(i => Math.abs(mesh.flat[b].clone().sub(mesh.flat[a]).cross(mesh.flat[i].clone().sub(mesh.flat[a]))) > 1e-9) ?? face[2] : face[2];
+  const origin=mesh.folded[a], u=mesh.folded[b].clone().sub(origin).normalize();
   const normal=u.clone().cross(mesh.folded[c].clone().sub(origin)).normalize(), v=normal.clone().cross(u);
   const start=mesh.flat[a], axis=mesh.flat[b].clone().sub(start).normalize();
   return { normal, map(p:Vector2) {
@@ -33,11 +41,13 @@ function frame(mesh: FoldMesh, face: number[]) {
   }};
 }
 
-function panels(mesh: FoldMesh, edges: FoldEdge[], state: DesignState) {
+type PanelMark = Pick<FoldEdge, 'a' | 'b' | 'kind'> & { face: number; score?: boolean };
+
+function panels(mesh: FoldMesh, edges: FoldEdge[], state: DesignState, marks: PanelMark[] = []) {
   const {thickness}=state.material, cfg=state.origami;
   const kerf=Math.max(-.2,Math.min(.5,cfg.kerfTolerance));
   const circles=mesh.facets.map(f=>inCircle(f.map(i=>mesh.flat[i])));
-  const frames=mesh.facets.map(f=>frame(mesh,f));
+  const frames=mesh.facets.map(f=>frame(mesh,f,state.origami.sourceMode === 'custom' && !!cfg.customPattern));
   const profiles=mesh.facets.map(()=>new Map<number,Vector2[]>());
   const angles=mesh.facets.map(()=>[] as number[]);
   for(const {a,b,left,right} of edges) {
@@ -75,6 +85,7 @@ function panels(mesh: FoldMesh, edges: FoldEdge[], state: DesignState) {
     }
   }
   const parts2D:LaserPart2D[]=[], parts3D:Part3DMeshData[]=[];
+  const creaseLines: OrigamiCrease3D[] = [];
   mesh.facets.forEach((face,i)=>{
     const contour=face.flatMap(a=>[mesh.flat[a],...(profiles[i].get(a)??[])]);
     const triangles=ShapeUtils.triangulateShape(contour,[]).flat();
@@ -84,32 +95,77 @@ function panels(mesh: FoldMesh, edges: FoldEdge[], state: DesignState) {
     part.cutPolygons=[contour];
     part.engraveTexts=[{text:id,x:center.x-size*.3*id.length,y:center.y-size*.35,size}];
     part.foldAngleSummary=angles[i].map(a=>Math.round(a*180/Math.PI)+'°').join(' / ');
+    for (const mark of marks.filter(m => m.face === i)) {
+      const a = mesh.flat[mark.a], b = mesh.flat[mark.b], offset = frames[i].normal.clone().multiplyScalar(thickness/2);
+      if (mark.score) part.scoreLines.push({ x1:a.x, y1:a.y, x2:b.x, y2:b.y });
+      creaseLines.push({ partId:id, kind:mark.kind, p1:frames[i].map(a).toArray(), p2:frames[i].map(b).toArray(),
+        offsets:[offset.toArray(),offset.toArray()] });
+    }
     parts2D.push(normalizePart(part));
     parts3D.push(meshPart(id,'PANEL',step,thickenSheet(contour.map(frames[i].map),triangles,thickness,true)));
   });
-  return {parts2D,parts3D};
+  return {parts2D,parts3D,creaseLines};
 }
 
-export function generateOrigami(state: DesignState) {
-  const cfg=state.origami, thickness=state.material.thickness, mesh=buildOrigamiFold(cfg);
-  const edges=creaseEdges(mesh,cfg);
-  const patternEdges=edges.filter(e=>!e.auxiliary);
+export function buildOrigamiAssembly(state: DesignState): {
+  parts2D: LaserPart2D[]; parts3D: Part3DMeshData[]; origamiCreases3D: OrigamiCrease3D[]; origamiSheetWidth?: number;
+} {
+  const cfg = state.origami, thickness = state.material.thickness;
+  const pattern = cfg.sourceMode === 'custom' ? cfg.customPattern : undefined;
+  const finger = resolveOrigamiHingeMode(cfg.hingeMode,thickness) === 'fingerJoint';
+  const { bedWidth, bedHeight } = state.material;
+  // A single scored sheet must fit in one of the bed's two orientations.
+  const aspect = pattern ? pattern.origHeight/pattern.origWidth : 1;
+  const fitWidth = Math.max(Math.min(bedWidth,bedHeight/aspect), Math.min(bedHeight,bedWidth/aspect));
+  const width = pattern && !finger && cfg.sheetWidth > fitWidth ? fitWidth*(1-1e-12) : cfg.sheetWidth;
+  const custom = pattern ? buildCustomOrigamiFold({ ...cfg, sheetWidth:width }) : undefined;
+  const mesh = custom?.mesh ?? buildOrigamiFold(cfg);
+  const edges = custom?.edges ?? creaseEdges(mesh,cfg);
+  const patternEdges = [...edges.filter(e => !e.auxiliary), ...(custom?.scoreOnly ?? [])];
   const skinOffsets: Vector3[] = [];
+  let panelLines: OrigamiCrease3D[] | undefined;
   let parts2D:LaserPart2D[], parts3D:Part3DMeshData[];
-  if(resolveOrigamiHingeMode(cfg.hingeMode,thickness)==='fingerJoint') {
+  if (finger && custom) {
+    // The solver's triangles wind clockwise. Fabrication plates wind counterclockwise.
+    const joints = custom.edges.map(e => ({ ...e, a:e.b, b:e.a,
+      left:custom.plateOfTriangle[e.left], right:custom.plateOfTriangle[e.right] })).filter(e => e.left !== e.right);
+    const marks = [
+      ...joints.filter(e => !e.auxiliary).map(e => ({ ...e, face:e.left })),
+      ...custom.scoreOnly.map(e => ({ ...e, face:custom.plateOfTriangle[e.face], score:true })),
+    ];
+    ({ parts2D,parts3D,creaseLines:panelLines } = panels({ ...mesh,facets:custom.plates },joints,state,marks));
+    if (parts2D.some(p => !(p.width <= bedWidth && p.height <= bedHeight || p.width <= bedHeight && p.height <= bedWidth))) {
+      // Leave room for teeth on both sides, preserving material thickness and kerf.
+      const w = bedWidth-2*thickness, h = bedHeight-2*thickness;
+      const fitted = Math.max(Math.min(w,h/aspect),Math.min(h,w/aspect));
+      if (fitted > 0 && fitted < width) {
+        parts3D.forEach(p => p.geometry.dispose());
+        return buildOrigamiAssembly({ ...state, origami:{ ...cfg, sheetWidth:fitted } });
+      }
+    }
+  } else if (finger) {
     ({parts2D,parts3D}=panels(mesh,edges,state));
   } else {
-    const W=cfg.sheetWidth,H=cfg.sheetHeight,part=newLaserPart('O-SHEET','PANEL',1);
-    part.cutPolygons=[[{x:0,y:0},{x:W,y:0},{x:W,y:H},{x:0,y:H}]];
+    const W=width,H=custom ? width*aspect : cfg.sheetHeight,part=newLaserPart('O-SHEET','PANEL',1);
+    part.cutPolygons=[custom?.outerLoop ?? [{x:0,y:0},{x:W,y:0},{x:W,y:H},{x:0,y:H}]];
     part.scoreLines=patternEdges.map(({a,b})=>({x1:mesh.flat[a].x,y1:mesh.flat[a].y,x2:mesh.flat[b].x,y2:mesh.flat[b].y}));
-    const code=ORIGAMI_PATTERN_PRESETS.find(p=>p.id===cfg.pattern)!.code;
-    const label='ORIGAMI '+code+' - '+W+'x'+H+'mm - SCORE';
-    const size=Math.min(3,H/12,W/(label.length*.8+4));
-    part.engraveTexts=[{text:label,x:size,y:size,size}];
+    if (custom && pattern) {
+      const label = pattern.name;
+      const disk = mesh.facets.map(f => inCircle([...f].reverse().map(i => mesh.flat[i]))).reduce((a,b) => a.radius>b.radius?a:b);
+      const size = Math.min(3,disk.radius/(label.length+1));
+      part.label = label;
+      part.engraveTexts = [{text:label,x:disk.center.x-size*label.length/2,y:disk.center.y,size}];
+    } else {
+      const code=ORIGAMI_PATTERN_PRESETS.find(p=>p.id===cfg.pattern)!.code;
+      const label='ORIGAMI '+code+' - '+W+'x'+H+'mm - SCORE';
+      const size=Math.min(3,H/12,W/(label.length*.8+4));
+      part.engraveTexts=[{text:label,x:size,y:size,size}];
+    }
     const tris=mesh.facets.flatMap(([a,b,c,d])=>d===undefined?[a,b,c]:[a,b,c,a,c,d]);
     parts2D=[normalizePart(part)];
     parts3D=[meshPart(part.id,'PANEL',1,thickenSheet(mesh.folded,
       mesh.closedSeam ? tris.map(i=>mesh.closedSeam!.get(i) ?? i) : tris,thickness,true,skinOffsets))];
+    custom?.placeScoreVertices(skinOffsets);
     mesh.closedSeam?.forEach((first,last)=>{skinOffsets[last]=skinOffsets[first];});
   }
   const bounds=new Box3();
@@ -121,9 +177,12 @@ export function generateOrigami(state: DesignState) {
     p.centroid=center.toArray();
     p.explodeDir=center.setY(Math.max(10,center.y*.3)).normalize().toArray();
   }
-  const origamiCreases3D:OrigamiCrease3D[]=(skinOffsets.length ? patternEdges : edges).map(({a,b,kind}): OrigamiCrease3D => ({
+  const origamiCreases3D:OrigamiCrease3D[]=panelLines?.map(line => ({ ...line,
+    p1:new Vector3(...line.p1).add(shift).toArray(), p2:new Vector3(...line.p2).add(shift).toArray() })) ?? (skinOffsets.length ? patternEdges : edges).map(({a,b,kind}): OrigamiCrease3D => ({
     ...(skinOffsets.length && { offsets: [skinOffsets[a].toArray(), skinOffsets[b].toArray()] }),
     p1:mesh.folded[a].clone().add(shift).toArray(), p2:mesh.folded[b].clone().add(shift).toArray(), kind,
   }));
-  return {parts2D,parts3D,origamiCreases3D};
+  return {parts2D,parts3D,origamiCreases3D, ...(custom && { origamiSheetWidth:width })};
 }
+
+export { buildOrigamiAssembly as generateOrigami };

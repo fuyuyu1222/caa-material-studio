@@ -14,7 +14,7 @@ interface XRShareModalProps {
 
 export function XRShareModal({ open, designState, title, isImportedAsset, onClose }: XRShareModalProps) {
   const [customOrigin, setCustomOrigin] = useState('');
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>('');
   const [copied, setCopied] = useState(false);
 
   const shareUrl = useMemo(() => {
@@ -27,6 +27,7 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
   useEffect(() => {
     if (!open) return;
     let alive = true;
+    setQrDataUrl('');
     QRCode.toDataURL(shareUrl, {
       errorCorrectionLevel: 'M',
       margin: 2,
@@ -37,7 +38,7 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
         if (alive) setQrDataUrl(url);
       })
       .catch(() => {
-        if (alive) setQrDataUrl('');
+        if (alive) setQrDataUrl(null);
       });
     return () => {
       alive = false;
@@ -92,7 +93,7 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
               {qrDataUrl ? (
                 <img src={qrDataUrl} alt="Phase 2 XR 二维码" className="h-full w-full object-contain" />
               ) : (
-                <span className="text-xs text-swiss-muted">生成二维码中…</span>
+                <span className="text-xs text-swiss-muted">{qrDataUrl === null ? '图案数据较长，请复制分享链接。' : '生成二维码中…'}</span>
               )}
             </div>
 

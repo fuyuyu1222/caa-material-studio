@@ -162,6 +162,8 @@ export default function App() {
         (patch.surface?.type !== undefined ||
           patch.module !== undefined ||
           patch.origami?.pattern !== undefined ||
+          patch.origami?.sourceMode !== undefined ||
+          (patch.origami && 'customPattern' in patch.origami) ||
           patch.kerfBend?.pattern !== undefined ||
           patch.material?.id !== undefined ||
           patch.selfLock?.viewMode !== undefined)
@@ -182,7 +184,8 @@ export default function App() {
         const matName = MATERIAL_PRESETS[next.material.id]?.nameZh ?? next.material.id;
         if (next.module === 'origami') {
           const pattern = ORIGAMI_PATTERN_PRESETS.find(p => p.id === next.origami.pattern);
-          return { ...next, title: `${matName} · ${pattern?.nameZh ?? next.origami.pattern}` };
+          const imported = next.origami.sourceMode === 'custom' ? next.origami.customPattern : undefined;
+          return { ...next, title: `${matName} · ${imported?.name ?? pattern?.nameZh ?? next.origami.pattern}` };
         }
         if (next.module === 'kerfBend') {
           const kPattern = KERF_PATTERN_PRESETS.find(p => p.id === next.kerfBend.pattern);
@@ -333,7 +336,8 @@ export default function App() {
     try {
       localStorage.setItem(STORAGE_SNAPSHOTS_KEY, JSON.stringify(next));
     } catch {
-      // ignore storage errors
+      showToast('快照已保留在本次会话，浏览器存储空间不足或不可用。');
+      return;
     }
     showToast(`已保存版本快照：${snap.name}`);
   }, [designState, output.parts2D.length, output.stability.stabilityLevel, showToast, snapshots]);

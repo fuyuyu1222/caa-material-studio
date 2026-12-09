@@ -170,6 +170,119 @@ try {
     }
   }
   assert.equal(stats.cases, 90);
+  const { parseOrigamiFile, generateOrigamiTemplateSVG } = await vite.ssrLoadModule('/src/engine/origamiImport.ts');
+  const { encodePhase2ShareUrl, parseInitialStudioUrl } = await vite.ssrLoadModule('/src/xr/assetAdapter.ts');
+  const template = parseOrigamiFile('三浦.svg', generateOrigamiTemplateSVG());
+  assert(template.mountainCount > 0 && template.valleyCount > 0);
+  const border = '<rect class="st0" width="100" height="80"/>';
+  const svgDoc = body => '<svg width="100mm" height="80mm" viewBox="0 0 100 80">' +
+    '<style>.st0{stroke:#000}.st1{stroke:#f00}.st2{stroke:#00f;stroke-opacity:.6}</style>' + body + '</svg>';
+  const css = parseOrigamiFile('样图.svg',svgDoc(border +
+    '<line class="st1" x1="50" y1="0" x2="50" y2="80"/><line class="st2" x1="0" y1="25" x2="20" y2="25"/>'));
+  assert.deepEqual([css.origWidth,css.origHeight,css.mountainCount,css.valleyCount], [100,80,1,1]);
+  assert.equal(css.creases.find(c => c.kind === 'V').foldStrength,.6);
+  assert.throws(() => parseOrigamiFile('边框.svg',svgDoc(border)), /未识别.*山折.*谷折/);
+  const noBorder = parseOrigamiFile('无边框.svg',svgDoc(
+    '<path class="st1" d="M0 0L100 80"/><path class="st2" d="M100 0L0 80"/>'));
+  assert.deepEqual([noBorder.origWidth,noBorder.origHeight,noBorder.outerLoop.length], [100,80,4]);
+
+  const dxf = [0,'SECTION',2,'HEADER',9,'$INSUNITS',70,4,0,'ENDSEC',0,'SECTION',2,'TABLES',
+    0,'TABLE',2,'LAYER',70,3, ...[7,1,5].flatMap(i => [0,'LAYER',2,'Layer'+i,70,0,62,i,6,'CONTINUOUS']),
+    0,'ENDTAB',0,'ENDSEC',0,'SECTION',2,'ENTITIES',0,'LWPOLYLINE',8,'Layer7',90,4,70,1,
+    10,0,20,0,10,100,20,0,10,100,20,80,10,0,20,80,
+    ...[1,5].flatMap(i => [0,'LINE',8,'Layer'+i,62,256,10,i*10,20,0,11,i*10,21,80]),0,'ENDSEC',0,'EOF'];
+  const byLayer = parseOrigamiFile('图层.dxf',dxf.join('\r\n'));
+  assert.deepEqual([byLayer.origWidth,byLayer.origHeight,byLayer.mountainCount,byLayer.valleyCount],[100,80,1,1]);
+  const importedState = applyDesignPatch(base,{ module:'origami',origami:{ sourceMode:'custom', customPattern:template, customFoldAngle:115 } });
+  const restored = applyDesignPatch(base,JSON.parse(JSON.stringify(importedState)));
+  assert.deepEqual(restored.origami,importedState.origami);
+  const url = new URL(encodePhase2ShareUrl(restored,'https://example.test/'));
+  const previousWindow = globalThis.window;
+  try {
+    globalThis.window = { location:url };
+    assert.deepEqual(applyDesignPatch(base,parseInitialStudioUrl().statePatch).origami,restored.origami);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+  const cleared = applyDesignPatch(importedState,{ origami:{ customPattern:undefined } });
+  assert.equal(cleared.origami.customPattern,undefined);
+  const fallback = runDesignPipeline(cleared);
+  const presetOutput = runDesignPipeline({...cleared,origami:{...cleared.origami,sourceMode:'preset'}});
+  assert.deepEqual(fallback.parts2D,presetOutput.parts2D);
+  for (const out of [fallback,presetOutput]) {
+    out.parts3D.forEach(p => p.geometry.dispose());
+    out.baseSurfaceGeometry.dispose();
+  }
+  const presetSheets = stats.sheets;
+  let customCases = 0;
+  for (const customPattern of [template,css,noBorder,byLayer]) {
+    for (const hingeMode of ['scoreCrease','fingerJoint']) {
+      const thin = hingeMode === 'scoreCrease';
+      for (const foldProgress of [0,.5,1]) {
+        const state = applyDesignPatch(importedState,{ origami:{ customPattern,hingeMode,foldProgress,sheetWidth:customPattern.origWidth },
+          material:{id:thin ? 'cardboard' : 'basswood',thickness:thin ? .7 : 3} });
+        const out = runDesignPipeline(state);
+        try {
+          assert.deepEqual(out.controlHandles,[]);
+          assert.equal(out.parts3D.length,out.parts2D.length);
+          for (const p of out.parts3D) {
+            const pos = p.geometry.getAttribute('position');
+            assert(pos.count > 0 && pos.array.every(Number.isFinite));
+          }
+          assert.deepEqual(new Set(out.origamiCreases3D.map(c => c.kind)),new Set(['M','V']));
+          for (const c of out.origamiCreases3D) {
+            assert([...c.p1,...c.p2,...c.offsets.flat()].every(Number.isFinite));
+            assert(c.offsets.every(offset => Math.hypot(...offset) > 0));
+          }
+          if (customPattern === template) {
+            if (foldProgress > 0) assert(out.stability.boundingBoxMm[1] > 5);
+            assert.equal(out.parts2D.length,thin ? 1 : 12);
+            if (!thin) assert(out.parts2D.every(p => p.cutPolygons[0].length > 5));
+          }
+          if (thin) {
+            assert.deepEqual(out.parts2D[0].cutPolygons[0].slice(0,-1),customPattern.outerLoop);
+            assert.equal(out.parts2D[0].scoreLines.length,out.origamiCreases3D.length);
+          }
+          if (customPattern === css) {
+            // The blue interior mark is 20 mm long and survives both fabrication modes.
+            const scoreLength = out.parts2D.flatMap(p => p.scoreLines).reduce((n,l) => n+Math.hypot(l.x2-l.x1,l.y2-l.y1),0);
+            assert(Math.abs(scoreLength-(thin ? 100 : 20)) < 1e-6);
+            const blue = out.origamiCreases3D.filter(c => c.kind === 'V');
+            assert(Math.abs(blue.reduce((n,c) => n+Math.hypot(...c.p1.map((x,i) => x-c.p2[i])),0)-20)<1e-5);
+          }
+          for (const p of out.parts2D) checkContours(p.cutPolygons);
+          checkLayout(out.nestedLayout,out.parts2D,exportLayoutToDXF,exportLayoutToSVG);
+          if (foldProgress === 0) {
+            const html = renderToStaticMarkup(createElement(LeftControlRack,{state,output:out,viewport:{}}));
+            assert(html.includes(customPattern.name) && html.includes('折痕目标角') && html.includes('<details open'));
+            assert(!html.includes('折纸样式（8 种）') && !html.includes('板材高度'));
+            assert.equal(html.includes('拼齿数量'),!thin);
+          }
+          assert(out.assemblySteps.every(s => s.title.includes(customPattern.name) &&
+            s.description.includes('山折 '+customPattern.mountainCount+' · 谷折 '+customPattern.valleyCount) &&
+            s.description.includes(Math.round(foldProgress*100)+'%')));
+          customCases++;
+        } catch (cause) {
+          throw new Error([customPattern.name,hingeMode,foldProgress].join(' / '),{cause});
+        } finally {
+          out.parts3D.forEach(p => p.geometry.dispose());
+          out.baseSurfaceGeometry.dispose();
+        }
+      }
+    }
+  }
+  for (const [id,thickness] of [['polypropylene',.8],['acrylic',3]]) {
+    const state = applyDesignPatch(importedState,{ material:{id,thickness,bedWidth:80,bedHeight:50},
+      origami:{customPattern:css,sheetWidth:480,hingeMode:'auto'} });
+    const out = runDesignPipeline(state);
+    assert(out.origamiSheetWidth < 480);
+    checkLayout(out.nestedLayout,out.parts2D,exportLayoutToDXF,exportLayoutToSVG);
+    out.parts3D.forEach(p => p.geometry.dispose());
+    out.baseSurfaceGeometry.dispose();
+  }
+  stats.sheets = presetSheets;
+  console.log('PASS custom origami', { customCases, undersizedBeds:2 });
   console.log('PASS standalone origami', stats);
 } finally {
   await vite.close();

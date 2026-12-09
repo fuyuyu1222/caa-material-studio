@@ -1,11 +1,11 @@
 import type { ImportedVector2D, Point2D } from '../types/design';
-import { signedArea } from './geometry';
+import { signedArea } from './planarGraph';
 
-type Mat2D = [number, number, number, number, number, number]; // [a, b, c, d, e, f]
+export type Mat2D = [number, number, number, number, number, number]; // [a, b, c, d, e, f]
 
-const IDENTITY: Mat2D = [1, 0, 0, 1, 0, 0];
+export const IDENTITY: Mat2D = [1, 0, 0, 1, 0, 0];
 
-function mulMat(m1: Mat2D, m2: Mat2D): Mat2D {
+export function mulMat(m1: Mat2D, m2: Mat2D): Mat2D {
   return [
     m1[0] * m2[0] + m1[2] * m2[1],
     m1[1] * m2[0] + m1[3] * m2[1],
@@ -16,17 +16,17 @@ function mulMat(m1: Mat2D, m2: Mat2D): Mat2D {
   ];
 }
 
-function applyMat(m: Mat2D, p: Point2D): Point2D {
+export function applyMat(m: Mat2D, p: Point2D): Point2D {
   return {
     x: m[0] * p.x + m[2] * p.y + m[4],
     y: m[1] * p.x + m[3] * p.y + m[5],
   };
 }
 
-function parseSvgTransform(raw?: string): Mat2D {
+export function parseSvgTransform(raw?: string): Mat2D {
   if (!raw) return IDENTITY;
   let mat: Mat2D = [...IDENTITY];
-  const fnRe = /(matrix|translate|scale|rotate)\s*\(([^)]+)\)/gi;
+  const fnRe = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]+)\)/gi;
   let match: RegExpExecArray | null;
   while ((match = fnRe.exec(raw)) !== null) {
     const fn = match[1].toLowerCase();
@@ -42,6 +42,9 @@ function parseSvgTransform(raw?: string): Mat2D {
       next = [1, 0, 0, 1, nums[0], nums[1] ?? 0];
     } else if (fn === 'scale' && nums.length >= 1) {
       next = [nums[0], 0, 0, nums[1] ?? nums[0], 0, 0];
+    } else if ((fn === 'skewx' || fn === 'skewy') && nums.length) {
+      const tangent = Math.tan(nums[0] * Math.PI / 180);
+      next = fn === 'skewx' ? [1, 0, tangent, 1, 0, 0] : [1, tangent, 0, 1, 0, 0];
     } else if (fn === 'rotate' && nums.length >= 1) {
       const a = (nums[0] * Math.PI) / 180;
       const c = Math.cos(a);
@@ -257,188 +260,58 @@ function sampleSvgArc(
   return pts;
 }
 
-function parseSvgPathData(d: string): Point2D[][] {
-  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
-  if (!tokens) return [];
-
-  const loops: Point2D[][] = [];
-  let current: Point2D[] = [];
-  let cx = 0;
-  let cy = 0;
-  let sx = 0;
-  let sy = 0;
-  let lastCtrl: Point2D | null = null;
-  let lastCmd = '';
-  let idx = 0;
-
-  const nextNum = () => Number(tokens[idx++]);
-  const hasNum = () => idx < tokens.length && !/^[a-zA-Z]$/.test(tokens[idx]);
-
-  const flush = () => {
-    if (current.length >= 3) loops.push(current);
-    current = [];
-  };
-
-  let cmd = '';
-  while (idx < tokens.length) {
-    if (/^[a-zA-Z]$/.test(tokens[idx])) {
-      cmd = tokens[idx++];
-    }
-    const rel = cmd === cmd.toLowerCase();
-    const upper = cmd.toUpperCase();
-
-    if (upper === 'Z') {
-      cx = sx;
-      cy = sy;
-      flush();
-      lastCtrl = null;
-      lastCmd = upper;
+/** Keep open subpaths open. Z contributes the closing segment for line importers. */
+export function parseSvgPathData(d: string): Point2D[][] {
+  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g) ?? [];
+  const arity: Record<string, number> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7 };
+  const paths: Point2D[][] = [];
+  let path: Point2D[] = [], p = { x: 0, y: 0 }, start = p, control = p;
+  let command = '', previous = '', i = 0;
+  const flush = () => { if (path.length >= 2) paths.push(path); path = []; };
+  while (i < tokens.length) {
+    if (/^[a-z]$/i.test(tokens[i])) command = tokens[i++];
+    const op = command.toUpperCase(), relative = command !== op;
+    if (op === 'Z') {
+      path.push(start); flush(); p = start; previous = op; command = '';
       continue;
     }
-
-    if (upper === 'M') {
-      let first = true;
-      while (hasNum()) {
-        const nx = nextNum() + (rel ? cx : 0);
-        const ny = nextNum() + (rel ? cy : 0);
-        if (first) {
-          flush();
-          sx = nx;
-          sy = ny;
-          current = [{ x: nx, y: ny }];
-          first = false;
-        } else {
-          current.push({ x: nx, y: ny });
-        }
-        cx = nx;
-        cy = ny;
+    const count = arity[op];
+    if (!count || i + count > tokens.length) break;
+    const args = tokens.slice(i, i + count).map(Number);
+    if (!args.every(Number.isFinite)) break;
+    i += count;
+    const point = (offset: number) => ({
+      x: args[offset] + (relative ? p.x : 0), y: args[offset + 1] + (relative ? p.y : 0),
+    });
+    const reflected = () => ({ x: 2*p.x - control.x, y: 2*p.y - control.y });
+    let end = point(count - 2);
+    if (op === 'M') {
+      flush(); start = end; path = [start];
+      command = relative ? 'l' : 'L';
+    } else {
+      if (!path.length) path.push(p);
+      if (op === 'H') end = { x: args[0] + (relative ? p.x : 0), y: p.y };
+      if (op === 'V') end = { x: p.x, y: args[0] + (relative ? p.y : 0) };
+      if (op === 'C' || op === 'S') {
+        const first = op === 'C' ? point(0) : previous === 'C' || previous === 'S' ? reflected() : p;
+        control = point(count - 4);
+        path.push(...sampleCubic(p, first, control, end));
+      } else if (op === 'Q' || op === 'T') {
+        control = op === 'Q' ? point(0) : previous === 'Q' || previous === 'T' ? reflected() : p;
+        path.push(...sampleQuad(p, control, end));
+      } else if (op === 'A') {
+        path.push(...sampleSvgArc(p, args[0], args[1], args[2], args[3], args[4], end));
+      } else {
+        path.push(end);
       }
-      lastCtrl = null;
-      lastCmd = upper;
-      continue;
     }
-
-    if (upper === 'L') {
-      while (hasNum()) {
-        cx = nextNum() + (rel ? cx : 0);
-        cy = nextNum() + (rel ? cy : 0);
-        current.push({ x: cx, y: cy });
-      }
-      lastCtrl = null;
-      lastCmd = upper;
-      continue;
-    }
-
-    if (upper === 'H') {
-      while (hasNum()) {
-        cx = nextNum() + (rel ? cx : 0);
-        current.push({ x: cx, y: cy });
-      }
-      lastCtrl = null;
-      lastCmd = upper;
-      continue;
-    }
-
-    if (upper === 'V') {
-      while (hasNum()) {
-        cy = nextNum() + (rel ? cy : 0);
-        current.push({ x: cx, y: cy });
-      }
-      lastCtrl = null;
-      lastCmd = upper;
-      continue;
-    }
-
-    if (upper === 'C') {
-      while (hasNum()) {
-        const x1 = nextNum() + (rel ? cx : 0);
-        const y1 = nextNum() + (rel ? cy : 0);
-        const x2 = nextNum() + (rel ? cx : 0);
-        const y2 = nextNum() + (rel ? cy : 0);
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
-        current.push(...sampleCubic({ x: cx, y: cy }, { x: x1, y: y1 }, { x: x2, y: y2 }, { x, y }));
-        lastCtrl = { x: x2, y: y2 };
-        cx = x;
-        cy = y;
-      }
-      lastCmd = upper;
-      continue;
-    }
-
-    if (upper === 'S') {
-      while (hasNum()) {
-        const x1 = lastCmd === 'C' || lastCmd === 'S' ? 2 * cx - (lastCtrl?.x ?? cx) : cx;
-        const y1 = lastCmd === 'C' || lastCmd === 'S' ? 2 * cy - (lastCtrl?.y ?? cy) : cy;
-        const x2 = nextNum() + (rel ? cx : 0);
-        const y2 = nextNum() + (rel ? cy : 0);
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
-        current.push(...sampleCubic({ x: cx, y: cy }, { x: x1, y: y1 }, { x: x2, y: y2 }, { x, y }));
-        lastCtrl = { x: x2, y: y2 };
-        cx = x;
-        cy = y;
-        lastCmd = 'S';
-      }
-      continue;
-    }
-
-    if (upper === 'Q') {
-      while (hasNum()) {
-        const x1 = nextNum() + (rel ? cx : 0);
-        const y1 = nextNum() + (rel ? cy : 0);
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
-        current.push(...sampleQuad({ x: cx, y: cy }, { x: x1, y: y1 }, { x, y }));
-        lastCtrl = { x: x1, y: y1 };
-        cx = x;
-        cy = y;
-      }
-      lastCmd = upper;
-      continue;
-    }
-
-    if (upper === 'T') {
-      while (hasNum()) {
-        const x1 = lastCmd === 'Q' || lastCmd === 'T' ? 2 * cx - (lastCtrl?.x ?? cx) : cx;
-        const y1 = lastCmd === 'Q' || lastCmd === 'T' ? 2 * cy - (lastCtrl?.y ?? cy) : cy;
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
-        current.push(...sampleQuad({ x: cx, y: cy }, { x: x1, y: y1 }, { x, y }));
-        lastCtrl = { x: x1, y: y1 };
-        cx = x;
-        cy = y;
-        lastCmd = 'T';
-      }
-      continue;
-    }
-
-    if (upper === 'A') {
-      while (hasNum()) {
-        const rx = nextNum();
-        const ry = nextNum();
-        const rot = nextNum();
-        const largeArc = nextNum();
-        const sweep = nextNum();
-        const x = nextNum() + (rel ? cx : 0);
-        const y = nextNum() + (rel ? cy : 0);
-        current.push(...sampleSvgArc({ x: cx, y: cy }, rx, ry, rot, largeArc, sweep, { x, y }));
-        cx = x;
-        cy = y;
-      }
-      lastCtrl = null;
-      lastCmd = upper;
-      continue;
-    }
-
-    // Unknown command: skip one token to avoid infinite loop
-    idx++;
+    p = end; previous = op;
   }
   flush();
-  return loops;
+  return paths;
 }
 
-function parseLengthToMm(raw?: string): number | null {
+export function parseLengthToMm(raw?: string): number | null {
   if (!raw) return null;
   const m = raw.trim().match(/^([-+]?(?:\d+\.?\d*|\.\d+))\s*([a-z%]*)$/i);
   if (!m) return null;
@@ -454,7 +327,7 @@ function parseLengthToMm(raw?: string): number | null {
   return null;
 }
 
-function readAttrs(attrStr: string): Record<string, string> {
+export function readAttrs(attrStr: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   const re = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m: RegExpExecArray | null;
@@ -677,7 +550,7 @@ export function parseSVGToVector(content: string, name = 'imported.svg'): Import
 }
 
 /** Sample a DXF bulge segment between two consecutive polyline vertices. */
-function sampleDxfBulge(p0: Point2D, p1: Point2D, bulge: number): Point2D[] {
+export function sampleDxfBulge(p0: Point2D, p1: Point2D, bulge: number): Point2D[] {
   if (Math.abs(bulge) < 1e-5) return [p1];
   const dx = p1.x - p0.x;
   const dy = p1.y - p0.y;

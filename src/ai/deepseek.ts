@@ -1,9 +1,10 @@
 /// <reference types="vite/client" />
+import { normalizeOrigamiPattern } from '../engine/origamiImport';
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
 import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
-  ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
+  ImportedOrigami2D, ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
   Point2D, SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
 } from '../types/design';
 
@@ -149,6 +150,22 @@ function cleanImportedVector(input: unknown): ImportedVector2D | undefined {
   };
 }
 
+// Reuse normalized immutable patterns while sliding fold progress.
+const normalizedPatterns = new WeakMap<object, ImportedOrigami2D>();
+function cleanOrigamiPattern(input: unknown) {
+  const raw = record(input), known = normalizedPatterns.get(raw);
+  if (known) return known;
+  const outer = cleanPointLoop(raw.outerLoop);
+  if (!outer || !Array.isArray(raw.creases)) return;
+  const creases = raw.creases.filter(c => c && (c.kind === 'M' || c.kind === 'V'));
+  try {
+    const pattern = normalizeOrigamiPattern(typeof raw.name === 'string' ? raw.name : '导入图案',outer,creases);
+    normalizedPatterns.set(raw,pattern);
+    normalizedPatterns.set(pattern,pattern);
+    return pattern;
+  } catch { return undefined; }
+}
+
 // Walk the preset's known fields only. Preserve sparse patches for variant cards and later edits.
 function clean(input: unknown, shape: object, surfaceType: SurfaceType, section = ''): Record<string, unknown> {
   const data = record(input);
@@ -185,6 +202,12 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
       if (key === 'title' && value.trim()) result[key] = value.trim().slice(0, 120);
       else if (Array.isArray(rule) && (rule as readonly string[]).includes(value)) result[key] = value;
     }
+  }
+  if (section === 'origami') {
+    if (data.sourceMode === 'preset' || data.sourceMode === 'custom') result.sourceMode = data.sourceMode;
+    if (typeof data.customFoldAngle === 'number' && Number.isFinite(data.customFoldAngle))
+      result.customFoldAngle = Math.max(30,Math.min(165,data.customFoldAngle));
+    if (Object.prototype.hasOwnProperty.call(data,'customPattern')) result.customPattern = cleanOrigamiPattern(data.customPattern);
   }
   if (section === 'kerfBend' && data.customVector != null) {
     const vec = cleanImportedVector(data.customVector);
@@ -239,6 +262,8 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
   });
   const valid = merge(DEFAULT_DESIGN_STATE, safePatch(DEFAULT_DESIGN_STATE, base));
   const next = merge(valid, safePatch(valid, patch));
+  if (valid.origami.sourceMode === 'custom' && patch.origami?.pattern && !patch.origami.sourceMode && !patch.origami.customPattern)
+    next.origami.sourceMode = 'preset';
   next.origami.fingerTeeth |= 1;
   next.selfLock.joinMode = resolveSelfLockJoinMode(next.selfLock.pattern, next.selfLock.joinMode);
   return next;
@@ -252,6 +277,7 @@ const surfaceWords: [RegExp, SurfaceType][] = [
 const materialWords: [RegExp, MaterialId][] = [
   [/黄铜|brass/i, 'brass'], [/不锈钢|stainless/i, 'stainless'], [/铝|金属|alumin[iu]*m|metal/i, 'aluminum'],
   [/胡桃|薄木|木皮|walnut|veneer/i, 'walnut'], [/桦木|birch|plywood/i, 'birch'],
+  [/椴木|basswood/i, 'basswood'], [/聚丙烯|polypropylene/i, 'polypropylene'],
   [/卡纸|纸板|cardboard|cardstock/i, 'cardboard'], [/亚克力|acrylic|pmma/i, 'acrylic'],
 ];
 const baffleWords = /错位|叠鳞|人字插接|鳞片|鱼鳞|瓦片|斜插|shingle|scale|staggered|baffle/i;
@@ -578,7 +604,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

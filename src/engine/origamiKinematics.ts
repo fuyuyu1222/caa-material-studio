@@ -209,7 +209,7 @@ function radialPleats(c: OrigamiConfig, pod: boolean) {
 
 // Project a driven triangulation onto its bar lengths. Solve the damped
 // normal equations in edge space with matrix-free conjugate gradients.
-function projectBars(m: FoldMesh, planeNormals?: Vector3[]) {
+export function projectBars(m: FoldMesh, planeNormals?: Vector3[], tolerance?: number) {
   const bars: {a:number;b:number;l:number}[]=[];
   const keys=new Set<number>();
   for(const face of m.facets) for(let k=0;k<face.length;k++) {
@@ -234,12 +234,12 @@ function projectBars(m: FoldMesh, planeNormals?: Vector3[]) {
       const d=dirs[i].subVectors(m.folded[a],m.folded[b]), len=d.length();
       error[i]=l-len; max=Math.max(max,Math.abs(error[i])/l); d.divideScalar(len);
     });
-    if(max<(m.diagonals ? 1e-13 : 2e-11)) return;
+    if(max<(tolerance ?? (m.diagonals ? 1e-13 : 2e-11))) return;
     const damping=Math.max(planeNormals ? 1e-15 : 1e-10,Math.min(.015,max*.015));
     residual.set(error); direction.set(error); lambda.fill(0);
     let rr=dot(residual,residual);
-    const tolerance=rr*1e-14;
-    for(let k=0;k<Math.min(2*n,600) && rr>tolerance;k++) {
+    const residualTolerance=rr*1e-14;
+    for(let k=0;k<Math.min(2*n,600) && rr>residualTolerance;k++) {
       transpose(direction);
       bars.forEach(({a,b},i)=>{ product[i]=dirs[i].dot(move[a])-dirs[i].dot(move[b])+damping*direction[i]; });
       const alpha=rr/dot(direction,product);

@@ -5,13 +5,7 @@ export function bounded(value: number, low: number, high: number, fallback: numb
   return Math.max(low, Math.min(high, Number.isFinite(value) ? value : fallback));
 }
 
-export function signedArea(loop: Point2D[]) {
-  let twiceArea = 0;
-  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
-    twiceArea += loop[j].x * loop[i].y - loop[i].x * loop[j].y;
-  }
-  return twiceArea / 2;
-}
+export { signedArea } from './planarGraph';
 
 export function openLoop(loop: Point2D[]) {
   const first = loop[0], last = loop[loop.length - 1];

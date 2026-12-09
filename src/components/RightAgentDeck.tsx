@@ -127,7 +127,7 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
               <div className="flex flex-wrap gap-1 text-[11px]">
                 {[
                   s.state.module === 'origami'
-                    ? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh
+                    ? (s.state.origami.sourceMode === 'custom' ? s.state.origami.customPattern?.name : undefined) ?? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh
                     : s.state.module === 'kerfBend'
                       ? (KERF_PATTERN_PRESETS.find(p => p.id === s.state.kerfBend.pattern)?.nameZh ?? '整板')
                       : SURFACE_PRESETS.find(p => p.type === s.state.surface.type)?.nameZh ?? s.state.surface.type,

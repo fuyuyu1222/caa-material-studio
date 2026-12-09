@@ -823,8 +823,9 @@ export function Viewport3D({
     return box;
   }, [parts3D]);
   const stageSize = Math.max(isSelfLockUnit ? 180 : 300, ...stability.boundingBoxMm) * 3;
+  const importedPattern = state.origami.sourceMode === 'custom' ? state.origami.customPattern : undefined;
   const cameraResetKey = isOrigami
-    ? `origami:${state.origami.pattern}`
+    ? `origami:${importedPattern?.name ?? state.origami.pattern}`
     : isKerfBend
       ? `kerfBend:${state.kerfBend.sheetShape}:${state.kerfBend.customVector?.name ?? ''}`
       : `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
@@ -864,7 +865,7 @@ export function Viewport3D({
         <StudioPart
           key={part.id}
           part={part}
-          creases={isOrigami && activeHinge === 'scoreCrease' ? output.origamiCreases3D : undefined}
+          creases={isOrigami && activeHinge === 'scoreCrease' ? output.origamiCreases3D : isOrigami && importedPattern ? output.origamiCreases3D?.filter(c => c.partId === part.id) : undefined}
           kerfCuts={isKerfBend ? output.kerfCuts3D?.[part.id] : undefined}
           index={idx}
           step={isOrigami && activeHinge === 'scoreCrease' ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
@@ -1045,7 +1046,7 @@ export function Viewport3D({
           ) : (
             <>
               <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
-              {isOrigami && <><strong>{ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
+              {isOrigami && <><strong>{importedPattern?.name ?? ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
                 <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整板' : `厚材齿形拼插 · ${output.parts2D.length} 块`}</span></>}
               {isKerfBend && <><strong>{KERF_PATTERN_PRESETS.find(p => p.id === state.kerfBend.pattern)?.nameZh}</strong>
                 <span>{Math.max(1, state.kerfBend.zones.length)} 处切缝</span>

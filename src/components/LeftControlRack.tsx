@@ -15,6 +15,8 @@ import {
 } from '../data/presets';
 import { createDefaultKerfZone, resolveKerfSheetOutline, resolveKerfZones } from '../engine/kerfBend';
 import { placedLaserGeometry } from '../engine/nesting';
+import { generateOrigamiTemplateSVG, parseOrigamiFile } from '../engine/origamiImport';
+import { triggerDownload } from '../exporters/xrExport';
 import { parseVectorFile } from '../engine/vectorImport';
 import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode, type KerfBendZone, type ModuleType, type SurfaceType } from '../types/design';
 import type { LeftControlRackProps } from '../types/ui';
@@ -176,9 +178,114 @@ function PresetSelector<T extends string>({ label, presets, value, change }: {
   </fieldset>;
 }
 
-function OrigamiControls({ state, onPatchState }: Pick<LeftControlRackProps, 'state' | 'onPatchState'>) {
+function OrigamiFileGuide({ custom }: { custom: boolean }) {
+  const rows = [
+    ['外框切割', '#000000', '黑色 · ACI 7', 'BORDER / CUT / OUTLINE / 外框', '闭合外轮廓；省略时自动取折痕外接矩形。'],
+    ['山折 (M)', '#FF0000', '红色 · ACI 1', 'MOUNTAIN / M / 山折', '向上凸折，3D 预览为橙色折线。'],
+    ['谷折 (V)', '#0000FF', '蓝色 · ACI 5', 'VALLEY / V / 谷折', '向下凹折，3D 预览为青色折线。'],
+    ['忽略辅助层', '#888888', '绿 / 黄 / 灰', 'ENGRAVE / GUIDE / TEXT / 辅助', '标注与辅助线自动忽略，不参与折叠。'],
+  ];
+  const exportLayers = [
+    ['CUT', '#DC2626', '红 #DC2626 · ACI 1', '外框与指接齿全切'],
+    ['SCORE', '#2563EB', '蓝 #2563EB · ACI 5', '折痕半切或压痕线'],
+    ['ENGRAVE', '#15803D', '绿 #15803D · ACI 3', '编号与标注刻字'],
+    ['BED', '#6B7280', '灰 · ACI 8', '激光床面边界参考'],
+  ];
+  return <details key={String(custom)} open={custom} className="mt-3 rounded border border-swiss-line bg-white p-2.5 text-[11px] leading-relaxed">
+    <summary className="cursor-pointer font-semibold text-swiss-ink">文件图层颜色设置与导出说明</summary>
+    <h4 className="mt-2.5 text-[11px] font-bold text-swiss-ink">A. 折纸图案颜色与图层规范</h4>
+    <table className="mt-1.5 w-full border-collapse text-left text-[10.5px]">
+      <thead>
+        <tr className="text-[10px] text-swiss-muted">
+          <th className="pb-1 font-medium">颜色 / DXF 色号</th>
+          <th className="pb-1 font-medium">图层名称与用途</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([role, color, aci, layers, note]) => (
+          <tr key={role} className="border-t border-swiss-line align-top">
+            <td className="w-[104px] py-1.5 pr-1.5">
+              <span aria-hidden="true" className="mr-1 inline-block w-3.5 align-middle" style={{ borderTop: '3px solid ' + color }}/>
+              <span className="font-semibold text-swiss-ink">{role}</span>
+              <small className="mt-0.5 block font-mono text-[9.5px] text-swiss-muted">{aci}{role !== '忽略辅助层' && ' · ' + color}</small>
+            </td>
+            <td className="py-1.5 text-swiss-muted">
+              <code className="rounded bg-swiss-subtle px-1 py-0.5 text-[9.5px] text-swiss-ink">{layers}</code>
+              <span className="mt-0.5 block">{note}</span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+    <p className="mt-1.5 text-[10.5px] text-swiss-muted">识别优先级：线条颜色 &gt; 图层/分组名称。SVG 中可用 <code className="rounded bg-swiss-subtle px-1 text-[9.5px] text-swiss-ink">stroke-opacity</code>（0.1–1.0）微调单条折痕折角比例。</p>
+
+    <h4 className="mt-2.5 text-[11px] font-bold text-swiss-ink">B. 绘图软件导出要求</h4>
+    <div className="mt-1 space-y-1 text-[10.5px] text-swiss-muted">
+      <p><b className="text-swiss-ink">Illustrator / Inkscape (SVG)：</b>文档单位设为 <code className="rounded bg-swiss-subtle px-1 text-[9.5px]">mm</code>，纯描边无填充、实线；AI 导出时取消「响应式 (Responsive)」，保留内部 CSS 或演示属性。</p>
+      <p><b className="text-swiss-ink">Rhino / AutoCAD (DXF)：</b>模型单位设为毫米，导出 <code className="rounded bg-swiss-subtle px-1 text-[9.5px]">R12 / 2000</code> ASCII DXF，样条转为直线或多段线，颜色设为 ByLayer 或 ACI 7 / 1 / 5。</p>
+    </div>
+
+    <h4 className="mt-2.5 text-[11px] font-bold text-swiss-ink">C. 本工作台激光图纸导出图层说明</h4>
+    <p className="mt-1 text-[10.5px] text-swiss-muted">点击顶部导出 DXF / SVG 将生成 1:1 毫米比例加工文件：</p>
+    <ul className="mt-1 space-y-1 text-[10.5px] text-swiss-muted">
+      {exportLayers.map(([layer, color, spec, usage]) => (
+        <li key={layer} className="flex items-start gap-1.5">
+          <span aria-hidden="true" className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }}/>
+          <span><b className="font-mono text-swiss-ink">{layer}</b>（{spec}）· {usage}</span>
+        </li>
+      ))}
+    </ul>
+  </details>;
+}
+
+function OrigamiImportControls({ state, onPatchState }: Pick<LeftControlRackProps, 'state' | 'onPatchState'>) {
+  const input = useRef<HTMLInputElement>(null), request = useRef(0);
+  const [error,setError] = useState('');
+  const pattern = state.origami.customPattern, templateName = 'origami-miura-template.svg';
+  async function load(name: string, content: string | Promise<string>) {
+    const version = ++request.current;
+    setError('');
+    try {
+      const source = await content;
+      if (!input.current || request.current !== version) return;
+      const parsed = parseOrigamiFile(name, source);
+      onPatchState({ origami: {
+        sourceMode: 'custom',
+        customPattern: parsed,
+        sheetWidth: Math.round(Math.max(120, Math.min(480, parsed.origWidth))),
+      } });
+    } catch (cause) {
+      if (input.current && request.current === version) setError('导入失败。' + (cause instanceof Error ? cause.message : '请检查图案文件。'));
+    }
+  }
+  return <div className="mb-2 space-y-2">
+    <input ref={input} hidden type="file" accept=".svg,.dxf" onChange={e => {
+      const file = e.currentTarget.files?.[0];
+      e.currentTarget.value = '';
+      if (file) void load(file.name,file.text());
+    }}/>
+    <button type="button" className="w-full rounded bg-swiss-cobalt p-2 text-xs font-bold text-white" onClick={() => input.current?.click()}>导入 SVG / DXF 图案</button>
+    <div className="grid grid-cols-2 gap-1">
+      <button type="button" className={pill+idle} onClick={() => triggerDownload(generateOrigamiTemplateSVG(),templateName,'image/svg+xml')}>下载标准模板 (.svg)</button>
+      <button type="button" className={pill+idle} onClick={() => void load(templateName,generateOrigamiTemplateSVG())}>载入示例折纸</button>
+    </div>
+    {error && <p role="alert" className="rounded bg-red-50 p-2 text-xs text-red-800">{error}</p>}
+    {pattern && <div className="rounded border border-swiss-line bg-white p-2 text-xs">
+      <div className="flex justify-between gap-2"><strong className="break-all">{pattern.name}</strong>
+        <button type="button" className="shrink-0 text-swiss-cobalt" onClick={() => {
+          request.current++; setError(''); onPatchState({ origami:{ customPattern:undefined } });
+        }}>清除</button></div>
+      <p className="my-1">原始尺寸 {+pattern.origWidth.toFixed(2)} × {+pattern.origHeight.toFixed(2)} mm</p>
+      <span className="mr-1 rounded bg-orange-50 px-1.5 text-orange-800">山折 {pattern.mountainCount}</span>
+      <span className="rounded bg-teal-50 px-1.5 text-teal-800">谷折 {pattern.valleyCount}</span>
+    </div>}
+  </div>;
+}
+
+function OrigamiControls({ state, output, onPatchState }: Pick<LeftControlRackProps, 'state' | 'output' | 'onPatchState'>) {
   const { origami, material } = state;
   const { pattern } = origami;
+  const custom = origami.sourceMode === 'custom';
   const slider = slidersFor(origami, update => onPatchState({ origami: update }));
   const activeHinge = resolveOrigamiHingeMode(origami.hingeMode, material.thickness);
   const repeats: Record<typeof pattern, [number, number, number]> = {
@@ -187,11 +294,18 @@ function OrigamiControls({ state, onPatchState }: Pick<LeftControlRackProps, 'st
     glideChevron: [4, 16, 2], waterbomb: [4, 16, 2],
   };
   return <>
+    <div role="group" aria-label="折纹来源" className="mb-2 grid grid-cols-2 gap-1">
+      {(['preset','custom'] as const).map(mode => <button type="button" key={mode} aria-pressed={(origami.sourceMode ?? 'preset') === mode}
+        className={pill+((origami.sourceMode ?? 'preset') === mode ? selected : idle)}
+        onClick={() => onPatchState({origami:{ sourceMode:mode, ...(mode === 'custom' && {sheetWidth: Math.max(120,Math.min(480,origami.sheetWidth))}) }})}>{mode === 'preset' ? '预设折纹' : '导入图案'}</button>)}
+    </div>
+    {custom ? <OrigamiImportControls state={state} onPatchState={onPatchState}/> : <>
     <PresetSelector label="折纸样式（8 种）" presets={ORIGAMI_PATTERN_PRESETS} value={pattern}
       change={id => onPatchState({ origami: { pattern: id, ...ORIGAMI_PATTERN_PRESETS.find(p => p.id === id)?.defaults } })}/>
     {pattern === 'knifePleat' && <PresetSelector label="折叠扇翼变体（4 种）" presets={ORIGAMI_KNIFE_VARIANTS}
       value={origami.knifeVariant} change={knifeVariant => onPatchState({ origami: { knifeVariant } })}/>}
-    <PresetSelector label="折痕方式（折痕 / 拼插）" presets={ORIGAMI_HINGE_PRESETS} value={origami.hingeMode}
+    </>}
+    <PresetSelector label={custom ? '折痕工艺' : '折痕方式（折痕 / 拼插）'} presets={ORIGAMI_HINGE_PRESETS} value={origami.hingeMode}
       change={hingeMode => onPatchState({ origami: { hingeMode } })}/>
     <p role="status" className="mb-2 text-[10px] text-swiss-muted">{activeHinge === 'scoreCrease'
       ? '当前方式：薄材激光折痕（整张板材 · 导出折痕线）'
@@ -200,6 +314,13 @@ function OrigamiControls({ state, onPatchState }: Pick<LeftControlRackProps, 'st
       <h3 className="text-xs font-semibold">折纸参数</h3>
       <Slider label="折叠进度" value={Math.round(origami.foldProgress * 100)} min={0} max={100} step={1} unit="%"
         change={pct => onPatchState({ origami: { foldProgress: pct / 100 } })}/>
+      {custom ? <>
+        <Slider label="折痕目标角" value={origami.customFoldAngle ?? 115} min={30} max={165} step={1} unit="°"
+          change={customFoldAngle => onPatchState({ origami:{ customFoldAngle } })}/>
+        {slider('sheetWidth','展开宽度',120,480,1,' mm')}
+        {output.origamiSheetWidth !== undefined && output.origamiSheetWidth < origami.sheetWidth-1e-6 &&
+          <p role="status" className="text-[10px] text-swiss-muted">按床面等比缩放，实际展开宽度 {+output.origamiSheetWidth.toFixed(2)} mm。</p>}
+      </> : <>
       {pattern === 'vFoldSpan' && slider('pleatAngle', 'V 折角度', 55, 120, 1, '°')}
       {pattern === 'xFormSpan' && slider('pleatAngle', 'X 折角度', 55, 135, 1, '°')}
       {pattern === 'cylindricalV' && slider('pleatAngle', 'V 折角度', 55, 110, 1, '°')}
@@ -216,6 +337,7 @@ function OrigamiControls({ state, onPatchState }: Pick<LeftControlRackProps, 'st
       {pattern === 'knifePleat' && slider('curvature', '收口弧度', 0.2, 1, 0.05)}
       {slider('sheetWidth', '板材宽度', 120, 560, 10, ' mm')}
       {slider('sheetHeight', '板材高度', 80, 380, 10, ' mm')}
+      </>}
       <Slider label="板材厚度" value={material.thickness} min={.3} max={5} step={.1} unit=" mm"
         change={thickness => onPatchState({ material: { thickness } })}/>
       {activeHinge === 'fingerJoint' && <>
@@ -223,6 +345,7 @@ function OrigamiControls({ state, onPatchState }: Pick<LeftControlRackProps, 'st
         {slider('kerfTolerance', '槽宽余量', -.1, .4, .02, ' mm')}
       </>}
     </div>
+    <OrigamiFileGuide custom={custom}/>
   </>;
 }
 
@@ -759,7 +882,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
         </button>)}
       </div>
 
-      {module === 'origami' && <OrigamiControls state={state} onPatchState={onPatchState}/>}
+      {module === 'origami' && <OrigamiControls state={state} output={props.output} onPatchState={onPatchState}/>}
       {module === 'kerfBend' && <KerfBendControls state={state} output={props.output} onPatchState={onPatchState}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}

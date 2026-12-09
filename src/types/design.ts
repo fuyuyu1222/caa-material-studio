@@ -33,6 +33,8 @@ export type MaterialId =
   | 'brass'
   | 'stainless'
   | 'birch'
+  | 'basswood'
+  | 'polypropylene'
   | 'walnut'
   | 'cardboard'
   | 'acrylic';
@@ -174,9 +176,37 @@ export type OrigamiPattern = 'vFoldSpan' | 'xFormSpan' | 'cylindricalV' | 'knife
   | 'gatheredAccordion' | 'spiralPleat' | 'glideChevron' | 'waterbomb';
 export type OrigamiKnifeVariant = 'centerFan' | 'edgeSpiral' | 'bowtie' | 'edgeWave';
 export type OrigamiHingeMode = 'auto' | 'scoreCrease' | 'fingerJoint';
+export type OrigamiCreaseKind = 'M' | 'V';
+export type OrigamiSourceMode = 'preset' | 'custom';
+
+export interface ImportedOrigamiCrease {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: OrigamiCreaseKind;
+  /** Relative fold strength (0.1–1, default 1). */
+  foldStrength?: number;
+}
+
+export interface ImportedOrigami2D {
+  name: string;
+  /** CCW boundary in millimetres, with its lower-left bounds at the origin. */
+  outerLoop: Point2D[];
+  creases: ImportedOrigamiCrease[];
+  origWidth: number;
+  origHeight: number;
+  mountainCount: number;
+  valleyCount: number;
+}
 
 export interface OrigamiConfig {
   pattern: OrigamiPattern;
+  /** Omitted in older designs and in parametric preset patches. */
+  sourceMode?: OrigamiSourceMode;
+  customPattern?: ImportedOrigami2D;
+  /** Target dihedral angle for imported creases (30–165 degrees, default 115). */
+  customFoldAngle?: number;
   hingeMode: OrigamiHingeMode;
   /** 0 = flat sheet, 1 = fully folded. */
   foldProgress: number;
@@ -196,6 +226,7 @@ export interface OrigamiConfig {
 }
 
 export interface OrigamiCrease3D {
+  partId?: string;
   p1: [number, number, number];
   p2: [number, number, number];
   /** Displacements from neutral endpoints to the visible sheet skin. */
@@ -428,6 +459,7 @@ export interface ModuleTierSummary {
 
 export interface PipelineOutput {
   origamiCreases3D?: OrigamiCrease3D[];
+  origamiSheetWidth?: number;
   kerfCuts3D?: Record<string, KerfCutSegment3D[]>;
   kerfPhysics?: KerfPhysicsMetrics;
   interlockingGrid?: { xRows: number; zRows: number };
