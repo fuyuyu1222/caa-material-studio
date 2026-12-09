@@ -52,7 +52,7 @@ function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPart
   }
   if (state.module === 'kerfBend') {
     const patName = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern)?.nameZh ?? state.kerfBend.pattern;
-    return `${patName} · ${state.kerfBend.kerfRows} 排切缝 · 展弯 ${Math.round(state.kerfBend.bendProgress * 100)}%`;
+    return `${patName} · ${state.kerfBend.kerfRows} 排切缝 · 弯曲 ${Math.round(state.kerfBend.bendProgress * 100)}%`;
   }
   return undefined;
 }

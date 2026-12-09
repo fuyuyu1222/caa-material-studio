@@ -82,10 +82,10 @@ const WELCOME_MESSAGE: AgentMessage = {
   timestamp: Date.now(),
   engineSource: 'local',
   content:
-    '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选定「自锁模块 / 开槽互锁 / 切割折叠 / 条带编织 / 折纸成型 / 切缝弯木」及具体子结构。折纸与切缝弯木可直接调节折展/展弯进度。除折纸外均可选择「莫比乌斯环 / 环面拱门 / 双曲面」三大拓扑，并直接在 3D 视口拖动球形操控点自由塑形；也可以随时用自然语言和我共创方案。',
+    '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选结构方式「自锁拼片 / 开槽插接 / 切割折叠 / 条带编织 / 折纸成型 / 切缝弯板」；② 折纸与切缝弯板可直接拖动「折叠 / 弯曲」滑杆看平板变立体；③ 除折纸外都可以选「莫比乌斯环 / 圆环拱门 / 马鞍曲面」，还能在 3D 画面里直接拖动圆点调形，或者直接打字告诉我你的想法。',
   craftAdvice: [
-    '良渚激光切割提示：导出 DXF / SVG 已按 1:1 毫米比例自动分红（全切）、蓝（折痕）、绿（编号雕刻）三层。',
-    '拖动 3D 操控点后，站立承重检测与 2D 激光切割排版都会实时同步更新。',
+    '激光切割提示：导出的 DXF / SVG 已按 1:1 毫米分好红（切穿）、蓝（折痕）、绿（编号刻字）三层。',
+    '拖动 3D 圆点调形后，站立稳定性和 2D 切割图纸会实时同步更新。',
   ],
 };
 
@@ -170,23 +170,23 @@ export default function App() {
         const mName =
           next.module === 'selfLock'
             ? next.selfLock.viewMode === 'unit'
-              ? '自锁单模块原型'
-              : '自锁曲面壳体'
+              ? '自锁单片'
+              : '自锁拼片'
             : next.module === 'kirigami'
               ? '切割折叠'
               : next.module === 'interlocking'
-                ? '开槽互锁'
+                ? '开槽插接'
                 : next.module === 'kerfBend'
-                  ? '切缝弯木'
+                  ? '切缝弯板'
                   : '条带编织';
         const matName = MATERIAL_PRESETS[next.material.id]?.nameZh ?? next.material.id;
         if (next.module === 'origami') {
           const pattern = ORIGAMI_PATTERN_PRESETS.find(p => p.id === next.origami.pattern);
-          return { ...next, title: `${matName} · ${pattern?.nameZh ?? next.origami.pattern}折纸` };
+          return { ...next, title: `${matName} · ${pattern?.nameZh ?? next.origami.pattern}` };
         }
         if (next.module === 'kerfBend') {
           const kPattern = KERF_PATTERN_PRESETS.find(p => p.id === next.kerfBend.pattern);
-          return { ...next, title: `${sName} · ${matName}${kPattern?.nameZh ?? next.kerfBend.pattern}弯木` };
+          return { ...next, title: `${sName} · ${matName}${kPattern?.nameZh ?? next.kerfBend.pattern}` };
         }
         return {
           ...next,
@@ -221,7 +221,7 @@ export default function App() {
         controlPoints: createDefaultControlPoints(prev.surface.type),
       },
     }));
-    showToast('已重置所有操控点为初始拓扑形态');
+    showToast('已恢复默认曲面形状');
   }, [showToast]);
 
   const handleSelectRecipe = useCallback(

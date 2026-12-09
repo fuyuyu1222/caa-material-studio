@@ -24,7 +24,7 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '十字晶格切缝弯木拱门', '三爪弧拱自锁环面', '鳞片斜插桦木拱门', '波浪编织穿榫亚克力双曲面',
+  '十字切缝整板弯木拱门', '三爪拼片圆环拱门', '鱼鳞斜插桦木拱门', '波浪穿插亚克力马鞍',
   '莫比乌斯蜂巢切折', '对比3种结构方案',
 ].map(prompt => ({ label: prompt, prompt }));
 
@@ -181,7 +181,7 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
 
 const surfaceWords: [RegExp, SurfaceType][] = [
   [/莫比乌斯|莫比斯|m[öo]bius/i, 'mobius'],
-  [/环面|环拱|拱门|torus|toroidal|arch/i, 'torus'],
+  [/圆环|环面|环拱|拱门|torus|toroidal|arch/i, 'torus'],
   [/马鞍|双曲|鞍面|saddle|hyperbolic/i, 'saddle'],
 ];
 const materialWords: [RegExp, MaterialId][] = [
@@ -190,62 +190,62 @@ const materialWords: [RegExp, MaterialId][] = [
   [/卡纸|纸板|cardboard|cardstock/i, 'cardboard'], [/亚克力|acrylic|pmma/i, 'acrylic'],
 ];
 const baffleWords = /错位|叠鳞|人字插接|鳞片|鱼鳞|瓦片|斜插|shingle|scale|staggered|baffle/i;
-const waveTenonWords = /波浪编织|编织穿榫|龙骨穿榫|wave[\s-]*weave|波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
-const kerfModuleWords = /切缝弯木|弯木|晶格铰链|活页铰链|活页木|kerf[\s-]*bend|lattice[\s-]*hinge|living[\s-]*hinge/i;
+const waveTenonWords = /波浪穿插|波浪编织|编织穿榫|龙骨穿榫|wave[\s-]*weave|波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
+const kerfModuleWords = /切缝弯板|切缝弯木|弯板|弯木|晶格铰链|活页铰链|活页木|kerf[\s-]*bend|lattice[\s-]*hinge|living[\s-]*hinge/i;
 const kerfExplicitPatternWords: [RegExp, KerfPattern][] = [
-  [/直线晶格|straight[\s-]*lattice/i, 'straight'],
-  [/波浪晶格|wave[\s-]*lattice/i, 'wave'],
-  [/十字晶格|cross[\s-]*lattice/i, 'cross'],
-  [/圆角晶格|圆角切缝|fillet[\s-]*lattice/i, 'fillet'],
-  [/蜂巢晶格|beehive[\s-]*lattice|beehive/i, 'beehive'],
-  [/巴斯蒂安|bastian/i, 'bastian'],
+  [/直线切缝|直线晶格|straight[\s-]*lattice/i, 'straight'],
+  [/波浪切缝|波浪晶格|wave[\s-]*lattice/i, 'wave'],
+  [/十字切缝|十字晶格|cross[\s-]*lattice/i, 'cross'],
+  [/圆角水滴|圆角晶格|圆角切缝|fillet[\s-]*lattice/i, 'fillet'],
+  [/蜂巢切缝|蜂巢晶格|beehive[\s-]*lattice|beehive/i, 'beehive'],
+  [/三角切缝|巴斯蒂安|bastian/i, 'bastian'],
 ];
 const kerfContextualPatternWords: [RegExp, KerfPattern][] = [
   [/直线|straight/i, 'straight'],
   [/波浪|wave/i, 'wave'],
   [/十字|斜叉|cross/i, 'cross'],
-  [/圆角|梭形|fillet/i, 'fillet'],
+  [/圆角|水滴|梭形|fillet/i, 'fillet'],
   [/蜂巢|六角|beehive|hex/i, 'beehive'],
   [/巴斯蒂安|三角|bastian|triangle/i, 'bastian'],
 ];
 const foldWords: [RegExp, OrigamiPattern][] = [
-  [/环形\s*V|灯筒|cylindrical\s*v/i, 'cylindricalV'],
+  [/环形折筒|环形\s*V|灯筒|cylindrical\s*v/i, 'cylindricalV'],
   [/V\s*折|v[\s-]*fold/i, 'vFoldSpan'],
   [/X\s*折|Yoshimura|x[\s-]*form/i, 'xFormSpan'],
-  [/刀折|knife/i, 'knifePleat'],
-  [/风琴荚|收束风琴|gathered\s*(accordion|pod)/i, 'gatheredAccordion'],
-  [/螺旋斜折|spiral/i, 'spiralPleat'],
-  [/滑移波纹|glide/i, 'glideChevron'],
+  [/折叠扇翼|刀折|knife/i, 'knifePleat'],
+  [/风琴折囊|风琴荚|收束风琴|gathered\s*(accordion|pod)/i, 'gatheredAccordion'],
+  [/螺旋折带|螺旋斜折|spiral/i, 'spiralPleat'],
+  [/波纹折面|滑移波纹|glide/i, 'glideChevron'],
   [/水雷|waterbomb/i, 'waterbomb'],
 ];
 const origamiWords: [RegExp, SelfLockPattern][] = [
   [/折角|星冠|origami[\s-]*crown|crown[\s-]*origami|corner[\s-]*folded star/i, 'origamiCrown'],
-  [/星穹|折拱|星形折纸|origami[\s-]*star|star[\s-]*origami/i, 'origamiStar'],
+  [/星形折拱|星穹|折拱|星形折纸|origami[\s-]*star|star[\s-]*origami/i, 'origamiStar'],
 ];
 const moduleWords: [RegExp, ModuleType][] = [
   [kerfModuleWords, 'kerfBend'],
   [waveTenonWords, 'interlocking'], [baffleWords, 'interlocking'],
-  [/自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
-  [/互锁|肋片|华夫|斜交|菱格|interlock|waffle|diagrid/i, 'interlocking'],
+  [/自锁拼片|自锁|三爪|十字星|self.?lock|tripod|modular/i, 'selfLock'],
+  [/开槽插接|开槽互锁|互锁|插接|肋片|华夫|十字格栅|斜交|菱格|interlock|waffle|diagrid/i, 'interlocking'],
   [/编织|斜纹|平纹|weav|twill|bias/i, 'weaving'],
   [/折纸|origami|pleat/i, 'origami'],
   [/切割折叠|切折|折面|蜂巢|拉花|百叶|镂空|kirigami/i, 'kirigami'],
 ];
 const moduleNames: Record<ModuleType, string> = {
   kirigami: '切割折叠',
-  interlocking: '开槽互锁',
+  interlocking: '开槽插接',
   weaving: '条带编织',
-  origami: '折纸',
-  selfLock: '自锁模块',
-  kerfBend: '切缝弯木',
+  origami: '折纸成型',
+  selfLock: '自锁拼片',
+  kerfBend: '切缝弯板',
 };
 const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|variant|inspir|alternatives/i;
 
 function proposals(patch: Patch): DesignVariantProposal[] {
   return [
     {
-      name: '十字晶格整板弯木',
-      tagline: '一整块木板激光切出高柔韧斜十字晶格，随曲率自适应加密，平板直弯成拱。',
+      name: '十字切缝整板弯木',
+      tagline: '一整块板激光切出柔韧十字切缝，弯处自动加密，平板直接弯成拱形。',
       patch: {
         ...patch,
         module: 'kerfBend',
@@ -253,8 +253,8 @@ function proposals(patch: Patch): DesignVariantProposal[] {
       },
     },
     {
-      name: '三爪自锁壳',
-      tagline: '三爪弧拱独立片材卡槽自锁，按 4 档标准尺寸直接连片咬合成形。',
+      name: '三爪自锁拼片',
+      tagline: '三爪单片靠卡槽直接互锁，按 4 种标准尺寸拼成完整曲面。',
       patch: {
         ...patch,
         module: 'selfLock',
@@ -262,8 +262,8 @@ function proposals(patch: Patch): DesignVariantProposal[] {
       },
     },
     {
-      name: '斜交华夫格',
-      tagline: '45° 斜交华夫格肋片对插，侧光下形成密集菱形光影渐变。',
+      name: '斜交菱格插接',
+      tagline: '45° 斜交板条互相插接，侧光下有丰富的菱形镂空光影。',
       patch: {
         ...patch,
         module: 'interlocking',
@@ -291,7 +291,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   if (/加宽|拓宽|widen/i.test(prompt.replace(/加宽底座|widen (the )?base/gi, ''))) { surface.widthRatio = s.widthRatio + 0.12; edits.push('加宽曲面'); }
   if (/收窄|变窄|narrow/i.test(prompt)) { surface.widthRatio = s.widthRatio - 0.12; edits.push('收窄曲面'); }
   if (/扭转|twist/i.test(prompt)) { surface.twist = s.twist + (s.type === 'mobius' ? 1 : 0.25); edits.push('增加扭转'); }
-  if (/加大波浪|增加起伏|increase wave/i.test(prompt)) { surface.waveAmp = s.waveAmp + 0.2; edits.push('加大波幅'); }
+  if (/加大波浪|增加起伏|increase wave/i.test(prompt)) { surface.waveAmp = s.waveAmp + 0.2; edits.push('加大起伏'); }
   const reinforce = /稳固|加固|更稳|加宽底座|稳定些|reinforce|sturdier|more stable|widen (the )?base/i.test(prompt);
   if (reinforce) {
     surface.baseFlare = s.baseFlare + 0.18;
@@ -305,7 +305,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const fold = foldWords.find(([re]) => re.test(structurePrompt))?.[1];
   const explicitKerfPattern = kerfExplicitPatternWords.find(([re]) => re.test(structurePrompt))?.[1];
   const explicitKerfModule = kerfModuleWords.test(structurePrompt) || Boolean(explicitKerfPattern);
-  const hingeMode = /齿状榫卯|齿榫|finger[\s-]*joint/i.test(prompt) ? 'fingerJoint'
+  const hingeMode = /齿形拼插|齿状榫卯|齿榫|finger[\s-]*joint/i.test(prompt) ? 'fingerJoint'
     : /激光折痕|压痕/i.test(prompt) ? 'scoreCrease' : undefined;
   const module = fold ? 'origami'
     : origami ? 'selfLock'
@@ -336,19 +336,19 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     }
     if (/整板|一整块|一块板|单片|single[\s-]*sheet/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, stripCount: 1 };
-      edits.push('整板切缝');
-    } else if (/分片|分条|多条|花瓣|strips/i.test(prompt)) {
+      edits.push('一整块板');
+    } else if (/分片|分条|多片|多条|花瓣|strips/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, stripCount: Math.max(2, state.kerfBend.stripCount === 1 ? 4 : state.kerfBend.stripCount) };
-      edits.push('多条分片');
+      edits.push('多片拼接');
     }
-    if (/曲率自适应|自适应加密|curvature[\s-]*adaptive/i.test(prompt)) {
+    if (/弯处加密|曲率自适应|自适应加密|curvature[\s-]*adaptive/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, curvatureAdaptive: 0.75 };
-      edits.push('开启曲率自适应加密');
+      edits.push('开启弯处加密');
     }
     if (/展开|摊平|平铺|flatten|unroll/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, bendProgress: 0 };
       edits.push('展开为平板');
-    } else if (/弯折|合拢|弯曲成形|bend/i.test(prompt) && !/切缝弯木|弯木|kerf[\s-]*bend/i.test(prompt)) {
+    } else if (/弯折|合拢|弯曲成形|bend/i.test(prompt) && !/切缝弯板|切缝弯木|弯板|弯木|kerf[\s-]*bend/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, bendProgress: 1 };
       edits.push('弯折成形');
     }
@@ -361,7 +361,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   // Sub-pattern recognition for all modules
   const selfPattern: SelfLockPattern | undefined = origami ?? (
     /三爪|弧拱|tripod/i.test(prompt) ? 'tripodShell'
-      : /十字|星环|cross/i.test(prompt) ? 'crossLattice' : undefined);
+      : /十字(?!格栅)|星环|cross/i.test(prompt) ? 'crossLattice' : undefined);
   if (selfPattern && module !== 'origami' && active !== 'kerfBend') {
     patch.module = 'selfLock';
     patch.selfLock = { ...patch.selfLock, pattern: selfPattern };
@@ -373,10 +373,10 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       patch.selfLock = { ...patch.selfLock, invertFold: !normalFold };
       edits.push(normalFold ? '正折' : '反折');
     }
-    if (/单模块|单个模块|只看单个|single unit/i.test(prompt)) {
+    if (/调单片|单模块|单个模块|只看单个|single unit/i.test(prompt)) {
       patch.selfLock = { ...patch.selfLock, viewMode: 'unit' };
-      edits.push('单模块造型');
-    } else if (preset || /曲面构成|生成曲面|铺满|搭成曲面|surface/i.test(prompt)) {
+      edits.push('调单片');
+    } else if (preset || /拼曲面|曲面构成|生成曲面|铺满|搭成曲面|surface/i.test(prompt)) {
       patch.selfLock = { ...patch.selfLock, viewMode: 'surface' };
     }
   }
@@ -385,7 +385,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     waveTenonWords.test(structurePrompt) ? 'waveTenon'
       : baffleWords.test(structurePrompt) ? 'staggeredBaffle'
       : /斜交|菱格|diagrid/i.test(prompt) ? 'diagrid'
-      : /华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
+      : /十字格栅|华夫|正交|waffle/i.test(prompt) ? 'waffle' : undefined;
   if (interPattern && !origami && module !== 'origami' && active !== 'kerfBend') {
     patch.module = 'interlocking';
     patch.interlocking = { ...patch.interlocking, pattern: interPattern };
@@ -396,7 +396,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     /拉花|切缝|slit|auxetic/i.test(prompt) ? 'slitLattice'
       : /蜂巢|六角|hex/i.test(prompt) ? 'hexCell'
         : /百叶|折翼|chevron|louver/i.test(prompt) ? 'chevron'
-          : /菱形窗|diamond/i.test(prompt) ? 'diamond' : undefined;
+          : /菱形开孔|菱形窗|diamond/i.test(prompt) ? 'diamond' : undefined;
   if (kiriPattern && !origami && module !== 'origami' && active !== 'kerfBend') {
     patch.module = 'kirigami';
     patch.kirigami = { ...patch.kirigami, cutoutPattern: kiriPattern };
@@ -408,7 +408,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       : /绳索|绑扎|穿绳|缝合|cord|lace/i.test(prompt) ? 'cord'
       : /铆钉|鸡眼|气眼|rivet/i.test(prompt) ? 'rivet' : undefined;
     if (joinModule === 'selfLock') {
-      const requested = fastener ?? (/开槽自锁|穿插自锁|slot/i.test(prompt) ? 'slot' : undefined);
+      const requested = fastener ?? (/卡槽互锁|开槽自锁|穿插自锁|slot/i.test(prompt) ? 'slot' : undefined);
       if (requested) {
         const effectivePattern = patch.selfLock?.pattern ?? state.selfLock.pattern;
         const pattern = requested === 'pinch' && !selfPattern && !isOrigamiPattern(effectivePattern)
@@ -419,7 +419,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
       }
     } else {
       const joinMode = fastener ?? (/插舌|卡槽自锁|tabSlot/i.test(prompt) ? 'tabSlot'
-        : /胶粘|折耳|glueTab/i.test(prompt) ? 'glueTab' : undefined);
+        : /胶水粘边|胶粘|折耳|glueTab/i.test(prompt) ? 'glueTab' : undefined);
       if (joinMode) { patch.kirigami = { ...patch.kirigami, joinMode }; edits.push(joinMode); }
     }
   }
@@ -434,7 +434,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     edits.push('放大折片间的透光孔');
   }
   const weavePattern = /斜纹|twill/i.test(prompt) ? 'twill' : /平纹|plain/i.test(prompt) ? 'plain'
-    : /45°|斜编|bias/i.test(prompt) ? 'bias' : undefined;
+    : /斜向编织|45°|斜编|bias/i.test(prompt) ? 'bias' : undefined;
   if (weavePattern && active !== 'kerfBend') patch.weaving = { ...patch.weaving, pattern: weavePattern };
 
   const id = materialWords.find(([re]) => re.test(prompt.replace(/金属夹扣/g, '')))?.[1];
@@ -450,29 +450,29 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const craftAdvice = [material.laserNotes];
   if (active === 'origami') {
     const mode = resolveOrigamiHingeMode(patch.origami?.hingeMode ?? state.origami.hingeMode, patch.material?.thickness ?? state.material.thickness);
-    craftAdvice.push(mode === 'scoreCrease' ? '先用边料试刻，再按橙色山折与绿色谷折预压。' : '先试切一对互补齿榫，确认松紧和二面角再组装。');
+    craftAdvice.push(mode === 'scoreCrease' ? '先用边角料试刻，再按橙色山折与绿色谷折预折。' : '先试切一对齿形拼插，确认松紧再组装。');
   } else if (active === 'kerfBend') {
-    craftAdvice.push('切缝弯木依赖木条扭转（Torsion）：切割时木纹方向应平行于切缝线，高曲率区可开启曲率自适应或切换十字晶格。');
-  } else if (reinforce) craftAdvice.push('改动后再看重心投影与支撑边界的距离，也可直接在 3D 视口拖动操控点塑形。');
+    craftAdvice.push('切缝弯板时木纹尽量与切缝平行；弯得比较急的地方，可以调高「弯处加密」或改用「十字切缝」。');
+  } else if (reinforce) craftAdvice.push('改动后再看看底部支撑是否稳定，也可以直接在 3D 画面里拖圆点调形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
   if (comparison.test(prompt)) return {
-    reply: '在同一张母曲面上比较三种代表结构：十字晶格切缝弯木、三爪自锁单元与 45° 斜交华夫格。点选卡片即可实时试做。',
+    reply: '在同一形状下对比三种典型做法：十字切缝整板弯木、三爪自锁拼片、斜交菱格插接。点卡片即可直接切换。',
     craftAdvice, variants: proposals(safe), engineSource: 'local',
   };
   const summary = edits.join('、');
   return {
     reply: active === 'origami'
-      ? `当前采用${summary || '折纸成型'}。可调节折展进度查看折面与接缝。`
+      ? `当前使用${summary || '折纸成型'}。可拖动「折叠进度」查看展开和折叠效果。`
       : active === 'kerfBend'
-        ? `当前采用${summary || '切缝弯木'}。可调节「展弯进度」预览从 2D 激光板材到 3D 曲面的连续弯折，或在 3D 视口拖动操控点塑形。`
+        ? `当前使用${summary || '切缝弯板'}。可拖动「弯曲程度」看平板怎么一步步弯成立体，或在 3D 里拖圆点调形。`
         : edits.length
-          ? `这版采用${summary}。你也可以在 3D 视口里直接拖动操控点微调曲面轮廓。`
-          : `当前采用${moduleNames[active]}。${stability.verdictZh} 想先调整结构还是拖动操控点微调拓扑形态？`,
+          ? `已切换为${summary}。你也可以在 3D 画面里直接拖圆点微调形状。`
+          : `当前使用${moduleNames[active]}。${stability.verdictZh} 想换一种结构，还是直接拖圆点调形？`,
     craftAdvice, engineSource: 'local', ...(Object.keys(safe).length && { patch: safe, appliedSummary: summary }),
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计导师。用自然中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体工艺建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。区分已有稳定性测量与设计预期。切缝弯木（kerfBend）提供 straight/wave/cross/fillet/beehive/bastian 六种晶格铰链并支持曲率自适应密度。自锁连接方式按结构限定。tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持一整块板弯曲与弯处加密。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

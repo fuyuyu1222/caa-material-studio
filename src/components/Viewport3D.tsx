@@ -892,12 +892,12 @@ export function Viewport3D({
         <button type="button" aria-pressed={isSelfLockUnit}
           onClick={() => onPatchState({ selfLock: { viewMode: 'unit' } })}
           className={'rounded px-2.5 py-1 font-semibold transition-colors ' + (isSelfLockUnit ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
-          ① 单模块造型
+          ① 调单片
         </button>
         <button type="button" aria-pressed={!isSelfLockUnit}
           onClick={() => onPatchState({ selfLock: { viewMode: 'surface' } })}
           className={'rounded px-2.5 py-1 font-semibold transition-colors ' + (!isSelfLockUnit ? 'bg-swiss-cobalt text-white' : 'text-swiss-muted hover:bg-swiss-subtle')}>
-          ② 曲面构成
+          ② 拼曲面
         </button>
       </div>
     )}
@@ -917,11 +917,11 @@ export function Viewport3D({
           <span className="text-swiss-muted">
             {draggingCp
               ? draggingCp.axis === 'free'
-                ? `自由拖动 ${draggingCp.id} 中…`
-                : `沿 ${draggingCp.axis.toUpperCase()} 轴微调 ${draggingCp.id} 中…`
+                ? `拖动 ${draggingCp.id} 中…`
+                : `沿 ${draggingCp.axis.toUpperCase()} 轴调 ${draggingCp.id} 中…`
               : selectedCpId
-                ? `已选 ${selectedCpId}：拖红 X / 绿 Y / 蓝 Z 操控轴精调`
-                : '点击 3D 控制点展开 XYZ 操控轴'}
+                ? `已选 ${selectedCpId}：拖红 X / 绿 Y / 蓝 Z 轴微调`
+                : '点蓝球拖动调形'}
           </span>
           {hasDeformation && (
             <button type="button" onClick={onResetControlPoints}
@@ -968,11 +968,11 @@ export function Viewport3D({
           <label className="flex shrink-0 items-center gap-1.5">
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
               <Ruler size={12} className="shrink-0 text-swiss-cobalt" />
-              {isOrigami ? '折展' : isKerfBend ? '展弯' : '整体尺寸'}
+              {isOrigami ? '折叠' : isKerfBend ? '弯曲' : '整体大小'}
             </span>
             <input
               type="range"
-              aria-label={isOrigami ? '折展' : isKerfBend ? '展弯' : '整体尺寸'}
+              aria-label={isOrigami ? '折叠' : isKerfBend ? '弯曲' : '整体大小'}
               className="swiss-slider !w-20 shrink-0"
               min={isOrigami || isKerfBend ? 0 : 180}
               max={isOrigami || isKerfBend ? 100 : 450}
@@ -1029,20 +1029,20 @@ export function Viewport3D({
           {isSelfLockUnit ? (
             <>
               <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
-              <strong>单模块原型打样</strong>
+              <strong>单片调形模式</strong>
               <span className="border-l border-swiss-line pl-2 font-mono">
                 {{
                   slot: `槽宽 ${Math.max(0.01, state.material.thickness + state.selfLock.kerfTolerance).toFixed(2)} mm`,
-                  pinch: '金属夹扣 · 折边对位', cord: '绳索绑扎 · 边缘穿孔', rivet: '黄铜铆钉 · 折边铆孔',
+                  pinch: '金属夹扣 · 折边对位', cord: '绳索绑扎 · 边缘穿孔', rivet: '铆钉固定 · 折边铆孔',
                 }[resolveSelfLockJoinMode(state.selfLock.pattern, state.selfLock.joinMode)]}
               </span>
-              <span className="text-swiss-muted">调好单件参数后点击「② 曲面构成」自动互锁成面</span>
+              <span className="text-swiss-muted">调好单片后点击「② 拼曲面」生成整体曲面</span>
             </>
           ) : (
             <>
               <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
               {isOrigami && <><strong>{ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
-                <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整张片材' : `厚材齿状榫卯 · ${output.parts2D.length} 块折板`}</span></>}
+                <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整板' : `厚材齿形拼插 · ${output.parts2D.length} 块`}</span></>}
               {isKerfBend && <><strong>{KERF_PATTERN_PRESETS.find(p => p.id === state.kerfBend.pattern)?.nameZh}</strong>
                 {output.kerfPhysics && <span className="font-mono text-swiss-muted">R≥{Math.round(output.kerfPhysics.achievableRadiusMm)}mm</span>}</>}
               <strong>{stability.verdictZh}</strong>

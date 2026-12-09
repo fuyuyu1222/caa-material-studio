@@ -112,10 +112,10 @@ try {
             assert.equal(resolveOrigamiHingeMode(state.origami.hingeMode, thickness), thin ? 'scoreCrease' : 'fingerJoint');
             if (foldProgress === 0) {
               const rack = renderToStaticMarkup(createElement(LeftControlRack, { state, output: out, viewport: {} }));
-              assert(!rack.includes('曲面构成与操控点'));
-              assert(rack.includes('折展进度 Fold Progress'));
-              assert.equal(rack.includes('榫齿数 Teeth'), !thin);
-              assert.equal(rack.includes('刀折形态变体（4 种）'), preset.id === 'knifePleat');
+              assert(!rack.includes('曲面形状与调形'));
+              assert(rack.includes('折叠进度'));
+              assert.equal(rack.includes('拼齿数量'), !thin);
+              assert.equal(rack.includes('折叠扇翼变体（4 种）'), preset.id === 'knifePleat');
               for (const p of presets) assert(rack.includes(p.nameEn));
             }
             if (thin) {

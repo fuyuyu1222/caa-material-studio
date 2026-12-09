@@ -57,7 +57,7 @@ export function TopInstrumentBar(props: TopInstrumentBarProps) {
       </div>
 
       <label className="flex items-center gap-2 text-xs">
-        <span className="font-semibold">工作坊案例预设</span>
+        <span className="font-semibold">快速案例</span>
         <select className="h-8 max-w-44 rounded border border-swiss-line bg-white px-2" value=""
           onChange={event => {
             const recipe = WORKSHOP_RECIPES.find(item => item.title === event.target.value);
@@ -75,8 +75,8 @@ export function TopInstrumentBar(props: TopInstrumentBarProps) {
             DeepSeek · {statusLabel}
           </button>
         )}
-        <button type="button" onClick={props.onOpenBlueprint} className={secondary} title="打开 1:1 激光切割展开图">
-          2D 蓝图 ({props.output.parts2D.length})
+        <button type="button" onClick={props.onOpenBlueprint} className={secondary} title="打开 1:1 激光切割图纸">
+          切割图纸 ({props.output.parts2D.length})
         </button>
         <button type="button" onClick={props.onExportDXF} className={button + ' border-swiss-cobalt bg-swiss-cobalt text-white hover:bg-swiss-cobaltHover'}>DXF</button>
         <button type="button" onClick={props.onExportSVG} className={secondary}>SVG</button>

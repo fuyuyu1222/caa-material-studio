@@ -7,7 +7,7 @@ import type { RightAgentDeckProps } from '../types/ui';
 
 const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-swiss-cobaltHover';
 const outline = 'rounded-md border border-swiss-line bg-white px-2 py-1.5 text-xs hover:border-swiss-lineStrong hover:bg-swiss-subtle';
-const moduleNames = { kirigami: '切割折叠', interlocking: '开槽互锁', weaving: '条带编织', selfLock: '自锁模块', origami: '折纸成型', kerfBend: '切缝弯木' };
+const moduleNames = { kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
 const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
 const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
 
@@ -17,7 +17,7 @@ function MessageCard({ message, apply }: { message: AgentMessage; apply: (v: Des
     <article className={'space-y-2 rounded-lg p-3 text-[13px] leading-relaxed ' + (assistant
       ? 'border border-swiss-line bg-white' : 'ml-8 bg-swiss-cobaltSoft')}>
       <div className="text-[10px] font-semibold tracking-wide text-swiss-muted">
-        {assistant ? (message.engineSource === 'local' ? '离线助手' : '材料智能体') : '你'}
+        {assistant ? (message.engineSource === 'local' ? '离线助手' : 'AI 助手') : '你'}
       </div>
       <p className="whitespace-pre-wrap break-words">{message.content}</p>
       {assistant && message.appliedSummary && (
@@ -27,7 +27,7 @@ function MessageCard({ message, apply }: { message: AgentMessage; apply: (v: Des
       )}
       {assistant && !!message.craftAdvice?.length && (
         <details className="rounded border border-amber-200 bg-amber-50/60 px-2 py-1.5 text-xs leading-relaxed">
-          <summary className="cursor-pointer font-medium text-amber-900">工艺导师建议</summary>
+          <summary className="cursor-pointer font-medium text-amber-900">制作建议</summary>
           <ul className="mt-1 list-disc space-y-1 pl-4">{message.craftAdvice.map((tip, i) => <li key={i}>{tip}</li>)}</ul>
         </details>
       )}
@@ -66,25 +66,25 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
   }
 
   return (
-    <aside aria-label="DeepSeek 材料智能体" className="flex h-full min-h-0 w-[340px] max-w-full shrink-0 flex-col overflow-hidden border-l border-swiss-line bg-swiss-paper font-sans text-swiss-ink">
+    <aside aria-label="AI 设计助手" className="flex h-full min-h-0 w-[340px] max-w-full shrink-0 flex-col overflow-hidden border-l border-swiss-line bg-swiss-paper font-sans text-swiss-ink">
       <header className="shrink-0 border-b border-swiss-line px-4 pt-4">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-lg font-semibold tracking-tight">DeepSeek 材料智能体</h2>
-            <p className="mt-0.5 font-mono text-[9px] tracking-[.16em] text-swiss-muted">AI CO-CREATION AGENT</p>
+            <h2 className="text-lg font-semibold tracking-tight">AI 设计助手</h2>
+            <p className="mt-0.5 font-mono text-[9px] tracking-[.16em] text-swiss-muted">AI DESIGN ASSISTANT</p>
           </div>
           <button onClick={props.onOpenDeepSeekSettings} title="打开 DeepSeek 设置" className="flex items-center gap-1 rounded-full border border-swiss-line bg-white px-2 py-1 text-[10px] hover:border-swiss-cobalt">
-            <Settings2 size={12} className="text-swiss-cobalt" />{live ? 'DeepSeek Live' : '离线规则引擎'}
+            <Settings2 size={12} className="text-swiss-cobalt" />{live ? 'DeepSeek 在线' : '离线模式'}
           </button>
         </div>
-        <nav aria-label="智能体面板" className="mt-3 flex items-center justify-between gap-2 text-xs">
+        <nav aria-label="助手面板" className="mt-3 flex items-center justify-between gap-2 text-xs">
           {(['chat', 'snapshots'] as const).map(item => (
             <button key={item} aria-pressed={tab === item} onClick={() => setTab(item)}
               className={'border-b-2 py-2.5 ' + (tab === item ? 'border-swiss-cobalt font-semibold text-swiss-cobalt' : 'border-transparent text-swiss-muted')}>
-              {item === 'chat' ? '智能体对话 / Chat' : `版本快照 / Snapshots (${snapshots.length})`}
+              {item === 'chat' ? '对话' : `历史记录 (${snapshots.length})`}
             </button>
           ))}
-          <button onClick={props.onSaveSnapshot} className="flex items-center gap-1 whitespace-nowrap text-swiss-muted hover:text-swiss-cobalt"><BookmarkPlus size={13} />存快照</button>
+          <button onClick={props.onSaveSnapshot} className="flex items-center gap-1 whitespace-nowrap text-swiss-muted hover:text-swiss-cobalt"><BookmarkPlus size={13} />保存</button>
         </nav>
       </header>
       {tab === 'chat' ? <>

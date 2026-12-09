@@ -98,10 +98,10 @@ function craftWarnings(
     const kPreset = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern);
     if (kerfPhysics) {
       warnings.unshift(
-        `切缝弯木（${kPreset?.nameZh ?? state.kerfBend.pattern} · 弹簧臂长 ${kerfPhysics.avgSpringLengthMm} mm / 间距 ${kerfPhysics.avgSpringWidthMm} mm）：${kerfPhysics.summaryZh}。`,
+        `切缝弯板（${kPreset?.nameZh ?? state.kerfBend.pattern} · 桥长 ${kerfPhysics.avgSpringLengthMm} mm / 缝距 ${kerfPhysics.avgSpringWidthMm} mm）：${kerfPhysics.summaryZh}。`,
       );
     }
-    warnings.push('木板激光切缝弯折依赖细桥扭转（Torsion）：建议让木纹尽量平行于切缝长向以减少沿纹劈裂，先切 1 片小样试弯并控制吹气防焦边。');
+    warnings.push('切缝弯板靠细木桥扭转弯曲：切割时木纹尽量与切缝平行，先切一小条试弯，注意吹气防熏黑。');
   } else if (module === 'interlocking') {
     const slot = (material.thickness + interlocking.kerfTolerance).toFixed(2);
     warnings.push(`当前槽宽 ${slot} mm。先切一对十字试槽，检查槽根到外缘及减重孔之间的窄颈，必要时加深肋板或取消邻近减重孔。`);

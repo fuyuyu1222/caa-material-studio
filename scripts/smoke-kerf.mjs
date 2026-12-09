@@ -185,10 +185,10 @@ try {
 
             if (surface.type === 'torus' && bendProgress === 1 && curvatureAdaptive === 0) {
               const rack = renderToStaticMarkup(createElement(LeftControlRack, { state, output: out, viewport: {} }));
-              assert(rack.includes('切缝弯木'));
-              assert(rack.includes('整板切缝（1 块）'));
-              assert(rack.includes('曲率自适应'));
-              assert(rack.includes('扭转'));
+              assert(rack.includes('切缝弯板'));
+              assert(rack.includes('一整块板'));
+              assert(rack.includes('弯处加密'));
+              assert(rack.includes('弯曲安全提示'));
               for (const p of presets) assert(rack.includes(p.nameZh), `missing ${p.nameZh} in LeftControlRack`);
             }
 
@@ -246,12 +246,12 @@ try {
   // Test offline AI assistant routing for kerfBend + regression checks for existing modules
   const offline = { mode: 'passcode', passcode: '' };
   const kerfCommands = {
-    straight: ['直线晶格切缝弯木', 'straight lattice'],
-    wave: ['波浪晶格弯木', 'wave lattice'],
-    cross: ['十字晶格切缝弯木拱门', 'cross lattice'],
-    fillet: ['圆角晶格弯木', 'fillet lattice'],
-    beehive: ['蜂巢晶格弯木', 'beehive lattice'],
-    bastian: ['巴斯蒂安弯木', 'bastian'],
+    straight: ['直线切缝弯板', '直线晶格切缝弯木', 'straight lattice'],
+    wave: ['波浪切缝弯板', '波浪晶格弯木', 'wave lattice'],
+    cross: ['十字切缝整板弯木拱门', '十字晶格切缝弯木拱门', 'cross lattice'],
+    fillet: ['圆角水滴弯板', '圆角晶格弯木', 'fillet lattice'],
+    beehive: ['蜂巢切缝弯板', '蜂巢晶格弯木', 'beehive lattice'],
+    bastian: ['三角切缝弯板', '巴斯蒂安弯木', 'bastian'],
   };
   for (const [pattern, prompts] of Object.entries(kerfCommands)) {
     for (const prompt of prompts) {

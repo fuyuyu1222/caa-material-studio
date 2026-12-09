@@ -337,10 +337,10 @@ function computeKerfPhysics(
 
   const summaryZh =
     bendSafety === 'safe'
-      ? `曲面最小弯折半径 ${Math.round(surfaceMinRadiusMm)} mm ≥ 切缝允许半径 ${Math.round(achievableRadiusMm)} mm（扭转安全）`
+      ? `弯折安全（当前最急弯 R=${Math.round(surfaceMinRadiusMm)} mm ≥ 建议最小 ${Math.round(achievableRadiusMm)} mm）`
       : bendSafety === 'tight'
-        ? `局部弯折较紧（曲面 R=${Math.round(surfaceMinRadiusMm)} mm / 允许 ${Math.round(achievableRadiusMm)} mm），建议开启曲率自适应或试切样条`
-        : `局部曲率过急（曲面 R=${Math.round(surfaceMinRadiusMm)} mm < 允许 ${Math.round(achievableRadiusMm)} mm），易沿木纹断裂，请加密切缝或改用十字/圆角晶格`;
+        ? `弯折略紧（当前 R=${Math.round(surfaceMinRadiusMm)} mm，建议 ≥ ${Math.round(achievableRadiusMm)} mm），建议调高「弯处加密」或先试切小样`
+        : `弯折过急（当前 R=${Math.round(surfaceMinRadiusMm)} mm < 建议 ${Math.round(achievableRadiusMm)} mm），容易折断，请增加切缝排数或改用「十字切缝」`;
 
   return {
     avgSpringLengthMm: Number(springLength.toFixed(1)),
