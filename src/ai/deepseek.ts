@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { buildOrigamiAssembly } from '../engine/origami';
+import { findNextSnapAttachment } from '../engine/origamiModular';
 import { normalizeOrigamiPattern } from '../engine/origamiImport';
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
 import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
@@ -43,6 +45,9 @@ type Rule = readonly [min: number, max: number, integer?: boolean] | readonly st
 const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami', 'kerfBend'] as const;
 const rules: Record<string, Rule> = {
   module: modules,
+  'origami.assemblyMode': ['single','surface','snap'],
+  'origami.connectorKind': ['face','point'],
+  surfaceCols:[2,14,true], surfaceRows:[1,8,true], surfaceUnitScale:[.5,1.6],
   'origami.pattern': ORIGAMI_PATTERN_PRESETS.map(p => p.id),
   'origami.knifeVariant': ORIGAMI_KNIFE_VARIANTS.map(p => p.id),
   'origami.hingeMode': ORIGAMI_HINGE_PRESETS.map(p => p.id),
@@ -171,7 +176,9 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
   const data = record(input);
   const result: Record<string, unknown> = {};
   const mobius = surfaceType === 'mobius';
-  for (const [key, example] of Object.entries(shape)) {
+  const fields = section === 'origami' ? {...shape,assemblyMode:'single',connectorKind:'face',
+    surfaceCols:6,surfaceRows:3,surfaceUnitScale:1} : shape;
+  for (const [key, example] of Object.entries(fields)) {
     const value = data[key];
     if (value == null) continue;
     if (key === 'controlPoints' && section === 'surface') {
@@ -204,6 +211,29 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
     }
   }
   if (section === 'origami') {
+    const identifier = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim().slice(0,120) : undefined;
+    if (Array.isArray(data.connectionPorts)) {
+      const ids = new Set<string>(), targets = new Set<string>();
+      result.connectionPorts = data.connectionPorts.flatMap(item => {
+        const {kind,targetIndex,label} = record(item), id = identifier(record(item).id);
+        if (!id || (kind !== 'face' && kind !== 'point') || typeof targetIndex !== 'number' ||
+          !Number.isSafeInteger(targetIndex) || targetIndex < 0) return [];
+        const target = kind+'-'+targetIndex;
+        if (ids.has(id) || targets.has(target)) return [];
+        ids.add(id); targets.add(target);
+        return [{id,kind,targetIndex,...(identifier(label) && {label:identifier(label)})}];
+      });
+    }
+    if (Array.isArray(data.snappedUnits)) {
+      result.snappedUnits = data.snappedUnits.flatMap(item => {
+        const raw = record(item), id = identifier(raw.id), parentId = identifier(raw.parentId);
+        const parentPortId = identifier(raw.parentPortId), childPortId = identifier(raw.childPortId);
+        if (!id || !parentId || !parentPortId || !childPortId) return [];
+        const angle = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? n % 360 : undefined;
+        return [{id,parentId,parentPortId,childPortId,...(angle(raw.rollDeg) !== undefined && {rollDeg:angle(raw.rollDeg)}),
+          ...(angle(raw.tiltDeg) !== undefined && {tiltDeg:angle(raw.tiltDeg)})}];
+      }).slice(0,23);
+    }
     if (data.sourceMode === 'preset' || data.sourceMode === 'custom') result.sourceMode = data.sourceMode;
     if (typeof data.customFoldAngle === 'number' && Number.isFinite(data.customFoldAngle))
       result.customFoldAngle = Math.max(30,Math.min(165,data.customFoldAngle));
@@ -398,7 +428,12 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const explicitKerfModule = kerfModuleWords.test(structurePrompt) || Boolean(explicitKerfPattern);
   const hingeMode = /齿形拼插|齿状榫卯|齿榫|finger[\s-]*joint/i.test(prompt) ? 'fingerJoint'
     : /激光折痕|压痕/i.test(prompt) ? 'scoreCrease' : undefined;
-  const module = fold ? 'origami'
+  const snap = /吸附|拼接模块|多拼几个|再接几个|拼\s*(?:\d+|[一二两三四五六七八九十]+)\s*个模块/.test(prompt);
+  const single = /单个折纸|回到单元|编辑连接/.test(prompt);
+  const kind = /连接面|面连接/.test(prompt) ? 'face' : /连接点|点连接/.test(prompt) ? 'point' : undefined;
+  const wantsSurface = Boolean(type || /曲面|自动生成形态/.test(prompt));
+  const modular = snap || single || Boolean(kind) || wantsSurface && /折纸/.test(prompt) && !origami;
+  const module = modular || fold ? 'origami'
     : origami ? 'selfLock'
       : hingeMode ? 'origami'
         : explicitKerfModule ? 'kerfBend'
@@ -416,6 +451,45 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     }
   }
   const active = module ?? state.module;
+
+  if (active === 'origami') {
+    const grid = prompt.match(/(\d+)\s*[x×*]\s*(\d+)/i);
+    const density = /密一点|加密/.test(prompt) ? 1 : /疏一点|稀疏/.test(prompt) ? -1 : 0;
+    if (kind) {
+      patch.origami = {...patch.origami,connectorKind:kind};
+      edits.push(kind === 'face' ? '面连接' : '点连接');
+    }
+    if (single) {
+      patch.origami = {...patch.origami,assemblyMode:'single'};
+      edits.push('编辑单元连接');
+    } else if (snap) {
+      const next = applyDesignPatch(state,patch);
+      const unit = buildOrigamiAssembly({...next,origami:{...next.origami,assemblyMode:'snap',snappedUnits:[]}});
+      const anchors = unit.origamiAssembly.ports;
+      unit.parts3D.forEach(p => p.geometry.dispose());
+      const ports = anchors.map(({portId:id,kind,targetIndex}) => ({id,kind,targetIndex}));
+      const units = [...(next.origami.snappedUnits ?? [])];
+      const match = prompt.match(/(?:吸附|拼接?|再接)\s*(\d+|[一二两三四五六七八九十])\s*个?/);
+      const digits = '零一二三四五六七八九十';
+      const count = match ? (/\d/.test(match[1]) ? Number(match[1]) : digits.indexOf(match[1].replace('两','二'))) : /几个/.test(prompt) ? 3 : 1;
+      for (let i=0;i<Math.min(count,23) && units.length<23;i++) {
+        const attachment = findNextSnapAttachment(anchors,ports,units);
+        if (!attachment) break;
+        units.push(attachment);
+      }
+      patch.origami = {...patch.origami,assemblyMode:'snap',snappedUnits:units};
+      edits.push('新增 '+(units.length-(next.origami.snappedUnits?.length ?? 0))+' 个吸附模块');
+    } else if (wantsSurface || state.origami.assemblyMode === 'surface' && (grid || density)) {
+      patch.module = 'origami';
+      patch.origami = {...patch.origami,assemblyMode:'surface'};
+      if (type) patch.surface = {...patch.surface,type};
+      if (grid || density) {
+        patch.origami.surfaceCols = grid ? Number(grid[1]) : (state.origami.surfaceCols ?? 6)+density;
+        patch.origami.surfaceRows = grid ? Number(grid[2]) : (state.origami.surfaceRows ?? 3)+density;
+      }
+      edits.push('沿曲面布置折纸单元');
+    }
+  }
 
   if (active === 'kerfBend') {
     const kerfPat = explicitKerfPattern
@@ -587,7 +661,15 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     craftAdvice.push('切缝弯板支持导入 SVG / DXF 平面轮廓，拖动左侧蓝点调位置、橙点调切缝方向；木纹尽量与切缝平行。');
   } else if (reinforce) craftAdvice.push('改动后再看看底部支撑是否稳定，也可以直接在 3D 画面里拖圆点调形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
-  if (comparison.test(prompt)) return {
+  if (active === 'origami' && comparison.test(prompt) && !snap) {
+    const names = {mobius:'莫比乌斯折纸环',torus:'拱门折纸亭',saddle:'双曲马鞍折纸壳'};
+    const taglines = {mobius:'沿扭转带排列，绕一圈后连接对侧边缘。',torus:'沿拱轴逐排拼接，围合拱门截面。',saddle:'沿两个方向铺排，形成双曲折纸壳。'};
+    return {reply:'选择一个曲面方案，即可查看当前折纸单元的排列效果。',craftAdvice,engineSource:'local',
+      variants:SURFACE_PRESETS.map(p => ({name:names[p.type],tagline:taglines[p.type],
+        patch:{...safe,module:'origami',origami:{...safe.origami,assemblyMode:'surface'},
+          surface:{...p.config,type:p.type,scale:state.surface.scale,controlPoints:p.type === state.surface.type ? state.surface.controlPoints : createDefaultControlPoints(p.type)}}}))};
+  }
+  if (comparison.test(prompt) && !snap) return {
     reply: '对比三种典型做法：十字切缝整板弯板、三爪自锁拼片、斜交菱格插接。点卡片即可直接切换。',
     craftAdvice, variants: proposals(safe), engineSource: 'local',
   };
@@ -604,7 +686,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

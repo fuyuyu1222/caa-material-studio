@@ -2,6 +2,9 @@ import { Box3, ShapeUtils, Vector2, Vector3 } from 'three';
 import { ORIGAMI_PATTERN_PRESETS } from '../data/presets';
 import { resolveOrigamiHingeMode, type DesignState, type LaserPart2D, type OrigamiCrease3D, type Part3DMeshData } from '../types/design';
 import { meshPart, newLaserPart, normalizePart, thickenSheet } from './geometry';
+import { buildSnappedOrigami, buildSurfaceOrigami, extractOrigamiPortCandidates, resolveOrigamiPorts, surfaceGrid } from './origamiModular';
+import type { SurfaceEvaluator } from './surfaces';
+import type { OrigamiAssemblyInfo } from '../types/design';
 import { buildCustomOrigamiFold } from './customOrigamiSolver';
 import { buildOrigamiFold, creaseEdges, type FoldMesh, type FoldEdge } from './origamiKinematics';
 
@@ -107,8 +110,9 @@ function panels(mesh: FoldMesh, edges: FoldEdge[], state: DesignState, marks: Pa
   return {parts2D,parts3D,creaseLines};
 }
 
-export function buildOrigamiAssembly(state: DesignState): {
-  parts2D: LaserPart2D[]; parts3D: Part3DMeshData[]; origamiCreases3D: OrigamiCrease3D[]; origamiSheetWidth?: number;
+export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEvaluator): {
+  parts2D: LaserPart2D[]; parts3D: Part3DMeshData[]; origamiCreases3D: OrigamiCrease3D[];
+  origamiAssembly: OrigamiAssemblyInfo; origamiSheetWidth?: number;
 } {
   const cfg = state.origami, thickness = state.material.thickness;
   const pattern = cfg.sourceMode === 'custom' ? cfg.customPattern : undefined;
@@ -118,8 +122,21 @@ export function buildOrigamiAssembly(state: DesignState): {
   const aspect = pattern ? pattern.origHeight/pattern.origWidth : 1;
   const fitWidth = Math.max(Math.min(bedWidth,bedHeight/aspect), Math.min(bedHeight,bedWidth/aspect));
   const width = pattern && !finger && cfg.sheetWidth > fitWidth ? fitWidth*(1-1e-12) : cfg.sheetWidth;
+  if (!pattern && !finger && cfg.assemblyMode === 'snap') {
+    const ratio = Math.max(Math.min(bedWidth/cfg.sheetWidth,bedHeight/cfg.sheetHeight),
+      Math.min(bedHeight/cfg.sheetWidth,bedWidth/cfg.sheetHeight));
+    if (ratio < 1) {
+      const fitted = ratio*(1-1e-12);
+      return buildOrigamiAssembly({...state,origami:{...cfg,sheetWidth:cfg.sheetWidth*fitted,sheetHeight:cfg.sheetHeight*fitted}},evaluator);
+    }
+  }
   const custom = pattern ? buildCustomOrigamiFold({ ...cfg, sheetWidth:width }) : undefined;
   const mesh = custom?.mesh ?? buildOrigamiFold(cfg);
+  if (finger && cfg.assemblyMode === 'surface' && evaluator) {
+    const {cols,rows} = surfaceGrid(cfg);
+    if ((custom?.plates ?? mesh.facets).length*cols*rows > 240)
+      return buildOrigamiAssembly({...state,origami:{...cfg,hingeMode:'scoreCrease'}},evaluator);
+  }
   const edges = custom?.edges ?? creaseEdges(mesh,cfg);
   const patternEdges = [...edges.filter(e => !e.auxiliary), ...(custom?.scoreOnly ?? [])];
   const skinOffsets: Vector3[] = [];
@@ -140,7 +157,7 @@ export function buildOrigamiAssembly(state: DesignState): {
       const fitted = Math.max(Math.min(w,h/aspect),Math.min(h,w/aspect));
       if (fitted > 0 && fitted < width) {
         parts3D.forEach(p => p.geometry.dispose());
-        return buildOrigamiAssembly({ ...state, origami:{ ...cfg, sheetWidth:fitted } });
+        return buildOrigamiAssembly({ ...state, origami:{ ...cfg, sheetWidth:fitted } },evaluator);
       }
     }
   } else if (finger) {
@@ -168,6 +185,15 @@ export function buildOrigamiAssembly(state: DesignState): {
     custom?.placeScoreVertices(skinOffsets);
     mesh.closedSeam?.forEach((first,last)=>{skinOffsets[last]=skinOffsets[first];});
   }
+  if (finger && cfg.assemblyMode === 'snap') {
+    const ratio = parts2D.reduce((scale,p) => Math.min(scale,Math.max(
+      Math.min(bedWidth/p.width,bedHeight/p.height), Math.min(bedHeight/p.width,bedWidth/p.height))),1);
+    if (ratio < 1) {
+      parts3D.forEach(p => p.geometry.dispose());
+      const fitted = ratio*.98;
+      return buildOrigamiAssembly({...state,origami:{...cfg,sheetWidth:width*fitted,sheetHeight:cfg.sheetHeight*fitted}},evaluator);
+    }
+  }
   const bounds=new Box3();
   for(const p of parts3D) bounds.union(p.geometry.boundingBox!);
   const shift=bounds.getCenter(new Vector3()).negate(); shift.y=-bounds.min.y;
@@ -178,11 +204,28 @@ export function buildOrigamiAssembly(state: DesignState): {
     p.explodeDir=center.setY(Math.max(10,center.y*.3)).normalize().toArray();
   }
   const origamiCreases3D:OrigamiCrease3D[]=panelLines?.map(line => ({ ...line,
-    p1:new Vector3(...line.p1).add(shift).toArray(), p2:new Vector3(...line.p2).add(shift).toArray() })) ?? (skinOffsets.length ? patternEdges : edges).map(({a,b,kind}): OrigamiCrease3D => ({
-    ...(skinOffsets.length && { offsets: [skinOffsets[a].toArray(), skinOffsets[b].toArray()] }),
-    p1:mesh.folded[a].clone().add(shift).toArray(), p2:mesh.folded[b].clone().add(shift).toArray(), kind,
-  }));
-  return {parts2D,parts3D,origamiCreases3D, ...(custom && { origamiSheetWidth:width })};
+    p1:new Vector3(...line.p1).add(shift).toArray(), p2:new Vector3(...line.p2).add(shift).toArray() })) ?? (skinOffsets.length ? patternEdges : edges).map((edge): OrigamiCrease3D => {
+    const {a,b,kind} = edge;
+    return {
+      ...(finger && cfg.assemblyMode && cfg.assemblyMode !== 'single' && 'left' in edge && {partId:parts3D[edge.left].id}),
+      ...(skinOffsets.length && { offsets: [skinOffsets[a].toArray(), skinOffsets[b].toArray()] }),
+      p1:mesh.folded[a].clone().add(shift).toArray(), p2:mesh.folded[b].clone().add(shift).toArray(), kind,
+    };
+  });
+  const candidates = extractOrigamiPortCandidates(mesh,custom?.plates,shift);
+  const ports = resolveOrigamiPorts(cfg,candidates);
+  const selected = new Map(ports.map(p => [p.kind+'-'+p.targetIndex,p]));
+  for (const candidate of candidates) {
+    const port = selected.get(candidate.portId);
+    candidate.selected = !!port;
+    if (port) { candidate.portId = port.portId; candidate.label = port.label; }
+  }
+  const origamiAssembly: OrigamiAssemblyInfo = {mode:'single',connectorKind:cfg.connectorKind ?? 'face',
+    unitCount:1,candidates,ports,joints:[],meanGapMm:0};
+  const unit = {parts2D,parts3D,origamiCreases3D,origamiAssembly,...(custom && {origamiSheetWidth:width})};
+  if (cfg.assemblyMode === 'snap') return buildSnappedOrigami(state,unit);
+  if (cfg.assemblyMode === 'surface' && evaluator) return buildSurfaceOrigami(state,evaluator,unit);
+  return unit;
 }
 
 export { buildOrigamiAssembly as generateOrigami };

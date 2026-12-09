@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Move3d, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import {
-  ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
+  ORIGAMI_SURFACE_NAMES, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
   KERF_PATTERN_PRESETS,
   KERF_SHEET_SHAPE_PRESETS,
@@ -19,7 +19,11 @@ import { generateOrigamiTemplateSVG, parseOrigamiFile } from '../engine/origamiI
 import { triggerDownload } from '../exporters/xrExport';
 import { parseVectorFile } from '../engine/vectorImport';
 import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode, type KerfBendZone, type ModuleType, type SurfaceType } from '../types/design';
-import type { LeftControlRackProps } from '../types/ui';
+import { OrigamiModeSwitch } from './OrigamiModeSwitch';
+import { toggleOrigamiPort, portDefinition } from './origamiPorts';
+import { findNextSnapAttachment, suggestDefaultOrigamiPorts } from '../engine/origamiModular';
+import type { OrigamiConfig, OrigamiAssemblyInfo, OrigamiPortAnchor3D } from '../types/design';
+import type { LeftControlRackProps, OrigamiSnapOptionsProps } from '../types/ui';
 
 const modules = [
   ['selfLock', '自锁拼片', 'Self-Lock'],
@@ -282,7 +286,110 @@ function OrigamiImportControls({ state, onPatchState }: Pick<LeftControlRackProp
   </div>;
 }
 
-function OrigamiControls({ state, output, onPatchState }: Pick<LeftControlRackProps, 'state' | 'output' | 'onPatchState'>) {
+type OrigamiControlsProps = Pick<LeftControlRackProps, 'state' | 'output' | 'onPatchState' | 'origamiSnapOptions' | 'onChangeOrigamiSnapOptions'>;
+const origamiCard = 'my-2 space-y-2 rounded-md border border-swiss-line bg-white p-2 text-[11px]';
+const action = pill + idle + ' disabled:opacity-40';
+
+function OrigamiConnectionControls({ config, assembly, patch }: {
+  config: OrigamiConfig;
+  assembly: OrigamiAssemblyInfo;
+  patch: (update: Partial<OrigamiConfig>) => void;
+}) {
+  const kind = assembly.connectorKind;
+  const unitId = assembly.candidates[0]?.unitId;
+  const candidates = assembly.candidates.filter(c => c.unitId === unitId && c.kind === kind);
+  const rootPorts = assembly.ports.filter(p => p.unitId === unitId);
+  const active = rootPorts.filter(p => !config.connectionPorts || config.connectionPorts.some(c => c.id === p.portId && c.kind === kind));
+  const selectedTargets = new Set(active.map(p => p.targetIndex));
+  const available = candidates.filter(c => !selectedTargets.has(c.targetIndex));
+  const [target, setTarget] = useState<number>();
+  const choice = available.find(c => c.targetIndex === target) ?? available[0];
+  const other = (config.connectionPorts ?? []).filter(p => p.kind !== kind);
+  const toggle = (p: OrigamiPortAnchor3D) => patch({ connectorKind: kind, connectionPorts: toggleOrigamiPort(config, active, p) });
+
+  return <section className={origamiCard}>
+    <h3 className="font-semibold">连接设置</h3>
+    <div className="flex flex-wrap gap-1">
+      {(['face', 'point'] as const).map(k => <button type="button" key={k} aria-pressed={kind === k}
+        className={pill + (kind === k ? selected : idle)} onClick={() => patch({ connectorKind: k })}>
+        {k === 'face' ? '连接面 (Face)' : '连接点 (Point)'}
+      </button>)}
+    </div>
+    <div className="flex gap-1">
+      <button type="button" className={action} onClick={() => patch({ connectionPorts: [...other, ...suggestDefaultOrigamiPorts(candidates, kind)] })}>自动推荐</button>
+      <button type="button" className={action} onClick={() => patch({ connectionPorts: other })}>清空</button>
+    </div>
+    {active.length > 0 && <ul className="flex max-h-24 flex-wrap gap-1 overflow-auto">
+      {active.map((p, i) => <li key={p.portId} className="flex items-center gap-1 rounded bg-emerald-50 px-1.5 text-emerald-800">
+        <span title={p.portId}>P{i + 1} · {p.label}</span>
+        <button type="button" aria-label={'移除' + p.label} className="px-1 py-0.5" onClick={() => toggle(p)}>×</button>
+      </li>)}
+    </ul>}
+    <div className="flex gap-1">
+      <select aria-label="待添加的连接端口" disabled={!choice} value={choice?.targetIndex ?? ''} onChange={e => setTarget(Number(e.target.value))}
+        className="min-w-0 flex-1 rounded border border-swiss-line bg-white px-1.5">
+        {!choice && <option value="">无可添加端口</option>}
+        {available.map(c => <option key={c.targetIndex} value={c.targetIndex}>{c.label}</option>)}
+      </select>
+      <button type="button" className={action} disabled={!choice} onClick={() => choice && toggle(choice)}>+ 添加</button>
+    </div>
+    <p className="text-swiss-muted">{assembly.mode === 'single'
+      ? `点击右侧 3D 模型上的${kind === 'point' ? '顶点' : '面片'}可直接添加或取消连接。`
+      : active.length ? '在「单元与连接」中可直接点选 3D 端口。' : '当前装配使用自动推荐端口。'}</p>
+  </section>;
+}
+
+function OrigamiSnapControls({ config, assembly, patch, origamiSnapOptions, onChangeOrigamiSnapOptions }: {
+  config: OrigamiConfig;
+  assembly: OrigamiAssemblyInfo;
+  patch: (update: Partial<OrigamiConfig>) => void;
+} & OrigamiSnapOptionsProps) {
+  const units = config.snappedUnits ?? [];
+  const rootPorts = assembly.ports.filter(p => p.unitId === 'U1').map(portDefinition);
+  const next = findNextSnapAttachment(assembly.ports, rootPorts, units);
+  const { rollDeg, tiltDeg } = origamiSnapOptions;
+  const signedRoll = rollDeg > 180 ? rollDeg - 360 : rollDeg;
+
+  function removeBranch(id: string) {
+    // Parents precede their children in the engine's assembly order.
+    const removed = new Set([id]);
+    const snappedUnits = units.filter(unit => {
+      if (removed.has(unit.parentId)) removed.add(unit.id);
+      return !removed.has(unit.id);
+    });
+    patch({ snappedUnits });
+  }
+
+  return <section className={origamiCard}>
+    <h3 className="font-semibold">逐个吸附拼接</h3>
+    <p>已拼接 {assembly.unitCount} / 24 个模块 · 平均接缝 {assembly.meanGapMm.toFixed(1)} mm</p>
+    <div className="flex gap-1">
+      {[0, 90, 180, 270].map(angle => <button type="button" key={angle} aria-pressed={(rollDeg + 360) % 360 === angle}
+        className={pill + ((rollDeg + 360) % 360 === angle ? selected : idle)}
+        onClick={() => onChangeOrigamiSnapOptions({ rollDeg: angle, tiltDeg })}>{angle}°</button>)}
+    </div>
+    <Slider label="吸附旋转角" value={signedRoll} min={-180} max={180} step={15} unit="°"
+      change={angle => onChangeOrigamiSnapOptions({ rollDeg: angle, tiltDeg })} />
+    {assembly.connectorKind === 'point' && <Slider label="铰接偏转角" value={tiltDeg} min={-90} max={90} step={5} unit="°"
+      change={angle => onChangeOrigamiSnapOptions({ rollDeg, tiltDeg: angle })} />}
+    <div className="flex flex-wrap gap-1">
+      <button type="button" className={pill + 'border-swiss-cobalt bg-swiss-cobalt text-white disabled:opacity-40'}
+        disabled={!next || assembly.unitCount >= 24} onClick={() => next && patch({ snappedUnits: [...units, { ...next, rollDeg, tiltDeg }] })}>+ 吸附一个模块</button>
+      <button type="button" className={action} disabled={!units.length} onClick={() => patch({ snappedUnits: units.slice(0, -1) })}>撤销上一个</button>
+      <button type="button" className={action} disabled={!units.length} onClick={() => patch({ snappedUnits: [] })}>重置</button>
+    </div>
+    {!!units.length && <ul className="max-h-28 overflow-y-auto divide-y divide-swiss-line">
+      {units.map(u => <li key={u.id} className="flex items-center justify-between gap-2 py-0.5">
+        <span className="font-mono">{u.id} → {u.parentId}</span>
+        <button type="button" className="px-2" aria-label={'移除 ' + u.id + ' 及其子模块'} onClick={() => removeBranch(u.id)}>×</button>
+      </li>)}
+    </ul>}
+  </section>;
+}
+
+function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onChangeOrigamiSnapOptions }: OrigamiControlsProps) {
+  const patch = (update: Partial<OrigamiConfig>) => onPatchState({ origami: update });
+  const assembly = output.origamiAssembly;
   const { origami, material } = state;
   const { pattern } = origami;
   const custom = origami.sourceMode === 'custom';
@@ -294,6 +401,19 @@ function OrigamiControls({ state, output, onPatchState }: Pick<LeftControlRackPr
     glideChevron: [4, 16, 2], waterbomb: [4, 16, 2],
   };
   return <>
+    <div className="mb-2 rounded border border-swiss-line bg-white p-1">
+      <OrigamiModeSwitch mode={origami.assemblyMode} change={assemblyMode => patch({ assemblyMode })} />
+    </div>
+    {assembly?.mode === 'snap' && <OrigamiSnapControls config={origami} assembly={assembly} patch={patch}
+      origamiSnapOptions={origamiSnapOptions} onChangeOrigamiSnapOptions={onChangeOrigamiSnapOptions} />}
+    {assembly?.mode === 'surface' && <section className={origamiCard}>
+      <h3 className="font-semibold">三大曲面阵列参数</h3>
+      <Slider label="横向单元数" value={origami.surfaceCols ?? 6} min={2} max={14} step={1} change={surfaceCols => patch({ surfaceCols })} />
+      <Slider label="纵向单元数" value={origami.surfaceRows ?? 3} min={1} max={8} step={1} change={surfaceRows => patch({ surfaceRows })} />
+      <Slider label="单元缩放" value={origami.surfaceUnitScale ?? 1} min={0.5} max={1.6} step={0.05} change={surfaceUnitScale => patch({ surfaceUnitScale })} />
+      <p className="text-swiss-muted">共 {assembly.unitCount} 个单元 · 平均接缝 {assembly.meanGapMm.toFixed(1)} mm（可在下方切换莫比乌斯环 / 拱门环面 / 双曲马鞍面，或直接拖动 3D 蓝球调形）</p>
+    </section>}
+    {assembly && <OrigamiConnectionControls config={origami} assembly={assembly} patch={patch} />}
     <div role="group" aria-label="折纹来源" className="mb-2 grid grid-cols-2 gap-1">
       {(['preset','custom'] as const).map(mode => <button type="button" key={mode} aria-pressed={(origami.sourceMode ?? 'preset') === mode}
         className={pill+((origami.sourceMode ?? 'preset') === mode ? selected : idle)}
@@ -860,6 +980,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
   const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
+  const showSurfaceControls = module !== 'kerfBend' && (module !== 'origami' || state.origami.assemblyMode === 'surface');
   const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
   const allowedJoinModes = getAllowedSelfLockJoinModes(selfLock.pattern);
   const joinPresets = SELFLOCK_JOIN_PRESETS.filter(p => allowedJoinModes.includes(p.id));
@@ -882,7 +1003,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
         </button>)}
       </div>
 
-      {module === 'origami' && <OrigamiControls state={state} output={props.output} onPatchState={onPatchState}/>}
+      {module === 'origami' && <OrigamiControls {...props} />}
       {module === 'kerfBend' && <KerfBendControls state={state} output={props.output} onPatchState={onPatchState}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}
@@ -1049,7 +1170,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>
 
     {/* STEP 2: SURFACE TOPOLOGY (3 TOPOLOGIES) & INTERACTIVE CONTROL POINTS */}
-    {module !== 'origami' && module !== 'kerfBend' && <Section step="2" zh="曲面形状与调形" en="SURFACE SHAPE">
+    {showSurfaceControls && <Section step="2" zh="曲面形状与调形" en="SURFACE SHAPE">
       {isSelfLockUnit && (
         <div className="mb-2 rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 px-2 py-1 text-[10px] text-swiss-cobalt">
           点选下方任一形状，自动用当前拼片拼成整体曲面。
@@ -1068,7 +1189,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
             })}
             className={card + (active ? selected + ' border-[1.5px]' : idle)}>
             <Thumbnail kind={preset.type}/>
-            <span className="block text-[11px] font-semibold">{preset.nameZh}</span>
+            <span className="block text-[11px] font-semibold">{module === 'origami' ? ORIGAMI_SURFACE_NAMES[preset.type] : preset.nameZh}</span>
             <span className="block text-[9px] opacity-75">{shortNames[preset.type]}</span>
           </button>;
         })}
@@ -1134,7 +1255,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>}
 
     {/* STEP 3: MATERIAL & LASER BED */}
-    <Section step={module === 'origami' || module === 'kerfBend' ? '2' : '3'} zh="材料与板幅" en="MATERIAL & BED">
+    <Section step={showSurfaceControls ? '3' : '2'} zh="材料与板幅" en="MATERIAL & BED">
       <div className="mb-2 grid grid-cols-4 gap-1">
         {Object.values(MATERIAL_PRESETS).map(p => {
           const texture = p.category === 'metal' ? '105deg' : '7deg';
@@ -1159,7 +1280,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>
 
     {/* STEP 4: 2D BLUEPRINT */}
-    <Section step={module === 'origami' || module === 'kerfBend' ? '3' : '4'} zh="2D 切割图纸" en="2D CUT SHEET">
+    <Section step={showSurfaceControls ? '4' : '3'} zh="2D 切割图纸" en="2D CUT SHEET">
       <Blueprint output={props.output} onOpenBlueprint={props.onOpenBlueprint}/>
     </Section>
   </aside>;

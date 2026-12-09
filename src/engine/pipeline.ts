@@ -1,5 +1,6 @@
 import { BufferGeometry } from 'three';
 import { groundParts } from './geometry';
+import { surfaceGrid } from './origamiModular';
 import { generateOrigami } from './origami';
 import { generateInterlocking } from './interlocking';
 import { generateKerfBend } from './kerfBend';
@@ -10,7 +11,7 @@ import { evaluateStability } from './stability';
 import { buildBaseSurfaceGeometry, createSurfaceEvaluator } from './surfaces';
 import { generateWeaving } from './weaving';
 import { KERF_PATTERN_PRESETS, SELFLOCK_PATTERN_PRESETS } from '../data/presets';
-import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
+import { isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/design';
 import type {
   AssemblyStepInfo,
   DesignState,
@@ -83,6 +84,30 @@ function buildGenericSizeTiers(parts2D: LaserPart2D[], parts3D: Part3DMeshData[]
 }
 
 function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): AssemblyStepInfo[] {
+  if (state.module === 'origami' && state.origami.assemblyMode === 'surface') {
+    const {cols,rows} = surfaceGrid(state.origami);
+    return Array.from({length:rows},(_,j) => ({
+      step:j+1, title:`第 ${j+1} 排折纸单元`,
+      description:`按编号从 S${String(j*cols+1).padStart(2,'0')} 开始沿曲面依次定位 ${cols} 个单元，对齐标记的连接${state.origami.connectorKind === 'point' ? '点' : '面'}。`,
+      partIds:parts3D.filter(p => Math.floor((p.stepIndex-1)/cols) === j).map(p => p.id),
+    }));
+  }
+  if (state.module === 'origami' && state.origami.assemblyMode === 'snap') {
+    const steps = new Map<number, string[]>();
+    for (const p of parts3D) {
+      const list = steps.get(p.stepIndex) ?? [];
+      list.push(p.id);
+      steps.set(p.stepIndex,list);
+    }
+    const units = state.origami.snappedUnits ?? [];
+    return Array.from(steps,([step,partIds]) => {
+      const id = partIds[0].replace(/-(?:O-SHEET|F\d+)$/,'');
+      const u = units.find(u => u.id === id);
+      return {step,partIds,title:step === 1 ? '定位根单元 U1' : '吸附单元 '+id,
+        description:step === 1 || !u ? '沿折痕成形，将 U1 放置在基准位置。' :
+          `将 ${id} 对准 ${u.parentId} 的 ${u.parentPortId}，按预览角度接合。`};
+    });
+  }
   if (state.module === 'origami' && parts3D[0]?.id === 'O-SHEET') {
     return [
       { step: 1, partIds: ['O-SHEET'], title: '切割与刻痕', description: '激光切割外框与山/谷折痕。先在边料上试刻，再按 SCORE 折痕线加工。' },
@@ -245,18 +270,18 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
 }
 
 export function runDesignPipeline(state: DesignState): PipelineOutput {
-  const standalone = state.module === 'origami' || state.module === 'kerfBend';
+  const standalone = state.module === 'kerfBend' || (state.module === 'origami' && state.origami.assemblyMode !== 'surface');
   const evaluator = standalone ? undefined : createSurfaceEvaluator(state.surface);
   const baseSurfaceGeometry = evaluator ? buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator) : new BufferGeometry();
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfPhysics' | 'interlockingGrid'>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfPhysics' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
   } else if (state.module === 'origami') {
-    generated = generateOrigami(state);
+    generated = generateOrigami(state,evaluator);
   } else if (state.module === 'kerfBend') {
     generated = generateKerfBend(state);
   } else if (state.module === 'interlocking') {
@@ -291,7 +316,12 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     state.material.bedHeight,
     6,
   );
-  const stability = evaluateStability(generated.parts3D, state, selfLockJointFit, generated.kerfPhysics);
+  const assembly = generated.origamiAssembly;
+  const compactSheets = assembly?.mode === 'surface' && generated.parts2D.length === assembly.unitCount &&
+    generated.parts2D[0]?.scoreLines.length > 0 && resolveOrigamiHingeMode(state.origami.hingeMode,state.material.thickness) === 'fingerJoint';
+  const fabricationState: DesignState = compactSheets ? {...state,origami:{...state.origami,hingeMode:'scoreCrease'}} : state;
+  const stability = evaluateStability(generated.parts3D, fabricationState, selfLockJointFit, generated.kerfPhysics);
+  if (compactSheets) stability.craftWarnings.unshift('此阵列的齿榫折板超过 240 件，已按每个单元一张压痕展开图排版。请先用适合刻痕折叠的材料试切一个单元。');
   const assemblySteps = buildAssemblySteps(state, generated.parts3D);
   const pattern = state.module === 'origami' && state.origami.sourceMode === 'custom' && state.origami.customPattern;
   if (pattern) {
@@ -299,6 +329,16 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
       step.title = pattern.name + ' · ' + step.title;
       step.description += ` 山折 ${pattern.mountainCount} · 谷折 ${pattern.valleyCount} · 折叠进度 ${Math.round(state.origami.foldProgress*100)}%`;
     }
+  }
+  if (floorShift && assembly) {
+    for (const anchor of [...assembly.candidates,...assembly.ports]) {
+      // Single-unit effective ports may share position and outline arrays with their candidate.
+      anchor.position = [anchor.position[0],anchor.position[1]-floorShift,anchor.position[2]];
+      if (anchor.faceOutline) anchor.faceOutline = anchor.faceOutline.map(([x,y,z]) => [x,y-floorShift,z]);
+    }
+    for (const {from,to} of assembly.joints) { from[1] -= floorShift; to[1] -= floorShift; }
+  }
+  if (pattern || (floorShift && assembly && assembly.mode !== 'single')) {
     for (const crease of generated.origamiCreases3D ?? []) {
       crease.p1[1] -= floorShift;
       crease.p2[1] -= floorShift;
@@ -308,6 +348,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   return {
     baseSurfaceGeometry,
+    ...(assembly && {origamiAssembly:assembly}),
     ...(generated.origamiSheetWidth !== undefined && { origamiSheetWidth:generated.origamiSheetWidth }),
     ...(generated.origamiCreases3D && { origamiCreases3D: generated.origamiCreases3D }),
     ...(generated.kerfCuts3D && { kerfCuts3D: generated.kerfCuts3D }),

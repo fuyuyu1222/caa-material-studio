@@ -26,7 +26,12 @@ export interface TopInstrumentBarProps {
   isExportingGLB: boolean;
 }
 
-export interface LeftControlRackProps {
+export interface OrigamiSnapOptionsProps {
+  origamiSnapOptions: { rollDeg: number; tiltDeg: number };
+  onChangeOrigamiSnapOptions: (options: OrigamiSnapOptionsProps['origamiSnapOptions']) => void;
+}
+
+export interface LeftControlRackProps extends OrigamiSnapOptionsProps {
   state: DesignState;
   output: PipelineOutput;
   viewport: ViewportOptions;
@@ -37,7 +42,7 @@ export interface LeftControlRackProps {
   onOpenBlueprint: () => void;
 }
 
-export interface Viewport3DProps {
+export interface Viewport3DProps extends OrigamiSnapOptionsProps {
   state: DesignState;
   output: PipelineOutput;
   viewport: ViewportOptions;

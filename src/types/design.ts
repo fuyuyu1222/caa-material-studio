@@ -200,7 +200,57 @@ export interface ImportedOrigami2D {
   valleyCount: number;
 }
 
+export type OrigamiAssemblyMode = 'single' | 'surface' | 'snap';
+export type OrigamiConnectorKind = 'face' | 'point';
+
+export interface OrigamiConnectionPort {
+  id: string;
+  kind: OrigamiConnectorKind;
+  targetIndex: number;
+  label?: string;
+}
+
+export interface OrigamiSnappedUnit {
+  id: string;
+  parentId: string;
+  parentPortId: string;
+  childPortId: string;
+  rollDeg?: number;
+  tiltDeg?: number;
+}
+
+export interface OrigamiPortAnchor3D {
+  unitId: string;
+  portId: string;
+  kind: OrigamiConnectorKind;
+  targetIndex: number;
+  label: string;
+  position: [number, number, number];
+  normal: [number, number, number];
+  tangent: [number, number, number];
+  faceOutline?: [number, number, number][];
+  occupied?: boolean;
+  selected?: boolean;
+}
+
+export interface OrigamiAssemblyInfo {
+  mode: OrigamiAssemblyMode;
+  connectorKind: OrigamiConnectorKind;
+  unitCount: number;
+  candidates: OrigamiPortAnchor3D[];
+  ports: OrigamiPortAnchor3D[];
+  joints: { from: [number, number, number]; to: [number, number, number]; gapMm: number }[];
+  meanGapMm: number;
+}
+
 export interface OrigamiConfig {
+  assemblyMode?: OrigamiAssemblyMode;
+  connectorKind?: OrigamiConnectorKind;
+  connectionPorts?: OrigamiConnectionPort[];
+  surfaceCols?: number;
+  surfaceRows?: number;
+  surfaceUnitScale?: number;
+  snappedUnits?: OrigamiSnappedUnit[];
   pattern: OrigamiPattern;
   /** Omitted in older designs and in parametric preset patches. */
   sourceMode?: OrigamiSourceMode;
@@ -458,6 +508,7 @@ export interface ModuleTierSummary {
 }
 
 export interface PipelineOutput {
+  origamiAssembly?: OrigamiAssemblyInfo;
   origamiCreases3D?: OrigamiCrease3D[];
   origamiSheetWidth?: number;
   kerfCuts3D?: Record<string, KerfCutSegment3D[]>;

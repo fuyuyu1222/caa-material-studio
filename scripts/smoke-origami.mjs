@@ -3,7 +3,7 @@ import { createServer } from 'vite';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-const vite = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' });
+const vite = await createServer({ optimizeDeps: { noDiscovery:true, include:[] }, server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' });
 const stats = { cases: 0, sheets: 0, panels: 0, commands: 0 };
 const eps = 1e-8;
 const length = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -81,6 +81,7 @@ try {
   const { applyDesignPatch, askMaterialAgent } = await vite.ssrLoadModule('/src/ai/deepseek.ts');
   const { exportLayoutToDXF } = await vite.ssrLoadModule('/src/exporters/dxf.ts');
   const { exportLayoutToSVG } = await vite.ssrLoadModule('/src/exporters/svg.ts');
+  const { toggleOrigamiPort } = await vite.ssrLoadModule('/src/components/origamiPorts.ts');
   const { LeftControlRack } = await vite.ssrLoadModule('/src/components/LeftControlRack.tsx');
   const variants = {
     vFoldSpan: [1, 2, 3].map(rows => ({ rows })),
@@ -113,6 +114,7 @@ try {
             if (foldProgress === 0) {
               const rack = renderToStaticMarkup(createElement(LeftControlRack, { state, output: out, viewport: {} }));
               assert(!rack.includes('曲面形状与调形'));
+              assert(rack.includes('连接面 (Face)') && rack.includes('连接点 (Point)'));
               assert(rack.includes('折叠进度'));
               assert.equal(rack.includes('拼齿数量'), !thin);
               assert.equal(rack.includes('折叠扇翼变体（4 种）'), preset.id === 'knifePleat');
@@ -281,6 +283,150 @@ try {
     out.parts3D.forEach(p => p.geometry.dispose());
     out.baseSurfaceGeometry.dispose();
   }
+  const { findNextSnapAttachment, computeDockingMatrix } = await vite.ssrLoadModule('/src/engine/origamiModular.ts');
+  const { Vector3 } = await import('three');
+  const faceVector = a => new Vector3(...a);
+  const close = (a,b) => assert(Math.abs(a-b) < 1e-6, `${a} != ${b}`);
+  const release = out => {
+    out.parts3D.forEach(p => p.geometry.dispose());
+    out.baseSurfaceGeometry.dispose();
+  };
+  const presetState = applyDesignPatch(base,{module:'origami',origami:{pattern:'vFoldSpan',...presets[0].defaults}});
+  let modularCases = 0;
+  function checkModular(out) {
+    const info = out.origamiAssembly;
+    assert.equal(new Set(out.parts2D.map(p => p.id)).size,out.parts2D.length);
+    const ids = new Set(out.parts3D.map(p => p.id));
+    for (const {geometry} of out.parts3D) assert(geometry.attributes.position.array.every(Number.isFinite));
+    for (const c of out.origamiCreases3D) {
+      assert(ids.has(c.partId));
+      assert([...c.p1,...c.p2,...(c.offsets ?? []).flat()].every(Number.isFinite));
+    }
+    for (const p of [...info.candidates,...info.ports]) {
+      assert([...p.position,...(p.faceOutline ?? []).flat()].every(Number.isFinite));
+      close(Math.hypot(...p.normal),1);
+      close(Math.hypot(...p.tangent),1);
+      close(faceVector(p.normal).dot(faceVector(p.tangent)),0);
+    }
+    for (const j of info.joints) close(faceVector(j.from).distanceTo(faceVector(j.to)),j.gapMm);
+    for (const p of out.parts2D) {
+      checkContours([...p.cutPolygons,...p.cutHoles]);
+      assert(p.engraveTexts.length);
+    }
+    checkLayout(out.nestedLayout,out.parts2D,exportLayoutToDXF,exportLayoutToSVG);
+    modularCases++;
+  }
+  for (const source of [presetState,importedState]) for (const kind of ['face','point']) {
+    const state = applyDesignPatch(source,{origami:{assemblyMode:'single',connectorKind:kind,hingeMode:'scoreCrease'}});
+    const single = runDesignPipeline(state);
+    const anchors = single.origamiAssembly.ports;
+    assert(anchors.length >= 2 && anchors.every(a => a.kind === kind && a.selected));
+    for (const k of ['face','point']) assert(single.origamiAssembly.candidates.some(a => a.kind === k));
+    const list = anchors.map(({portId:id,kind,targetIndex}) => ({id,kind,targetIndex}));
+    const remaining = toggleOrigamiPort(state.origami, anchors, anchors[0]);
+    assert.deepEqual(remaining.map(p => p.id), list.slice(1).map(p => p.id));
+    const other = single.origamiAssembly.candidates.find(p => p.kind !== kind);
+    const mixed = toggleOrigamiPort({ ...state.origami, connectionPorts: remaining }, [], other);
+    assert.deepEqual(mixed.slice(0, -1), remaining);
+    assert.deepEqual(toggleOrigamiPort({ ...state.origami, connectionPorts: mixed }, [], other), remaining);
+    const empty = runDesignPipeline(applyDesignPatch(state,{origami:{connectionPorts:[]}}));
+    assert.equal(empty.origamiAssembly.ports.length,0);
+    assert.deepEqual(empty.parts2D,single.parts2D);
+    release(empty);
+    const [p,c] = anchors;
+    const m = computeDockingMatrix(p,c,37,kind === 'point' ? 19 : 0,kind,2);
+    const target = faceVector(p.position).addScaledVector(faceVector(p.normal),kind === 'face' ? 1 : 0);
+    close(faceVector(c.position).applyMatrix4(m).distanceTo(target),0);
+    close(faceVector(c.normal).transformDirection(m).dot(faceVector(p.normal)),-Math.cos(kind === 'point' ? 19*Math.PI/180 : 0));
+    release(single);
+    for (const surface of ['mobius','torus','saddle']) {
+      const out = runDesignPipeline(applyDesignPatch(state,{surface:{type:surface},
+        origami:{assemblyMode:'surface',surfaceCols:4,surfaceRows:2,connectionPorts:[],
+          hingeMode:surface === 'torus' ? 'fingerJoint' : 'scoreCrease'}}));
+      assert(out.controlHandles.length > 0);
+      assert.equal(out.origamiAssembly.unitCount,8);
+      assert.equal(out.assemblySteps.length,2);
+      assert(out.origamiAssembly.joints.length >= 10);
+      checkModular(out);
+      release(out);
+    }
+    const units = [];
+    for (let i=1;i<=5;i++) {
+      const next = findNextSnapAttachment(anchors,list,units);
+      assert(next);
+      units.push({...next,rollDeg:i*13,tiltDeg:-i*7});
+      if (i%2 === 0) continue;
+      const out = runDesignPipeline(applyDesignPatch(state,{material:{bedWidth:80,bedHeight:50},
+        origami:{assemblyMode:'snap',connectionPorts:list,snappedUnits:units}}));
+      assert.equal(out.origamiAssembly.unitCount,1+i);
+      assert.equal(out.origamiAssembly.joints.length,i);
+      assert.equal(out.origamiAssembly.ports.filter(p => p.occupied).length,2*i);
+      assert(out.origamiAssembly.meanGapMm < 5);
+      assert.equal(out.assemblySteps.length,1+i);
+      checkModular(out);
+      release(out);
+    }
+  }
+  const dense = runDesignPipeline(applyDesignPatch(importedState,{material:{bedWidth:80,bedHeight:50},
+    origami:{assemblyMode:'surface',hingeMode:'fingerJoint',surfaceCols:14,surfaceRows:8}}));
+  assert.equal(dense.parts2D.length,112);
+  checkModular(dense);
+  release(dense);
+  const ask = (message,state=presetState) => askMaterialAgent(message,state,stability,[],offline);
+  for (const [message,type,kind] of [
+    ['用折纸在莫比乌斯环上自动生成曲面','mobius'], ['按连接点铺满马鞍面','saddle','point'],
+    ['用折纸铺满莫比乌斯环','mobius'], ['按连接点生成马鞍面','saddle','point'],
+  ]) {
+    const {patch} = await ask(message);
+    assert.equal(patch.module,'origami');
+    assert.equal(patch.origami.assemblyMode,'surface');
+    assert.equal(patch.surface.type,type);
+    if (kind) assert.equal(patch.origami.connectorKind,kind);
+  }
+  const surfaceState = applyDesignPatch(presetState,{surface:{type:'saddle'},origami:{assemblyMode:'surface',surfaceCols:3,surfaceRows:2}});
+  const deformed = applyDesignPatch(surfaceState,{surface:{controlPoints:surfaceState.surface.controlPoints.map((p,i) => i ? p : {...p,dx:.25,dy:-.2,dz:.15})}});
+  const normalSurface = runDesignPipeline(surfaceState), movedSurface = runDesignPipeline(deformed);
+  const renderRack = (state, output) => renderToStaticMarkup(createElement(LeftControlRack, {
+    state, output, viewport: {}, origamiSnapOptions: { rollDeg: 90, tiltDeg: 15 },
+  }));
+  const surfaceRack = renderRack(surfaceState, normalSurface);
+  assert(surfaceRack.includes('曲面形状与调形') && surfaceRack.includes('横向单元数'));
+  assert(normalSurface.origamiAssembly.ports.some((p,i) => faceVector(p.position).distanceTo(faceVector(movedSurface.origamiAssembly.ports[i].position)) > .1));
+  release(normalSurface);
+  release(movedSurface);
+  for (const [msg,cols,rows] of [['密一点',4,3],['稀疏',2,1],['9×5',9,5]]) {
+    const patch = (await ask(msg,surfaceState)).patch.origami;
+    assert.deepEqual([patch.surfaceCols,patch.surfaceRows],[cols,rows]);
+  }
+  assert.equal((await ask('编辑连接',surfaceState)).patch.origami.assemblyMode,'single');
+  const snapped = (await ask('再吸附 3 个模块')).patch;
+  assert.equal(snapped.origami.assemblyMode,'snap');
+  assert.equal(snapped.origami.snappedUnits.length,3);
+  const snapState = applyDesignPatch(presetState,snapped);
+  const more = (await ask('吸附2个模块',snapState)).patch;
+  const grownState = applyDesignPatch(snapState,more);
+  const grown = runDesignPipeline(grownState);
+  const snapRack = renderRack(grownState, grown);
+  assert(snapRack.includes('吸附一个模块') && !snapRack.includes('曲面形状与调形'));
+  const { ports } = grown.origamiAssembly;
+  const rootPorts = ports.filter(p => p.unitId === 'U1');
+  const definitions = rootPorts.map(({ portId: id, kind, targetIndex }) => ({ id, kind, targetIndex }));
+  const target = ports.find(p => p.unitId !== 'U1' && !p.occupied);
+  const clicked = findNextSnapAttachment(ports, definitions, grownState.origami.snappedUnits, target);
+  assert.equal(clicked.parentId, target.unitId);
+  assert.equal(clicked.parentPortId, target.portId);
+  const local = faceVector(rootPorts.find(p => p.portId === target.portId).position);
+  const distances = rootPorts.map(p => local.distanceTo(faceVector(p.position)));
+  close(distances[rootPorts.findIndex(p => p.portId === clicked.childPortId)], Math.max(...distances));
+  assert.equal(findNextSnapAttachment(ports, definitions, grownState.origami.snappedUnits, ports.find(p => p.occupied)), undefined);
+  assert.equal(grown.origamiAssembly.unitCount,6);
+  release(grown);
+  assert.deepEqual(applyDesignPatch(snapState,{origami:{assemblyMode:'single'}}).origami.snappedUnits,snapState.origami.snappedUnits);
+  assert.deepEqual(applyDesignPatch(snapState,{origami:{snappedUnits:[]}}).origami.snappedUnits,[]);
+  const compared = await ask('对比折纸三大曲面方案',base);
+  assert.deepEqual(compared.variants.map(v => v.patch.surface.type).sort(),['mobius','saddle','torus']);
+  assert(compared.variants.every(v => v.patch.module === 'origami' && v.patch.origami.assemblyMode === 'surface'));
+  console.log('PASS modular origami', {modularCases});
   stats.sheets = presetSheets;
   console.log('PASS custom origami', { customCases, undersizedBeds:2 });
   console.log('PASS standalone origami', stats);

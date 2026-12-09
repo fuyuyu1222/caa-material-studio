@@ -1,4 +1,6 @@
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/design';
+import { OrigamiAssemblyOverlay } from './OrigamiAssemblyOverlay';
+import { OrigamiModeSwitch } from './OrigamiModeSwitch';
 import { hardwareMaterial } from '../data/hardwareMaterial';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
@@ -6,7 +8,7 @@ import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitContro
 import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
 import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
-import { KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
+import { KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS } from '../data/presets';
 import type {
   OrigamiCrease3D,
   KerfCutSegment3D,
@@ -762,6 +764,7 @@ function SizeLegendColumn({
 }
 
 export function Viewport3D({
+  origamiSnapOptions,
   state,
   output,
   viewport,
@@ -787,7 +790,22 @@ export function Viewport3D({
   const isSelfLockUnit = isSelfLock && state.selfLock.viewMode === 'unit';
   const isOrigami = state.module === 'origami';
   const isKerfBend = state.module === 'kerfBend';
-  const hideSurfaceGuides = isSelfLockUnit || isOrigami || isKerfBend;
+  const isOrigamiSurface = isOrigami && state.origami.assemblyMode === 'surface';
+  const isOrigamiSnap = isOrigami && state.origami.assemblyMode === 'snap';
+  const isOrigamiSingle = isOrigami && !isOrigamiSurface && !isOrigamiSnap;
+  const hideSurfaceGuides = isSelfLockUnit || (isOrigami && !isOrigamiSurface) || isKerfBend;
+  const assembly = output.origamiAssembly;
+  const kindLabel = assembly?.connectorKind === 'point' ? '点' : '面';
+  const creasesByPart = useMemo(() => {
+    const groups = new Map<string, OrigamiCrease3D[]>();
+    for (const crease of output.origamiCreases3D ?? []) {
+      if (!crease.partId) continue;
+      const group = groups.get(crease.partId);
+      if (group) group.push(crease);
+      else groups.set(crease.partId, [crease]);
+    }
+    return groups;
+  }, [output.origamiCreases3D]);
   const activeHinge = resolveOrigamiHingeMode(state.origami.hingeMode, state.material.thickness);
   const activeTier = hoveredTier ?? pinnedTier;
 
@@ -825,7 +843,7 @@ export function Viewport3D({
   const stageSize = Math.max(isSelfLockUnit ? 180 : 300, ...stability.boundingBoxMm) * 3;
   const importedPattern = state.origami.sourceMode === 'custom' ? state.origami.customPattern : undefined;
   const cameraResetKey = isOrigami
-    ? `origami:${importedPattern?.name ?? state.origami.pattern}`
+    ? `origami:${isOrigamiSurface ? `surface:${state.surface.type}` : isOrigamiSnap ? 'snap' : 'single'}:${importedPattern?.name ?? state.origami.pattern}`
     : isKerfBend
       ? `kerfBend:${state.kerfBend.sheetShape}:${state.kerfBend.customVector?.name ?? ''}`
       : `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
@@ -865,15 +883,19 @@ export function Viewport3D({
         <StudioPart
           key={part.id}
           part={part}
-          creases={isOrigami && activeHinge === 'scoreCrease' ? output.origamiCreases3D : isOrigami && importedPattern ? output.origamiCreases3D?.filter(c => c.partId === part.id) : undefined}
+          creases={creasesByPart.size ? creasesByPart.get(part.id)
+            : isOrigamiSingle && activeHinge === 'scoreCrease' ? output.origamiCreases3D : undefined}
           kerfCuts={isKerfBend ? output.kerfCuts3D?.[part.id] : undefined}
           index={idx}
-          step={isOrigami && activeHinge === 'scoreCrease' ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
+          step={isOrigamiSingle && activeHinge === 'scoreCrease' ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
           material={MATERIAL_PRESETS[state.material.id]}
           viewport={viewport}
           activeTier={activeTier}
         />
       ))}
+      {isOrigami && assembly && <OrigamiAssemblyOverlay key={assembly.mode + assembly.connectorKind} assembly={assembly} config={state.origami}
+        radius={Math.max(2.2, Math.min(5.5, Math.max(...stability.boundingBoxMm) * 0.018))}
+        thickness={state.material.thickness} origamiSnapOptions={origamiSnapOptions} onPatchState={onPatchState} />}
       {showDimensions && <DimensionBox3D bounds={bounds} boundingBoxMm={stability.boundingBoxMm} />}
       {!hideSurfaceGuides && viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
         <meshBasicMaterial wireframe color={cobalt} transparent opacity={0.18} depthWrite={false} />
@@ -891,6 +913,9 @@ export function Viewport3D({
       )}
     </Canvas>
 
+    {isOrigami && <div className={panel + ' absolute left-3 top-3 p-1 shadow-sm'}>
+      <OrigamiModeSwitch mode={state.origami.assemblyMode} change={assemblyMode => onPatchState({ origami: { assemblyMode } })} />
+    </div>}
     {/* Top-left quick stage switcher when in Self-Lock mode */}
     {isSelfLock && (
       <div className={panel + ' absolute left-3 top-3 flex items-center gap-1 p-1 text-[11px] shadow-sm'} role="group" aria-label="自锁视图阶段">
@@ -915,7 +940,11 @@ export function Viewport3D({
       </button>)}
     </div>
 
-    <div className="absolute right-3 top-3 flex items-center gap-2">
+    <div className={'absolute right-3 flex ' + (isOrigami ? 'top-14 flex-col items-end gap-1 min-[1340px]:top-3' : 'top-3 items-center gap-2')}>
+      {(isOrigamiSingle || isOrigamiSnap) && assembly && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
+        {isOrigamiSnap ? `点击高亮空端口吸附新模块（${assembly.unitCount}/24）`
+          : `点击 3D ${assembly.connectorKind === 'point' ? '顶点' : '面片'}设置连接${kindLabel}`}
+      </span>}
       {!hideSurfaceGuides && viewport.showControlPoints && (
         <div className={panel + ' flex items-center gap-1.5 px-2.5 py-1 text-[11px]'}>
           <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
@@ -1047,7 +1076,10 @@ export function Viewport3D({
             <>
               <span className="h-2 w-2 rounded-full" style={{ background: stabilityColors[stability.stabilityLevel] }} />
               {isOrigami && <><strong>{importedPattern?.name ?? ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
-                <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整板' : `厚材齿形拼插 · ${output.parts2D.length} 块`}</span></>}
+                {isOrigamiSurface && assembly && <span>{ORIGAMI_SURFACE_NAMES[state.surface.type]} · {assembly.unitCount} 单元 · 均距 {assembly.meanGapMm.toFixed(1)}mm</span>}
+                {isOrigamiSnap && assembly && <span>已吸附 {assembly.unitCount} 模块 · 均距 {assembly.meanGapMm.toFixed(1)}mm</span>}
+                {isOrigamiSingle && <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整板' : `厚材齿形拼插 · ${output.parts2D.length} 块`}</span>}
+                {isOrigamiSingle && assembly && <span>已设 {assembly.ports.length} 个连接{kindLabel}</span>}</>}
               {isKerfBend && <><strong>{KERF_PATTERN_PRESETS.find(p => p.id === state.kerfBend.pattern)?.nameZh}</strong>
                 <span>{Math.max(1, state.kerfBend.zones.length)} 处切缝</span>
                 {output.kerfPhysics && <span className="font-mono text-swiss-muted">R≥{Math.round(output.kerfPhysics.achievableRadiusMm)}mm</span>}</>}

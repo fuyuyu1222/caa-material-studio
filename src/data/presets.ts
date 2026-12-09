@@ -115,6 +115,10 @@ export interface SurfacePreset {
   config: SurfaceConfig;
 }
 
+export const ORIGAMI_SURFACE_NAMES: Record<SurfaceType, string> = {
+  mobius: '莫比乌斯环', torus: '拱门环面', saddle: '双曲马鞍面',
+};
+
 export const SURFACE_PRESETS: SurfacePreset[] = [
   {
     type: 'mobius',

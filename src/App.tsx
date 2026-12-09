@@ -11,7 +11,7 @@ import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
 import { TopInstrumentBar } from './components/TopInstrumentBar';
 import { Viewport3D } from './components/Viewport3D';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
 import { runDesignPipeline } from './engine/pipeline';
 import { exportLayoutToDXF } from './exporters/dxf';
 import { exportLayoutToSVG } from './exporters/svg';
@@ -102,6 +102,7 @@ export default function App() {
     };
     return initialUrl.statePatch ? applyDesignPatch(base, initialUrl.statePatch) : base;
   });
+  const [origamiSnapOptions, setOrigamiSnapOptions] = useState({ rollDeg: 0, tiltDeg: 0 });
   const [viewport, setViewport] = useState<ViewportOptions>({
     showBaseSurface: true,
     showControlPoints: true,
@@ -159,8 +160,10 @@ export default function App() {
       const next = applyDesignPatch(prev, patch);
       if (
         !patch.title &&
-        (patch.surface?.type !== undefined ||
+        ((patch.surface?.type !== undefined && (next.module !== 'origami' || next.origami.assemblyMode === 'surface')) ||
           patch.module !== undefined ||
+          patch.origami?.assemblyMode !== undefined ||
+          patch.origami?.snappedUnits !== undefined ||
           patch.origami?.pattern !== undefined ||
           patch.origami?.sourceMode !== undefined ||
           (patch.origami && 'customPattern' in patch.origami) ||
@@ -185,7 +188,10 @@ export default function App() {
         if (next.module === 'origami') {
           const pattern = ORIGAMI_PATTERN_PRESETS.find(p => p.id === next.origami.pattern);
           const imported = next.origami.sourceMode === 'custom' ? next.origami.customPattern : undefined;
-          return { ...next, title: `${matName} · ${imported?.name ?? pattern?.nameZh ?? next.origami.pattern}` };
+          const name = `${matName} · ${imported?.name ?? pattern?.nameZh ?? next.origami.pattern}`;
+          if (next.origami.assemblyMode === 'surface') return { ...next, title: `${name} · ${ORIGAMI_SURFACE_NAMES[next.surface.type]}` };
+          if (next.origami.assemblyMode === 'snap') return { ...next, title: `${name} · ${1 + (next.origami.snappedUnits?.length ?? 0)} 模块` };
+          return { ...next, title: name };
         }
         if (next.module === 'kerfBend') {
           const kPattern = KERF_PATTERN_PRESETS.find(p => p.id === next.kerfBend.pattern);
@@ -437,6 +443,8 @@ export default function App() {
       {activePhase === 'phase1' ? (
         <main className="flex min-h-0 flex-1 overflow-hidden">
           <LeftControlRack
+            origamiSnapOptions={origamiSnapOptions}
+            onChangeOrigamiSnapOptions={setOrigamiSnapOptions}
             state={designState}
             output={output}
             viewport={viewport}
@@ -449,6 +457,8 @@ export default function App() {
 
           <section className="relative flex min-w-0 flex-1 overflow-hidden bg-[#F7F7F5]">
             <Viewport3D
+              origamiSnapOptions={origamiSnapOptions}
+              onChangeOrigamiSnapOptions={setOrigamiSnapOptions}
               state={designState}
               output={output}
               viewport={viewport}
