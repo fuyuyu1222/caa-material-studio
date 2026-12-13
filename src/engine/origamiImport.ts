@@ -158,13 +158,14 @@ function svgViewport(attrs: Attrs): Mat2D {
   return [sx, 0, 0, -sy, -vb[0]*sx, vb[1]*sy];
 }
 
-function svgPaths(tag: string, attrs: Attrs): Point2D[][] {
-  const coord = (key: string) => {
-    const raw = attrs[key] ?? '0';
+function svgCoordinate(raw = '0') {
     if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) return Number(raw);
     const mm = parseLengthToMm(raw.replace(/^-/, ''));
     return mm === null ? NaN : Math.sign(parseFloat(raw)) * mm * 96 / 25.4;
-  };
+}
+
+function svgPaths(tag: string, attrs: Attrs): Point2D[][] {
+  const coord = (key: string) => svgCoordinate(attrs[key]);
   if (tag === 'path') return parseSvgPathData(attrs.d ?? '');
   if (tag === 'line') return [[{ x: coord('x1'), y: coord('y1') }, { x: coord('x2'), y: coord('y2') }]];
   if (tag === 'rect') {
@@ -190,6 +191,10 @@ function svgPaths(tag: string, attrs: Attrs): Point2D[][] {
 }
 
 export function parseOrigamiSVG(content: string, name = 'imported.svg'): ImportedOrigami2D {
+  return finishPaths(readSvgDrawing(content), name);
+}
+
+export function readSvgDrawing(content: string, cutsOnly = false) {
   const css: { classes: string[]; style: Attrs }[] = [];
   const xml = content.replace(/<!--[\s\S]*?-->/g, '').replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, body: string) => {
     const rules = body.replace(/<!\[CDATA\[|\]\]>|\/\*[\s\S]*?\*\//g, '');
@@ -211,6 +216,7 @@ export function parseOrigamiSVG(content: string, name = 'imported.svg'): Importe
     Object.assign(style, declarations(attrs.style));
     const names = [attrs['inkscape:label'], attrs.id, ...classes].filter(Boolean);
     const skip = parent.skip || ['defs', 'clippath', 'mask', 'symbol', 'metadata', 'pattern', 'marker'].includes(tag)
+      || (cutsOnly && (Number(style.opacity) === 0 || names.some(n => /hidden|score|隐藏|雕刻/i.test(n))))
       || names.some(n => ignoredLayer.test(n)) || style.display === 'none' || style.visibility === 'hidden';
     const layer = names.find(n => namedRole(n)) ?? parent.layer;
     const inherit = (value: string | undefined, fallback?: string) => !value || value === 'inherit' ? fallback : value;
@@ -219,18 +225,31 @@ export function parseOrigamiSVG(content: string, name = 'imported.svg'): Importe
     const matrix = mulMat(parent.matrix, mulMat(viewport, parseSvgTransform(attrs.transform)));
     if (!selfClose) stack.push({ matrix, layer, stroke, opacity, skip });
     if (skip) continue;
-    const role = classifyCreaseRole({ stroke, layer });
+    const role = cutsOnly ? 'B' : classifyCreaseRole({ stroke, layer });
+    if (cutsOnly && (tag === 'circle' || tag === 'ellipse')) {
+      const coord = (key: string) => svgCoordinate(attrs[key]);
+      const rx = coord(tag === 'circle' ? 'r' : 'rx'), ry = coord(tag === 'circle' ? 'r' : 'ry');
+      if (rx > 0 && ry > 0) paths.push({ role, points: Array.from({length: 181}, (_, i) => {
+        const a = i * Math.PI / 90;
+        return applyMat(matrix, { x: coord('cx') + rx*Math.cos(a), y: coord('cy') + ry*Math.sin(a) });
+      }) });
+      continue;
+    }
     if (role === 'ignore') continue;
     const foldStrength = opacity ? parseFloat(opacity) / (opacity.endsWith('%') ? 100 : 1) : undefined;
     for (const path of svgPaths(tag, attrs)) paths.push({ role, foldStrength, points: path.map(p => applyMat(matrix, p)) });
   }
-  return finishPaths(paths, name);
+  return paths;
 }
 
-type DXFRecord = { type: string; fields: [number, string][] };
+export type DXFRecord = { type: string; fields: [number, string][] };
 const field = (r: DXFRecord, code: number) => r.fields.find(([c]) => c === code)?.[1];
 
 export function parseOrigamiDXF(content: string, name = 'imported.dxf'): ImportedOrigami2D {
+  return finishPaths(readDxfDrawing(content), name);
+}
+
+export function readDxfDrawing(content: string, curve?: (record: DXFRecord, scale: number) => Point2D[]) {
   const rows = content.trim().split(/\r\n?|\n/), records: DXFRecord[] = [];
   let current: DXFRecord | undefined;
   for (let i = 0; i + 1 < rows.length; i += 2) {
@@ -254,10 +273,11 @@ export function parseOrigamiDXF(content: string, name = 'imported.dxf'): Importe
     else if (section === 'ENTITIES') entities.push(r);
   }
 
+  if (!records.some(r => r.type === 'SECTION')) entities.push(...records);
   const paths: Path[] = [];
   for (let i = 0; i < entities.length; i++) {
     const r = entities[i];
-    if (!['LINE', 'POLYLINE', 'LWPOLYLINE'].includes(r.type)) continue;
+
     const layer = field(r, 8) ?? '0', table = layers.get(layer.toUpperCase());
     const entityColor = Number(field(r, 62) ?? 256);
     const byLayer = entityColor === 0 || entityColor === 256;
@@ -265,7 +285,13 @@ export function parseOrigamiDXF(content: string, name = 'imported.dxf'): Importe
     const aciColor = byLayer && table ? Number(field(table, 62) ?? 256) : entityColor;
     if (aciColor < 0 || field(r, 60) === '1') continue;
     const stroke = rgb === undefined ? undefined : '#' + Number(rgb).toString(16).padStart(6, '0');
-    const role = classifyCreaseRole({ layer, stroke, aciColor });
+    if (curve && (ignoredLayer.test(layer) || /hidden|score|隐藏|雕刻/i.test(layer) ||
+        table && (Number(field(table, 62)) < 0 || (Number(field(table, 70)) & 1)))) continue;
+    const role = curve ? 'B' : classifyCreaseRole({ layer, stroke, aciColor });
+    if (!['LINE', 'POLYLINE', 'LWPOLYLINE'].includes(r.type)) {
+      if (curve) paths.push({ role, points: curve(r, mm) });
+      continue;
+    }
     if (role === 'ignore') continue;
     const point = (r: DXFRecord, xCode: number, yCode: number) =>
       ({ x: Number(field(r, xCode))*mm, y: Number(field(r, yCode))*mm });
@@ -293,7 +319,7 @@ export function parseOrigamiDXF(content: string, name = 'imported.dxf'): Importe
     }
     paths.push({ role, points });
   }
-  return finishPaths(paths, name);
+  return paths;
 }
 
 export function parseOrigamiFile(filename: string, content: string): ImportedOrigami2D {

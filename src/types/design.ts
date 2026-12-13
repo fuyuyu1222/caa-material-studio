@@ -2,7 +2,42 @@ import type * as THREE from 'three';
 
 export type SurfaceType = 'mobius' | 'torus' | 'saddle';
 
-export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami' | 'kerfBend';
+export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami' | 'kerfBend' | 'pullCut';
+
+export type PullCutSourceMode = 'preset' | 'custom';
+export type PullCutPattern = 'concentricCircle' | 'polygonRing' | 'spiralCut' | 'petalWave' | 'linearGrid';
+export type PullCutProfile = 'dome' | 'cone' | 'lantern' | 'funnel' | 'wave';
+export type PullCutPullMode = 'liftCenter' | 'doublePull';
+
+export interface ImportedPullCut2D {
+  name: string;
+  outerLoop: Point2D[];
+  holes: Point2D[][];
+  slits: Point2D[][];
+  origWidth: number;
+  origHeight: number;
+  slitCount: number;
+  ringEstimate?: number;
+}
+
+export interface PullCutConfig {
+  sourceMode: PullCutSourceMode;
+  pattern: PullCutPattern;
+  polygonSides: number;
+  sheetDiameter: number;
+  ringCount: number;
+  bridgesPerRing: number;
+  bridgeRatio: number;
+  innerHoleRatio: number;
+  pullProgress: number;
+  pullHeight: number;
+  profileShape: PullCutProfile;
+  twistDeg: number;
+  pullMode: PullCutPullMode;
+  pullOffsetX: number;
+  pullOffsetY: number;
+  customPattern?: ImportedPullCut2D;
+}
 
 export type KerfPattern = 'straight' | 'wave' | 'cross' | 'fillet' | 'beehive' | 'bastian';
 
@@ -366,6 +401,7 @@ export interface DesignState {
   origami: OrigamiConfig;
   selfLock: SelfLockConfig;
   kerfBend: KerfBendConfig;
+  pullCut: PullCutConfig;
   material: MaterialConfig;
 }
 

@@ -3,6 +3,7 @@ import { groundParts } from './geometry';
 import { surfaceGrid } from './origamiModular';
 import { generateOrigami } from './origami';
 import { generateInterlocking } from './interlocking';
+import { generatePullCut } from './pullCut';
 import { generateKerfBend } from './kerfBend';
 import { generateKirigami } from './kirigami';
 import { nestLaserParts } from './nesting';
@@ -112,6 +113,13 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
     return [
       { step: 1, partIds: ['O-SHEET'], title: '切割与刻痕', description: '激光切割外框与山/谷折痕。先在边料上试刻，再按 SCORE 折痕线加工。' },
       { step: 2, partIds: ['O-SHEET'], title: '预压与折展', description: '沿山谷折痕预压并逐步折展成型，依次调整相邻折面。' },
+    ];
+  }
+  if (state.module === 'pullCut') {
+    const partIds = parts3D.map(part => part.id);
+    return [
+      { step: 1, partIds, title: '整板切割', description: '先试切连接桥，再依次切开内部单线、孔洞和外轮廓。保留每处未切断的桥。' },
+      { step: 2, partIds, title: '提拉成形', description: '均匀托住外缘，从提拉点逐步拉展。检查桥端是否撕裂，再固定到所需高度。' },
     ];
   }
   if (state.module === 'kerfBend') {
@@ -270,7 +278,7 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
 }
 
 export function runDesignPipeline(state: DesignState): PipelineOutput {
-  const standalone = state.module === 'kerfBend' || (state.module === 'origami' && state.origami.assemblyMode !== 'surface');
+  const standalone = state.module === 'pullCut' || state.module === 'kerfBend' || (state.module === 'origami' && state.origami.assemblyMode !== 'surface');
   const evaluator = standalone ? undefined : createSurfaceEvaluator(state.surface);
   const baseSurfaceGeometry = evaluator ? buildBaseSurfaceGeometry(state.surface, 72, 40, evaluator) : new BufferGeometry();
 
@@ -284,6 +292,8 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     generated = generateOrigami(state,evaluator);
   } else if (state.module === 'kerfBend') {
     generated = generateKerfBend(state);
+  } else if (state.module === 'pullCut') {
+    generated = generatePullCut(state);
   } else if (state.module === 'interlocking') {
     generated = generateInterlocking(state, evaluator);
   } else if (state.module === 'selfLock') {

@@ -11,7 +11,7 @@ import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
 import { TopInstrumentBar } from './components/TopInstrumentBar';
 import { Viewport3D } from './components/Viewport3D';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
 import { runDesignPipeline } from './engine/pipeline';
 import { exportLayoutToDXF } from './exporters/dxf';
 import { exportLayoutToSVG } from './exporters/svg';
@@ -168,6 +168,8 @@ export default function App() {
           patch.origami?.sourceMode !== undefined ||
           (patch.origami && 'customPattern' in patch.origami) ||
           patch.kerfBend?.pattern !== undefined ||
+          patch.pullCut?.pattern !== undefined || patch.pullCut?.sourceMode !== undefined ||
+          patch.pullCut?.customPattern !== undefined ||
           patch.material?.id !== undefined ||
           patch.selfLock?.viewMode !== undefined)
       ) {
@@ -193,6 +195,7 @@ export default function App() {
           if (next.origami.assemblyMode === 'snap') return { ...next, title: `${name} · ${1 + (next.origami.snappedUnits?.length ?? 0)} 模块` };
           return { ...next, title: name };
         }
+        if (next.module === 'pullCut') return { ...next, title: matName+' · '+pullCutName(next.pullCut) };
         if (next.module === 'kerfBend') {
           const kPattern = KERF_PATTERN_PRESETS.find(p => p.id === next.kerfBend.pattern);
           return { ...next, title: `${matName} · ${kPattern?.nameZh ?? next.kerfBend.pattern}弯板` };

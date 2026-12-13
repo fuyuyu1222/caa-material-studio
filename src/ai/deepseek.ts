@@ -3,10 +3,10 @@ import { buildOrigamiAssembly } from '../engine/origami';
 import { findNextSnapAttachment } from '../engine/origamiModular';
 import { normalizeOrigamiPattern } from '../engine/origamiImport';
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
-  ImportedOrigami2D, ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
+  ImportedPullCut2D, PullCutConfig, ImportedOrigami2D, ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
   Point2D, SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
 } from '../types/design';
 
@@ -42,9 +42,16 @@ interface AgentResult {
 }
 
 type Rule = readonly [min: number, max: number, integer?: boolean] | readonly string[];
-const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami', 'kerfBend'] as const;
+const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami', 'kerfBend', 'pullCut'] as const;
 const rules: Record<string, Rule> = {
   module: modules,
+  'pullCut.sourceMode': ['preset','custom'],
+  'pullCut.pattern': PULLCUT_PATTERN_PRESETS.map(p => p.id),
+  'pullCut.profileShape': PULLCUT_PROFILE_PRESETS.map(p => p.id),
+  'pullCut.pullMode': ['liftCenter','doublePull'],
+  polygonSides: [4,8,true], sheetDiameter: [100,450], ringCount: [4,18,true], bridgesPerRing: [3,12,true],
+  bridgeRatio: [.04,.22], innerHoleRatio: [0,.35], pullProgress: [0,1], pullHeight: [20,320],
+  twistDeg: [-180,180], pullOffsetX: [-.38,.38], pullOffsetY: [-.38,.38],
   'origami.assemblyMode': ['single','surface','snap'],
   'origami.connectorKind': ['face','point'],
   surfaceCols:[2,14,true], surfaceRows:[1,8,true], surfaceUnitScale:[.5,1.6],
@@ -171,6 +178,27 @@ function cleanOrigamiPattern(input: unknown) {
   } catch { return undefined; }
 }
 
+const pullPatterns = new WeakMap<object, ImportedPullCut2D>();
+function cleanPullPattern(input: unknown) {
+  const raw=record(input), cached=pullPatterns.get(raw);
+  if (cached) return cached;
+  function path(line:unknown, min=3): line is Point2D[] {
+    return Array.isArray(line) && line.length>=min && line.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+  }
+  if (!path(raw.outerLoop) || !Array.isArray(raw.slits) || !raw.slits.every(line => path(line,2)) ||
+      !Array.isArray(raw.holes) || !raw.holes.every(line => path(line)) ||
+      typeof raw.origWidth!=='number' || typeof raw.origHeight!=='number' ||
+      !(raw.origWidth>0 && raw.origHeight>0 && Number.isFinite(raw.origWidth+raw.origHeight))) return;
+  const result:ImportedPullCut2D = {
+    name:typeof raw.name==='string' ? raw.name.slice(0,180) : '导入图纸',
+    outerLoop:raw.outerLoop, holes:raw.holes, slits:raw.slits, slitCount:raw.slits.length,
+    origWidth:raw.origWidth, origHeight:raw.origHeight,
+    ...(typeof raw.ringEstimate==='number' && Number.isSafeInteger(raw.ringEstimate) && {ringEstimate:raw.ringEstimate}),
+  };
+  pullPatterns.set(raw,result); pullPatterns.set(result,result);
+  return result;
+}
+
 // Walk the preset's known fields only. Preserve sparse patches for variant cards and later edits.
 function clean(input: unknown, shape: object, surfaceType: SurfaceType, section = ''): Record<string, unknown> {
   const data = record(input);
@@ -239,6 +267,11 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
       result.customFoldAngle = Math.max(30,Math.min(165,data.customFoldAngle));
     if (Object.prototype.hasOwnProperty.call(data,'customPattern')) result.customPattern = cleanOrigamiPattern(data.customPattern);
   }
+  if (section === 'pullCut') {
+    if (typeof result.polygonSides==='number') result.polygonSides=2*Math.round(result.polygonSides/2);
+    const pattern=cleanPullPattern(data.customPattern);
+    if (pattern) result.customPattern=pattern;
+  }
   if (section === 'kerfBend' && data.customVector != null) {
     const vec = cleanImportedVector(data.customVector);
     if (vec) result.customVector = vec;
@@ -283,6 +316,7 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
     weaving: { ...a.weaving, ...b.weaving },
     origami: { ...a.origami, ...b.origami },
     selfLock: { ...a.selfLock, ...b.selfLock },
+    pullCut: { ...a.pullCut, ...b.pullCut },
     kerfBend: {
       ...a.kerfBend,
       ...b.kerfBend,
@@ -294,6 +328,7 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
   const next = merge(valid, safePatch(valid, patch));
   if (valid.origami.sourceMode === 'custom' && patch.origami?.pattern && !patch.origami.sourceMode && !patch.origami.customPattern)
     next.origami.sourceMode = 'preset';
+  if (patch.pullCut?.pattern && !patch.pullCut.sourceMode) next.pullCut.sourceMode='preset';
   next.origami.fingerTeeth |= 1;
   next.selfLock.joinMode = resolveSelfLockJoinMode(next.selfLock.pattern, next.selfLock.joinMode);
   return next;
@@ -350,7 +385,7 @@ const moduleWords: [RegExp, ModuleType][] = [
   [/开槽插接|开槽互锁|互锁|插接|肋片|华夫|十字格栅|斜交|菱格|interlock|waffle|diagrid/i, 'interlocking'],
   [/编织|斜纹|平纹|weav|twill|bias/i, 'weaving'],
   [/折纸|origami|pleat/i, 'origami'],
-  [/切割折叠|切折|折面|蜂巢|拉花|百叶|镂空|kirigami/i, 'kirigami'],
+  [/切割折叠|切折|折面|蜂巢|百叶|镂空|kirigami/i, 'kirigami'],
 ];
 const moduleNames: Record<ModuleType, string> = {
   kirigami: '切割折叠',
@@ -359,6 +394,7 @@ const moduleNames: Record<ModuleType, string> = {
   origami: '折纸成型',
   selfLock: '自锁拼片',
   kerfBend: '切缝弯板',
+  pullCut: '拉花成型',
 };
 const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|variant|inspir|alternatives/i;
 
@@ -394,7 +430,57 @@ function proposals(patch: Patch): DesignVariantProposal[] {
   ];
 }
 
+const pullWords = /拉花|pull[\s-]*cut/i;
+function offlinePullCut(prompt:string,state:DesignState): AgentResult {
+  const c=state.pullCut;
+  const pattern = /螺旋|spiral/i.test(prompt) ? 'spiralCut' : /花瓣|petal/i.test(prompt) ? 'petalWave'
+    : /多边|[四六八468]边|polygon/i.test(prompt) ? 'polygonRing' : /菱格|linear/i.test(prompt) ? 'linearGrid'
+    : /同心|圆形|concentric/i.test(prompt) ? 'concentricCircle' : undefined;
+  const preset=PULLCUT_PATTERN_PRESETS.find(p => p.id===pattern);
+  const change:Partial<PullCutConfig> = preset ? {sourceMode:'preset',pattern,...preset.defaults} : {};
+  if (pattern==='polygonRing') change.polygonSides=/[四4]边/.test(prompt) ? 4 : /[八8]边/.test(prompt) ? 8 : 6;
+  const height=prompt.match(/(?:拉伸高度|高度|拉高到?|提拉到?)\s*(\d+)/);
+  const size=prompt.match(/(?:直径|宽度|尺寸)\s*(\d+(?:\.\d+)?)/);
+  const count=prompt.match(/(\d+)\s*(?:圈|排)/);
+  const progress=prompt.match(/(\d+)\s*[%％]/);
+  const angle=prompt.match(/扭转(?:角度|到)?\s*([+-]?\d+)/);
+  const shape=PULLCUT_PROFILE_PRESETS.find(p => prompt.replace('花瓣波浪','花瓣').includes(p.nameZh));
+  if (height) change.pullHeight=+height[1];
+  else if (/拉高|增高|高一点|raise/i.test(prompt)) change.pullHeight=c.pullHeight+20;
+  else if (/压低|降低|矮一点/.test(prompt)) change.pullHeight=c.pullHeight-20;
+  if (size) change.sheetDiameter=+size[1];
+  if (count) change.ringCount=+count[1];
+  if (shape) change.profileShape=shape.id;
+  if (angle) change.twistDeg=+angle[1];
+  else if (/取消扭转|不扭转/.test(prompt)) change.twistDeg=0;
+  else if (/扭转|twist/i.test(prompt)) change.twistDeg=c.twistDeg+30;
+  if (progress) change.pullProgress=+progress[1]/100;
+  if (/展平|平铺|放平/.test(prompt)) change.pullProgress=0;
+  if (/双向|对拉/.test(prompt)) change.pullMode='doublePull';
+  if (/单向/.test(prompt)) change.pullMode='liftCenter';
+  if (/回中/.test(prompt)) change.pullOffsetX=change.pullOffsetY=0;
+  if (/加宽桥|加固|稳固/.test(prompt)) change.bridgeRatio=c.bridgeRatio+.03;
+  const id=materialWords.find(([re]) => re.test(prompt))?.[1];
+  const gauge=prompt.match(/(?:板厚|厚度|厚)\s*(\d*\.?\d+)|(\d*\.?\d+)\s*(?:mm|毫米)\s*(?:厚|卡纸|纸板|聚丙烯|木皮)/i);
+  const patch:Patch={module:'pullCut',pullCut:change};
+  if (id || gauge) patch.material={id:id ?? state.material.id,thickness:gauge ? Number(gauge[1] ?? gauge[2]) : MATERIAL_PRESETS[id!].defaultThickness};
+  const safe=safePatch(state,patch), next=applyDesignPatch(state,safe).pullCut;
+  const craftAdvice=['用薄卡纸试切，保留交错的连接桥。提拉时观察切缝端部，发现撕裂就降低高度或加宽桥。'];
+  if (comparison.test(prompt)) return {
+    reply:'可以比较同心环带、连续螺旋和菱格的透光效果。',craftAdvice,engineSource:'local',
+    variants:PULLCUT_PATTERN_PRESETS.filter(p => ['concentricCircle','spiralCut','linearGrid'].includes(p.id))
+      .map(p => ({name:p.nameZh,tagline:p.noteZh,patch:{...safe,pullCut:{...safe.pullCut,...p.defaults,sourceMode:'preset',pattern:p.id}}})),
+  };
+  const summary=pullCutName(next)+' · 高度 '+next.pullHeight+' mm · 扭转 '+next.twistDeg+'°';
+  return {reply:'当前为'+summary+'。拖动「拉展进度」可查看切缝从平面逐步张开的过程。',
+    craftAdvice,engineSource:'local',patch:safe,appliedSummary:summary};
+}
+
 function offline(prompt: string, state: DesignState, stability: StabilityMetrics): AgentResult {
+  if (pullWords.test(prompt) || (state.module==='pullCut' &&
+      (/菱格|花瓣|波浪轮廓|轮廓.*波浪/.test(prompt) || !moduleWords.some(([re]) => re.test(prompt))))) {
+    return offlinePullCut(prompt,state);
+  }
   const patch: Patch = {};
   const edits: string[] = [];
   const type = surfaceWords.find(([re]) => re.test(prompt))?.[1];
@@ -686,7 +772,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 
@@ -777,7 +863,11 @@ export async function askMaterialAgent(userPrompt: string, currentState: DesignS
     const messages: Message[] = [{
       role: 'system', content: SYSTEM_PROMPT,
     }, ...history.slice(-10).map(({ role, content }) => ({ role, content })),
-    { role: 'user', content: JSON.stringify({ currentState, stability, request: userPrompt }) }];
+    { role: 'user', content: JSON.stringify({ currentState: { ...currentState, pullCut: {
+      ...currentState.pullCut, customPattern: currentState.pullCut.customPattern && {
+        slitCount: currentState.pullCut.customPattern.slitCount, ringEstimate: currentState.pullCut.customPattern.ringEstimate,
+      },
+    } }, stability, request: userPrompt }) }];
     const data = await completion(settings, messages);
     if (typeof data.reply !== 'string' || !data.reply.trim() || !Array.isArray(data.craftAdvice)) throw new Error('format');
     const variants: DesignVariantProposal[] = [];

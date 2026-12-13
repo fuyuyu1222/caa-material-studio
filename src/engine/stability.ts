@@ -57,6 +57,7 @@ function craftWarnings(
   sheetCount: number,
   jointFit?: SelfLockJointFit,
   kerfPhysics?: KerfPhysicsMetrics,
+  bridgeMm?: number,
 ) {
   const { material, module, interlocking, weaving, selfLock } = state;
   const preset = MATERIAL_PRESETS[material.id];
@@ -98,6 +99,14 @@ function craftWarnings(
     warnings.unshift(resolveOrigamiHingeMode(state.origami.hingeMode, material.thickness) === 'fingerJoint'
       ? `共 ${sheetCount} 块折板（F01–F${String(sheetCount).padStart(2, '0')}）。按当前齿榫公差 ${state.origami.kerfTolerance.toFixed(2)} mm 试切并校正切缝补偿，按编号依次干装互补齿榫。核对二面角后，木板用木工胶、亚克力用适配胶少量点粘。`
       : '先用同批边料测试激光功率。按 3D 橙色山折在正面浅刻，绿色谷折翻面定位后浅刻，也可用虚线减弱折线。');
+  } else if (module === 'pullCut') {
+    warnings.unshift('先用薄牛皮卡纸、PP 或薄木皮试样。预览不计算断裂与回弹，提拉后可能需要支架定形。');
+    if (bridgeMm !== undefined && bridgeMm < Math.max(.8,2*material.thickness)) {
+      warnings.unshift(`最近的切缝端点相距约 ${bridgeMm.toFixed(2)} mm。建议先按两倍板厚留桥并考虑切缝损耗，试切后检查桥端。`);
+    }
+    if (material.thickness>1.5 && !['cardboard','polypropylene'].includes(material.id)) {
+      warnings.unshift(`${preset.nameZh}厚度超过 1.5 mm，窄桥拉展时可能折断。建议换薄片或减小拉伸高度。`);
+    }
   } else if (module === 'kerfBend') {
     const kPreset = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern);
     if (kerfPhysics) {
@@ -120,6 +129,7 @@ function craftWarnings(
     warnings.push(
       module === 'origami'
         ? '接地支撑偏窄。调节折展进度，检查接地折边，并用小样复查站立状态。'
+        : module === 'pullCut' ? '支撑不足。将提拉中心移回中间，降低高度或固定外缘。'
         : module === 'kerfBend'
           ? '接地支撑偏窄。可调大弯折角度（如 110°–150°）或调整切缝位置，使两端平稳落地。'
           : '接地支撑偏窄。加宽底座或拖动底部操控点扩大着地支撑面，再用实物小样复查。',
@@ -154,7 +164,9 @@ export function evaluateStability(
   }
   const size = bounds.getSize(new Vector3());
   const center = sheetArea ? moment.divideScalar(sheetArea) : moment;
-  const threshold = Math.max(8, size.y * 0.05);
+  // A lifted sheet retains its flat stock mass. Count only actual near-rim contacts.
+  if (state.module === 'pullCut') sheetArea = sheets[0]?.geometry.userData.flatAreaMm2 ?? sheetArea;
+  const threshold = state.module === 'pullCut' ? .5 : Math.max(8, size.y * 0.05);
   const contacts: Point2D[] = [];
   for (const { geometry } of sheets) {
     const pos = geometry.getAttribute('position');
@@ -183,6 +195,6 @@ export function evaluateStability(
     groundHull2D: hull.map(p => [p.x, p.y]), supportAreaCm2: Math.abs(signedArea(hull)) / 100,
     estimatedWeightGrams: sheetArea * state.material.thickness * MATERIAL_PRESETS[state.material.id].densityKgM3 * 1e-6,
     partCount: sheets.length, isStandingStable: level === 'stable', stabilityLevel: level,
-    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, parts3D.length - sheets.length, sheets.length, jointFit, kerfPhysics),
+    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, parts3D.length - sheets.length, sheets.length, jointFit, kerfPhysics, sheets[0]?.geometry.userData.bridgeMm),
   };
 }

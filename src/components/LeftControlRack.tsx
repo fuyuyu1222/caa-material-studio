@@ -3,7 +3,7 @@ import { ArrowRight, Move3d, Plus, RotateCcw, Trash2, Upload } from 'lucide-reac
 import {
   ORIGAMI_SURFACE_NAMES, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
-  KERF_PATTERN_PRESETS,
+  KERF_PATTERN_PRESETS, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS,
   KERF_SHEET_SHAPE_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
   LASER_BED_PRESETS,
@@ -17,6 +17,9 @@ import { createDefaultKerfZone, resolveKerfSheetOutline, resolveKerfZones } from
 import { placedLaserGeometry } from '../engine/nesting';
 import { generateOrigamiTemplateSVG, parseOrigamiFile } from '../engine/origamiImport';
 import { triggerDownload } from '../exporters/xrExport';
+import type { PullCutConfig, Point2D } from '../types/design';
+import { preparePullCutImport } from '../engine/pullCut';
+import { generatePullCutTemplateSVG, parsePullCutFile } from '../engine/pullCutImport';
 import { parseVectorFile } from '../engine/vectorImport';
 import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode, type KerfBendZone, type ModuleType, type SurfaceType } from '../types/design';
 import { OrigamiModeSwitch } from './OrigamiModeSwitch';
@@ -32,6 +35,7 @@ const modules = [
   ['weaving', '条带编织', 'Weaving'],
   ['origami', '折纸成型', 'Origami'],
   ['kerfBend', '切缝弯板', 'Kerf Bend'],
+  ['pullCut', '拉花成型', 'Pull-Cut'],
 ] as const;
 
 const shortNames: Record<SurfaceType, string> = {
@@ -42,6 +46,13 @@ const shortNames: Record<SurfaceType, string> = {
 
 const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
   origami: <><path d="M3 17 25 3 47 17 25 31ZM3 17l22 5 22-5M25 3v19"/><path strokeDasharray="2 2" d="m3 17 22-5 22 5M25 22v9"/></>,
+  pullCut: <>
+    <ellipse cx="25" cy="24" rx="21" ry="6"/>
+    <ellipse cx="25" cy="17" rx="17" ry="5"/>
+    <ellipse cx="25" cy="11" rx="12" ry="4"/>
+    <ellipse cx="25" cy="6" rx="6" ry="2"/>
+    <path d="M4 24Q7 10 19 6M46 24Q43 10 31 6M10 28l6-7-2-8 8-5m18 20-6-7 2-8-8-5M25 30l-9-9 9-6 9 6z"/>
+  </>,
   kerfBend: <>
     <path d="M4 25C10 8 20 5 28 7C37 9 43 16 46 25L36 28C33 20 29 15 24 14C19 13 15 17 12 28Z"/>
     <path d="M13 13l5 3M17 10l5 3M22 9l4 4M28 10l3 5M33 13l3 5M37 17l3 4"/>
@@ -498,6 +509,126 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
     </div>
     <OrigamiFileGuide custom={custom}/>
   </>;
+}
+
+function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'|'onPatchState'>) {
+  const c=state.pullCut, file=useRef<HTMLInputElement>(null);
+  const [error,setError]=useState('');
+  const [loading,setLoading]=useState(false);
+  const patch=(pullCut:Partial<PullCutConfig>) => onPatchState({pullCut});
+  const slider=slidersFor(c,patch);
+  const percent=(key:'bridgeRatio'|'innerHoleRatio'|'pullOffsetX'|'pullOffsetY'|'pullProgress',
+    label:string,min:number,max:number) => <Slider label={label} min={min} max={max} step={1} unit="%"
+      value={Math.round(c[key]*100)} change={v => patch({[key]:v/100})}/>;
+  const sampleName='标准拉花 110 mm.svg';
+  async function load(source?:File) {
+    setLoading(true);
+    setError('');
+    try {
+      const customPattern=await parsePullCutFile(source?.name ?? sampleName,source ? await source.arrayBuffer() : generatePullCutTemplateSVG());
+      const sheetDiameter=Math.round(Math.min(450,Math.max(100,customPattern.origWidth,customPattern.origHeight))*10)/10;
+      const next:PullCutConfig={...c,sourceMode:'custom',customPattern,sheetDiameter,pullOffsetX:0,pullOffsetY:0};
+      preparePullCutImport(next);
+      patch(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '无法读取图纸，请核对文件格式。');
+    } finally { setLoading(false); }
+  }
+  const style=(active:boolean) => pill+'!px-1 '+(active ? selected : idle);
+  const preset=PULLCUT_PATTERN_PRESETS.find(p => p.id===c.pattern)!;
+  const drawing=c.customPattern, grid=c.pattern==='linearGrid', spiral=c.pattern==='spiralCut';
+  const w=drawing?.origWidth ?? 0, h=drawing?.origHeight ?? 0, r=Math.max(w,h)/2;
+  const points=(path:Point2D[]) => path.map(p => p.x+','+p.y).join(' ');
+  return <div className="space-y-2">
+    <div className="grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1">
+      {(['preset','custom'] as const).map(mode => <button type="button" key={mode} disabled={loading}
+        aria-pressed={c.sourceMode===mode} className={'rounded py-1.5 text-[11px] font-semibold '+(c.sourceMode===mode?'bg-swiss-cobalt text-white':'hover:bg-swiss-subtle')}
+        onClick={() => {
+          setError('');
+          if (mode==='custom' && !drawing) void load();
+          else patch({sourceMode:mode});
+        }}>{mode==='preset'?'预设拉花':'导入图纸'}</button>)}
+    </div>
+    {error && <p role="alert" className="rounded bg-red-50 p-2 text-xs text-red-800">{error}</p>}
+    {c.sourceMode==='preset' ? <>
+      <div className="grid grid-cols-2 gap-1">
+        {PULLCUT_PATTERN_PRESETS.map(p => <button type="button" key={p.id} aria-pressed={p.id===c.pattern}
+          className={style(p.id===c.pattern)+' flex items-center justify-between !px-2 '+(p.id==='linearGrid'?'col-span-2':'')}
+          onClick={() => patch({pattern:p.id,...p.defaults})}>
+          <strong className="text-[11px]">{p.nameZh}</strong><span className="opacity-60">{p.tagZh}</span>
+        </button>)}
+      </div>
+      <p className="text-[10px] leading-relaxed text-swiss-muted">{preset.noteZh}</p>
+      {c.pattern==='polygonRing' && <div className="grid grid-cols-3 gap-1">{[4,6,8].map(sides =>
+        <button type="button" key={sides} aria-pressed={c.polygonSides===sides} className={style(c.polygonSides===sides)}
+          onClick={() => patch({polygonSides:sides})}>{sides} 边</button>)}</div>}
+      <div>
+        {slider('sheetDiameter',grid?'板材宽度':'板材直径',100,450,1,' mm')}
+        {slider('ringCount',grid?'排数':'圈数',4,18)}
+        {!spiral && slider('bridgesPerRing',grid?'每排切缝数':'每圈桥数',3,12)}
+        {!spiral && percent('bridgeRatio','连接桥比例',4,22)}
+        {!grid && !spiral && percent('innerHoleRatio','中心孔径',0,35)}
+      </div>
+    </> : <>
+      <input type="file" ref={file} hidden accept=".pdf,.svg,.dxf" aria-label="拉花图纸文件" onChange={e => {
+        const item=e.currentTarget.files?.[0];
+        e.currentTarget.value='';
+        if (item) void load(item);
+      }}/>
+      <button type="button" disabled={loading} onClick={() => file.current?.click()}
+        className="flex w-full items-center justify-center gap-2 rounded bg-swiss-cobalt py-2 text-xs font-semibold text-white hover:bg-swiss-cobaltHover">
+        <Upload size={14}/>{loading?'正在解析图纸…':'导入 PDF / SVG / DXF 图纸'}</button>
+      <div className="grid grid-cols-2 gap-1">
+        <button type="button" className={pill+idle} disabled={loading} onClick={() => void load()}>载入示例拉花</button>
+        <button type="button" className={pill+idle} onClick={() => triggerDownload(generatePullCutTemplateSVG(),sampleName,'image/svg+xml')}>下载标准模板 (.svg)</button>
+      </div>
+      {drawing && <div className="rounded border border-swiss-line bg-white p-2 text-[10px]">
+        <div className="truncate font-semibold text-swiss-cobalt" title={drawing.name}>{drawing.name}</div>
+        <div className="my-1 font-mono">原图 {w.toFixed(2)} × {h.toFixed(2)} mm · {drawing.slitCount} 条缝
+          {drawing.ringEstimate && ' · 约 '+drawing.ringEstimate+' 圈'}</div>
+        <svg role="img" aria-label="切缝与提拉中心" className="h-32 w-full" fill="none"
+          viewBox={[-.06*r,-.06*r,w+.12*r,h+.12*r].join(' ')}>
+          <g transform={'translate(0 '+h+') scale(1 -1)'}>
+            {[drawing.outerLoop,...drawing.holes].map((p,i) => <polygon key={i} points={points(p)} stroke="#000000" strokeWidth={r*.015}/>)}
+            {drawing.slits.map((p,i) => <polyline key={i} points={points(p)} stroke="#DC2626" strokeWidth={r*.01}/>)}
+            <circle cx={w/2+c.pullOffsetX*r} cy={h/2+c.pullOffsetY*r} r={.047*r} fill="#2546F0" stroke="white" strokeWidth={.014*r}/>
+          </g>
+        </svg>
+        {(r<50 || r>225) && <p className="mt-1 text-amber-800">原图超出 100–450 mm 范围，已等比缩放。</p>}
+        {!drawing.slitCount && <p className="text-amber-800">未检测到开放切线，拉展时没有切缝开口。</p>}
+      </div>}
+      {slider('sheetDiameter','缩放尺寸 (mm)',100,450,.1)}
+      <details className="rounded border border-swiss-line bg-white p-2 text-[10px] leading-relaxed">
+        <summary className="cursor-pointer font-semibold">图纸绘制与导入说明</summary>
+        <ul className="mt-1 list-disc space-y-1 pl-4">
+          <li>从 CAD 按 1:1 导出单页矢量 PDF，移除图框、标注和背景。扫描件无法提取切线。</li>
+          <li>SVG 设置毫米宽高和 viewBox。DXF 使用二维实体和毫米单位，端点在 0.25 mm 内会拼接。</li>
+          <li>闭合外轮廓和内孔。切缝用开放单线，相邻排的连接桥错开半格。桥宽先按至少两倍板厚试切。没有外框时自动补圆。</li>
+          <li>蓝点是提拉中心。导出前核对缩放后的毫米尺寸。红色 CUT 切割，绿色 ENGRAVE 刻字，灰色 BED 仅标示板幅。</li>
+        </ul>
+      </details>
+    </>}
+    <div className="border-t border-swiss-line pt-2">
+      <h3 className="mb-1 text-xs font-bold">3D 拉展成形</h3>
+      {percent('pullProgress','拉展进度',0,100)}
+      {slider('pullHeight','拉伸高度',20,320,1,' mm')}
+      <div className="my-1 text-[11px]">拉展轮廓</div>
+      <div className="grid grid-cols-5 gap-1">{PULLCUT_PROFILE_PRESETS.map(p =>
+        <button type="button" key={p.id} aria-pressed={c.profileShape===p.id} className={style(c.profileShape===p.id)}
+          onClick={() => patch({profileShape:p.id})}>{p.nameZh}</button>)}</div>
+      <div className="my-2 flex items-center gap-1 text-[11px]"><span className="mr-auto">提拉方式</span>
+        {(['liftCenter','doublePull'] as const).map(mode => <button type="button" key={mode} className={style(c.pullMode===mode)+' w-20'}
+          aria-pressed={c.pullMode===mode} onClick={() => patch({pullMode:mode})}>{mode==='liftCenter'?'单向提拉':'双向对拉'}</button>)}
+      </div>
+      {slider('twistDeg','扭转角度',-180,180,1,'°')}
+      {percent('pullOffsetX','提拉中心 X',-35,35)}
+      {percent('pullOffsetY','提拉中心 Y',-35,35)}
+      {(c.pullOffsetX!==0 || c.pullOffsetY!==0) && <button type="button" className={pill+idle}
+        onClick={() => patch({pullOffsetX:0,pullOffsetY:0})}>回中</button>}
+      <Slider label="板材厚度" value={state.material.thickness} min={.3} max={5} step={.1} unit=" mm"
+        change={thickness => onPatchState({material:{thickness}})}/>
+    </div>
+  </div>;
 }
 
 function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackProps, 'state' | 'output' | 'onPatchState'>) {
@@ -1011,7 +1142,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
   const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
-  const showSurfaceControls = module !== 'kerfBend' && (module !== 'origami' || state.origami.assemblyMode === 'surface');
+  const showSurfaceControls = module !== 'pullCut' && module !== 'kerfBend' && (module !== 'origami' || state.origami.assemblyMode === 'surface');
   const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
   const allowedJoinModes = getAllowedSelfLockJoinModes(selfLock.pattern);
   const joinPresets = SELFLOCK_JOIN_PRESETS.filter(p => allowedJoinModes.includes(p.id));
@@ -1027,7 +1158,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
           onClick={() => onPatchState(type === 'selfLock' && module !== 'selfLock'
             ? { module: type, selfLock: { viewMode: 'unit' } }
             : { module: type })}
-          className={card + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
+          className={card + (type==='pullCut'?'col-span-2 flex items-center justify-center gap-3 [&>svg]:mx-0 ':'') + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
           <Thumbnail kind={type}/>
           <span className="block text-xs font-semibold">{zh}</span>
           <span className="text-[10px] opacity-80">{en}</span>
@@ -1035,6 +1166,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
       </div>
 
       {module === 'origami' && <OrigamiControls {...props} />}
+      {module === 'pullCut' && <PullCutControls state={state} onPatchState={onPatchState}/>}
       {module === 'kerfBend' && <KerfBendControls state={state} output={props.output} onPatchState={onPatchState}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}

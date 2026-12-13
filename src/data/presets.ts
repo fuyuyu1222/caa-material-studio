@@ -2,6 +2,7 @@ import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
 import type {
   DesignState, OrigamiConfig, OrigamiPattern,
   InterlockingPattern,
+  PullCutConfig, PullCutPattern, PullCutProfile,
   KerfBendConfig,
   KerfBendZone,
   KerfPattern,
@@ -275,12 +276,34 @@ export const LASER_BED_PRESETS = [
   { nameZh: '大幅面', width: 1200, height: 900 },
 ];
 
+export const PULLCUT_PATTERN_PRESETS: {
+  id: PullCutPattern; nameZh: string; nameEn: string; tagZh: string; noteZh: string; defaults: Partial<PullCutConfig>;
+}[] = [
+  { id: 'concentricCircle', nameZh: '同心圆拉花', nameEn: 'Concentric', tagZh: '环带', noteZh: '相邻圆环错开半格，提起中心形成透光穹顶。', defaults: { ringCount: 10, bridgesPerRing: 8, profileShape: 'dome' } },
+  { id: 'polygonRing', nameZh: '多边环拉花', nameEn: 'Polygon', tagZh: '折角', noteZh: '沿多边形逐圈切开，保留清晰的转角。', defaults: { polygonSides: 6, bridgesPerRing: 6 } },
+  { id: 'spiralCut', nameZh: '螺旋拉花', nameEn: 'Spiral', tagZh: '单线', noteZh: '一条连续螺线连接中心和外圈，形成弹簧状灯罩。', defaults: { ringCount: 10, profileShape: 'lantern' } },
+  { id: 'petalWave', nameZh: '花瓣波浪拉花', nameEn: 'Petal wave', tagZh: '花缘', noteZh: '花瓣边缘随环带逐层起伏。', defaults: { bridgesPerRing: 8, profileShape: 'dome' } },
+  { id: 'linearGrid', nameZh: '菱格拉花', nameEn: 'Linear grid', tagZh: '矩形', noteZh: '平行切缝交错排列，固定两端后提起中排。', defaults: { ringCount: 11, bridgesPerRing: 6, profileShape: 'dome' } },
+];
+
+export const PULLCUT_PROFILE_PRESETS: { id: PullCutProfile; nameZh: string }[] = [
+  { id: 'dome', nameZh: '穹顶' }, { id: 'cone', nameZh: '尖塔' }, { id: 'lantern', nameZh: '灯笼' },
+  { id: 'funnel', nameZh: '漏斗' }, { id: 'wave', nameZh: '波浪' },
+];
+
+export function pullCutName(c: PullCutConfig) {
+  return c.sourceMode === 'custom' ? c.customPattern?.name ?? '待导入拉花图纸'
+    : PULLCUT_PATTERN_PRESETS.find(p => p.id === c.pattern)!.nameZh;
+}
+
 function recipe(
   title: string,
   type: SurfaceType,
   module: ModuleType,
   id: MaterialId,
   overrides?: {
+    pullCut?: Partial<PullCutConfig>;
+    thickness?: number;
     origamiPattern?: OrigamiPattern;
     kerfPattern?: KerfPattern;
     kerfSheetShape?: Exclude<KerfSheetShape, 'custom'>;
@@ -344,6 +367,12 @@ function recipe(
       kerfTolerance: 0.12,
       apertureRatio: 0,
     },
+    pullCut: {
+      sourceMode: 'preset', pattern: 'concentricCircle', polygonSides: 6, sheetDiameter: 200,
+      ringCount: 10, bridgesPerRing: 8, bridgeRatio: .08, innerHoleRatio: .1,
+      pullProgress: .78, pullHeight: 130, profileShape: 'dome', twistDeg: 0,
+      pullMode: 'liftCenter', pullOffsetX: 0, pullOffsetY: 0, ...overrides?.pullCut,
+    },
     kerfBend: {
       pattern: overrides?.kerfPattern ?? 'straight',
       sheetShape: overrides?.kerfSheetShape ?? 'rect',
@@ -359,7 +388,7 @@ function recipe(
     },
     material: {
       id,
-      thickness: MATERIAL_PRESETS[id].defaultThickness,
+      thickness: overrides?.thickness ?? MATERIAL_PRESETS[id].defaultThickness,
       bedWidth: 600,
       bedHeight: 400,
     },
@@ -368,6 +397,10 @@ function recipe(
 
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪拼片 · 桦木单件', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
+  recipe('同心圆拉花 · 牛皮卡纸', 'torus', 'pullCut', 'cardboard', { thickness: .7 }),
+  recipe('螺旋拉花 · 聚丙烯灯罩', 'torus', 'pullCut', 'polypropylene', {
+    thickness: .8, pullCut: { pattern: 'spiralCut', sheetDiameter: 220, pullHeight: 150, profileShape: 'lantern' },
+  }),
   recipe('切缝弯板 · 整板桦木拱', 'torus', 'kerfBend', 'birch', {
     kerfPattern: 'cross',
     kerfSheetShape: 'rect',
@@ -396,4 +429,5 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('环形折筒 · 桦木拼插', 'torus', 'origami', 'birch', { origamiPattern: 'cylindricalV' }),
 ];
 
+export const QUICK_RECIPES = WORKSHOP_RECIPES;
 export const DEFAULT_DESIGN_STATE = WORKSHOP_RECIPES[0];

@@ -2,7 +2,7 @@ import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/desig
 import { Box3, Color, Mesh, MeshStandardMaterial, Vector3 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { applyDesignPatch } from '../ai/deepseek';
-import { DEFAULT_DESIGN_STATE, KERF_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
+import { DEFAULT_DESIGN_STATE, pullCutName, KERF_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
 import { runDesignPipeline } from '../engine/pipeline';
 import type {
   AssemblyStepInfo,
@@ -49,6 +49,9 @@ function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPart
   }
   if (state.module === 'weaving') {
     return `带宽 ${state.weaving.stripWidth.toFixed(0)} mm · 孔径 Ø${state.weaving.rivetDiameter.toFixed(1)} mm`;
+  }
+  if (state.module === 'pullCut') {
+    return pullCutName(state.pullCut)+' · '+(part2D?.cutPaths?.length ?? 0)+' 条缝 · 拉展 '+Math.round(state.pullCut.pullProgress*100)+'%';
   }
   if (state.module === 'kerfBend') {
     const patName = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern)?.nameZh ?? state.kerfBend.pattern;

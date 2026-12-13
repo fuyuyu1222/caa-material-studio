@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
 import { DEEPSEEK_PROMPT_CHIPS, isDeepSeekConfigured } from '../ai/deepseek';
-import { KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type { AgentMessage, DesignVariantProposal } from '../types/design';
 import type { RightAgentDeckProps } from '../types/ui';
 
@@ -9,7 +9,9 @@ const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-w
 const outline = 'rounded-md border border-swiss-line bg-white px-2 py-1.5 text-xs hover:border-swiss-lineStrong hover:bg-swiss-subtle';
 const origamiPrompts = ['用折纸铺满莫比乌斯环', '按连接点生成马鞍面', '再吸附 3 个模块', '对比折纸三大曲面方案']
   .map(prompt => ({ label: prompt, prompt }));
-const moduleNames = { kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
+const pullCutPrompts = ['拉高一点','加扭转','六边形拉花','花瓣拉花','螺旋拉花','对比3种拉花方案']
+  .map(prompt => ({ label: prompt, prompt }));
+const moduleNames = { pullCut: '拉花成型', kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
 const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
 const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
 
@@ -91,13 +93,13 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
       </header>
       {tab === 'chat' ? <>
         <div ref={stream} role="log" aria-label="智能体对话" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-          {!messages.length && <p className="rounded-lg border border-swiss-line bg-white p-3 text-sm leading-relaxed">想让曲面怎样变化？输入你的想法，或点选下方提示词。</p>}
+          {!messages.length && <p className="rounded-lg border border-swiss-line bg-white p-3 text-sm leading-relaxed">{props.state.module==='pullCut' ? '可以试试「同心圆拉花」或「拉高一点」，也可以在左侧导入自己的切割图纸。' : '想让曲面怎样变化？输入你的想法，或点选下方提示词。'}</p>}
           {messages.map(message => <MessageCard key={message.id} message={message} apply={props.onApplyVariant} />)}
           {isThinking && <p className="flex items-center gap-2 text-xs text-swiss-muted"><LoaderCircle size={14} className="motion-safe:animate-spin" />正在推演方案…</p>}
         </div>
         <footer className="max-h-[52%] shrink-0 space-y-2 overflow-y-auto border-t border-swiss-line p-3">
           <div aria-label="快捷提示词" className="flex flex-wrap gap-1">
-            {(props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
+            {(props.state.module === 'pullCut' ? pullCutPrompts : props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
               className="rounded-full border border-swiss-line bg-white px-2 py-1 text-[11px] hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-50">{chip.label}</button>)}
           </div>
           {warnings.length > 0 && <details className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
@@ -128,7 +130,7 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
               </div>
               <div className="flex flex-wrap gap-1 text-[11px]">
                 {[
-                  s.state.module === 'origami'
+                  s.state.module === 'pullCut' ? pullCutName(s.state.pullCut) : s.state.module === 'origami'
                     ? (s.state.origami.sourceMode === 'custom' ? s.state.origami.customPattern?.name : undefined) ?? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh
                     : s.state.module === 'kerfBend'
                       ? (KERF_PATTERN_PRESETS.find(p => p.id === s.state.kerfBend.pattern)?.nameZh ?? '整板')

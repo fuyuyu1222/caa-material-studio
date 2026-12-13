@@ -110,7 +110,7 @@ function cleanLoop(pts: Point2D[], eps = 1e-3): Point2D[] {
   return reduced.length >= 3 ? reduced : out;
 }
 
-function dpSimplifyOpen(pts: Point2D[], tol: number): Point2D[] {
+export function dpSimplifyOpen(pts: Point2D[], tol: number): Point2D[] {
   if (pts.length <= 2) return pts;
   let maxDist = 0;
   let maxIdx = 0;
@@ -160,7 +160,7 @@ export function simplifyPolygon(loop: Point2D[], maxPoints = 180): Point2D[] {
   return pts;
 }
 
-function sampleCubic(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, steps = 12): Point2D[] {
+export function sampleCubic(p0: Point2D, p1: Point2D, p2: Point2D, p3: Point2D, steps = 12): Point2D[] {
   const out: Point2D[] = [];
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;

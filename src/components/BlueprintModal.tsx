@@ -17,8 +17,9 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
   const [selectedPart, setPart] = useState('');
   const [visible, setVisible] = useState({ CUT: true, SCORE: true, ENGRAVE: true });
   const origami = state.module === 'origami';
-  const sliderLabel = origami ? '板幅宽' : '整体尺寸';
-  const sliderValue = origami ? state.origami.sheetWidth : state.surface.scale;
+  const pullCut = state.module === 'pullCut';
+  const sliderLabel = pullCut ? '板材尺寸' : origami ? '板幅宽' : '整体尺寸';
+  const sliderValue = pullCut ? state.pullCut.sheetDiameter : origami ? state.origami.sheetWidth : state.surface.scale;
   const layout = output.nestedLayout;
   const { bedWidth, bedHeight, sheetCount, overflowParts } = layout;
   const [bbW, bbH, bbD] = output.stability.boundingBoxMm.map(n => Math.round(n));
@@ -78,7 +79,7 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
             ))}
           </div>
           <span className="text-[10px] text-[#15803D]">
-            绿色 ENGRAVE 图层编号（如 M1-01）随 DXF / SVG 导出，激光雕刻清晰可见
+            {pullCut ? '红色 CUT 包含外框、内孔与单次切缝。BED 仅标示板幅。' : '绿色 ENGRAVE 图层编号（如 M1-01）随 DXF / SVG 导出，激光雕刻清晰可见'}
           </span>
         </div>
       )}
@@ -95,14 +96,14 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
               type="range"
               aria-label={sliderLabel}
               className="swiss-slider w-28"
-              min={origami ? 120 : 180}
+              min={pullCut ? 100 : origami ? 120 : 180}
               max={origami ? 560 : 450}
-              step={origami ? 10 : 1}
+              step={pullCut ? .1 : origami ? 10 : 1}
               value={sliderValue}
-              onChange={(e) => onPatchState(origami ? { origami: { sheetWidth: e.currentTarget.valueAsNumber } } : { surface: { scale: e.currentTarget.valueAsNumber } })}
+              onChange={(e) => onPatchState(pullCut ? {pullCut:{sheetDiameter:e.currentTarget.valueAsNumber}} : origami ? { origami: { sheetWidth: e.currentTarget.valueAsNumber } } : { surface: { scale: e.currentTarget.valueAsNumber } })}
             />
-            <span className="min-w-[3.4rem] text-right font-mono text-[11px] font-semibold tabular-nums text-swiss-cobalt">
-              {Math.round(sliderValue)} mm
+            <span className="min-w-[4.2rem] shrink-0 whitespace-nowrap text-right font-mono text-[11px] font-semibold tabular-nums text-swiss-cobalt">
+              {pullCut ? Number(sliderValue.toFixed(1)) : Math.round(sliderValue)} mm
             </span>
           </label>
         )}
