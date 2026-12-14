@@ -13,6 +13,7 @@ export type UnitModelConnectorKind = 'face' | 'point';
 export type UnitModelOrientation = 'orig' | 'zToY' | 'xToY';
 
 export interface ImportedUnitMesh3D {
+  removedDegenerates?: number;
   name: string;
   format: 'stl' | 'step';
   /** Flat XYZ coordinates in mm, centered on the original bounding box. */
@@ -130,6 +131,7 @@ export type PullCutProfile = 'dome' | 'cone' | 'lantern' | 'funnel' | 'wave';
 export type PullCutPullMode = 'liftCenter' | 'doublePull';
 
 export interface ImportedPullCut2D {
+  inferredOutline?: boolean;
   name: string;
   outerLoop: Point2D[];
   holes: Point2D[][];
@@ -345,6 +347,7 @@ export interface ImportedOrigamiCrease {
 }
 
 export interface ImportedOrigami2D {
+  inferredOutline?: boolean;
   name: string;
   /** CCW boundary in millimetres, with its lower-left bounds at the origin. */
   outerLoop: Point2D[];
@@ -461,6 +464,8 @@ export interface KerfBendZone {
 }
 
 export interface ImportedVector2D {
+  /** Before auto-scaling and discarding disconnected paths. */
+  sourceGeometry?: { width: number; height: number; openChains: number; disconnected: number };
   name: string;
   /** Outer contour loop in mm (normalized lower-left to 0,0) */
   outerLoop: Point2D[];
@@ -764,7 +769,41 @@ export interface DesignVariantProposal {
   patch: DeepPartial<DesignState>;
 }
 
+export type ImportCheckSeverity = 'pass' | 'warn' | 'error';
+
+export interface ImportLayerSummary {
+  name: string;
+  role: string;
+  count: number;
+  color?: string;
+  status: ImportCheckSeverity;
+}
+
+export interface ImportCheckItem {
+  label: string;
+  detail: string;
+  status: ImportCheckSeverity;
+}
+
+export interface ImportCheckReport {
+  id: string;
+  timestamp: number;
+  module: 'origami' | 'pullCut' | 'kerfBend' | 'unitModel';
+  moduleLabel: string;
+  fileName: string;
+  fileKind: '2d' | '3d';
+  format: string;
+  status: ImportCheckSeverity;
+  headline: string;
+  summary: string;
+  dimensionsMm?: string;
+  layers: ImportLayerSummary[];
+  checks: ImportCheckItem[];
+  suggestions: string[];
+}
+
 export interface AgentMessage {
+  importReport?: ImportCheckReport;
   id: string;
   role: 'user' | 'assistant';
   content: string;

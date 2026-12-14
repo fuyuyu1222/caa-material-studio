@@ -167,6 +167,7 @@ function classify(name: string, raw: P[][], tolerance: number): ImportedPullCut2
   const {loops,open} = stitch(raw,tolerance);
   loops.sort((a,b) => Math.abs(signedArea(b))-Math.abs(signedArea(a)));
   let outer = loops.shift();
+  const inferredOutline = !outer;
   if (!outer) {
     if (!open.length) throw new Error('未识别到矢量切线，请检查文件图层。扫描图和位图无法直接拉展。');
     const pts = open.flat(), box = bounds(pts);
@@ -189,7 +190,7 @@ function classify(name: string, raw: P[][], tolerance: number): ImportedPullCut2
   });
   const radii = slits.map(p => dist(p[Math.floor(p.length/2)],center)).sort((a,b) => a-b);
   const groups = radii.filter((r,i) => !i || r-radii[i-1] > Math.max(.15, Math.max(width,height)*.006));
-  return {name,outerLoop,holes,slits,origWidth:width,origHeight:height,slitCount:slits.length,
+  return {name,inferredOutline,outerLoop,holes,slits,origWidth:width,origHeight:height,slitCount:slits.length,
     ...(groups.length && groups.length*2 <= radii.length ? {ringEstimate:groups.length} : {})};
 }
 

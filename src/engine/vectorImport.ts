@@ -337,7 +337,9 @@ export function readAttrs(attrStr: string): Record<string, string> {
   return attrs;
 }
 
-function finalizeLoops(rawLoops: Point2D[][], name: string): ImportedVector2D {
+function finalizeLoops(rawLoops: Point2D[][], name: string, segments: Point2D[][], tolerance: number): ImportedVector2D {
+  const { loops, openChains } = chainOpenSegments(segments, tolerance);
+  rawLoops.push(...loops);
   const cleaned = rawLoops
     .map((l) => simplifyPolygon(l, 180))
     .filter((l) => l.length >= 3 && Math.abs(signedArea(l)) > 1e-2);
@@ -383,21 +385,25 @@ function finalizeLoops(rawLoops: Point2D[][], name: string): ImportedVector2D {
 
   // Collect interior holes strictly inside the outer contour
   const holes: Point2D[][] = [];
+  let disconnected = 0;
   for (let i = 1; i < cleaned.length; i++) {
     const candidate = cleaned[i];
     const cx = candidate.reduce((s, p) => s + p.x, 0) / candidate.length;
     const cy = candidate.reduce((s, p) => s + p.y, 0) / candidate.length;
+    if (!pointInPolygon({ x: cx, y: cy }, rawOuter)) {
+      disconnected++;
+      continue;
+    }
     const areaRatio = Math.abs(signedArea(candidate)) / Math.abs(signedArea(rawOuter));
     if (areaRatio < 0.0005 || areaRatio > 0.85) continue;
-    if (pointInPolygon({ x: cx, y: cy }, rawOuter)) {
-      const hole = candidate.map(normPt);
-      if (signedArea(hole) > 0) hole.reverse(); // holes are CW
-      holes.push(hole);
-    }
+    const hole = candidate.map(normPt);
+    if (signedArea(hole) > 0) hole.reverse(); // holes are CW
+    holes.push(hole);
   }
 
   return {
     name,
+    sourceGeometry: { width: rawW, height: rawH, openChains, disconnected },
     outerLoop,
     holes,
     origWidth,
@@ -430,6 +436,7 @@ export function parseSVGToVector(content: string, name = 'imported.svg'): Import
   }
 
   const loops: Point2D[][] = [];
+  const openSegments: Point2D[][] = [];
   const stack: Mat2D[] = [IDENTITY];
   const tagRe = /<(\/?)([a-zA-Z][\w:-]*)([^>]*?)(\/?)>/g;
   let m: RegExpExecArray | null;
@@ -462,19 +469,23 @@ export function parseSVGToVector(content: string, name = 'imported.svg'): Import
       continue;
     }
 
-    const pushLoop = (pts: Point2D[]) => {
-      if (pts.length < 3) return;
-      loops.push(
-        pts.map((p) => {
-          const t = applyMat(curMat, p);
-          // Flip SVG Y-down into CAD Y-up
-          return { x: t.x * scaleX, y: -t.y * scaleY };
-        }),
-      );
+    const pushLoop = (pts: Point2D[]): void => {
+      if (pts.length < 2) return;
+      const path = pts.map(p => {
+        const t = applyMat(curMat, p);
+        return { x: t.x * scaleX, y: -t.y * scaleY };
+      });
+      const first = path[0], last = path[path.length - 1];
+      if (['path', 'polyline', 'line'].includes(tag) && Math.hypot(first.x - last.x, first.y - last.y) > .01) {
+        openSegments.push(path);
+      } else if (path.length >= 3) loops.push(path);
     };
 
     if (tag === 'path' && attrs.d) {
       for (const sub of parseSvgPathData(attrs.d)) pushLoop(sub);
+    } else if (tag === 'line') {
+      pushLoop([{ x: Number(attrs.x1 ?? 0), y: Number(attrs.y1 ?? 0) },
+        { x: Number(attrs.x2 ?? 0), y: Number(attrs.y2 ?? 0) }]);
     } else if (tag === 'rect') {
       const x = Number(attrs.x ?? 0);
       const y = Number(attrs.y ?? 0);
@@ -546,7 +557,7 @@ export function parseSVGToVector(content: string, name = 'imported.svg'): Import
     }
   }
 
-  return finalizeLoops(loops, name);
+  return finalizeLoops(loops, name, openSegments, .01);
 }
 
 /** Sample a DXF bulge segment between two consecutive polyline vertices. */
@@ -579,7 +590,8 @@ export function sampleDxfBulge(p0: Point2D, p1: Point2D, bulge: number): Point2D
 }
 
 /** Chain open DXF LINE / ARC segments into closed loops when endpoints match. */
-function chainOpenSegments(segments: Point2D[][], tol = 0.35): Point2D[][] {
+function chainOpenSegments(segments: Point2D[][], tol: number): { loops: Point2D[][]; openChains: number } {
+  let openChains = 0;
   const remaining = segments.filter((s) => s.length >= 2);
   const loops: Point2D[][] = [];
   const dist = (a: Point2D, b: Point2D) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -609,9 +621,10 @@ function chainOpenSegments(segments: Point2D[][], tol = 0.35): Point2D[][] {
         loops.push(chain);
         break;
       }
+      if (!extended) openChains++;
     }
   }
-  return loops;
+  return { loops, openChains };
 }
 
 export function parseDXFToVector(content: string, name = 'imported.dxf'): ImportedVector2D {
@@ -810,11 +823,7 @@ export function parseDXFToVector(content: string, name = 'imported.dxf'): Import
     while (i < pairs.length && pairs[i][0] !== 0) i++;
   }
 
-  if (openSegments.length > 0) {
-    loops.push(...chainOpenSegments(openSegments));
-  }
-
-  return finalizeLoops(loops, name);
+  return finalizeLoops(loops, name, openSegments, .35);
 }
 
 export function parseVectorFile(filename: string, content: string): ImportedVector2D {

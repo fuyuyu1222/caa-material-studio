@@ -22,21 +22,15 @@ function centered(name: string, format: ImportedUnitMesh3D['format'], positions:
 }
 
 // Test neighboring buckets too, so near-identical vertices across a cell boundary weld.
-function weld(geometry: BufferGeometry, name: string) {
-  const attr = geometry.getAttribute('position');
-  if (!attr?.count || attr.count % 3) throw new Error(stlError);
-  if (attr.count > 750000) throw new Error(simplify);
-  geometry.computeBoundingBox();
-  const box = geometry.boundingBox!;
-  const tolerance = Math.max(...box.getSize(new Vector3()).toArray()) * 1e-4;
-  if (!(tolerance > 0 && Number.isFinite(tolerance))) throw new Error(stlError);
-  const buckets = new Map<number, number[]>(), positions: number[] = [], indices: number[] = [];
-  const p = new Vector3(), other = new Vector3();
+export function createVertexWelder(min: Vector3, tolerance: number): {
+  positions: number[]; vertex: (p: Vector3) => number;
+} {
+  const buckets = new Map<number, number[]>(), positions: number[] = [];
+  const other = new Vector3();
   const key = (x: number, y: number, z: number) => (x * 10004 + y) * 10004 + z;
-  function vertex(i: number) {
-    p.fromBufferAttribute(attr, i);
-    const x = Math.floor((p.x - box.min.x) / tolerance), y = Math.floor((p.y - box.min.y) / tolerance);
-    const z = Math.floor((p.z - box.min.z) / tolerance);
+  function vertex(p: Vector3): number {
+    const x = Math.floor((p.x - min.x) / tolerance), y = Math.floor((p.y - min.y) / tolerance);
+    const z = Math.floor((p.z - min.z) / tolerance);
     for (const dx of [0,-1,1]) for (const dy of [0,-1,1]) for (const dz of [0,-1,1]) {
       const bucket = buckets.get(key(x + dx, y + dy, z + dz));
       if (bucket) for (const j of bucket) {
@@ -50,13 +44,29 @@ function weld(geometry: BufferGeometry, name: string) {
     p.toArray(positions, positions.length);
     return id;
   }
+  return { positions, vertex };
+}
+
+function weld(geometry: BufferGeometry, name: string) {
+  const attr = geometry.getAttribute('position');
+  if (!attr?.count || attr.count % 3) throw new Error(stlError);
+  if (attr.count > 750000) throw new Error(simplify);
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const tolerance = Math.max(...box.getSize(new Vector3()).toArray()) * 1e-4;
+  if (!(tolerance > 0 && Number.isFinite(tolerance))) throw new Error(stlError);
+  const { positions, vertex } = createVertexWelder(box.min, tolerance);
+  const indices: number[] = [], p = new Vector3();
+  const indexAt = (i: number): number => vertex(p.fromBufferAttribute(attr, i));
   const a = new Vector3(), b = new Vector3(), c = new Vector3();
   for (let i = 0; i < attr.count; i += 3) {
-    const u = vertex(i), v = vertex(i+1), w = vertex(i+2);
+    const u = indexAt(i), v = indexAt(i+1), w = indexAt(i+2);
     a.fromArray(positions,3*u);
     if (b.fromArray(positions,3*v).sub(a).cross(c.fromArray(positions,3*w).sub(a)).lengthSq() > 0) indices.push(u,v,w);
   }
-  return centered(name, 'stl', positions, indices);
+  const mesh = centered(name, 'stl', positions, indices);
+  if (attr.count > indices.length) mesh.removedDegenerates = (attr.count - indices.length) / 3;
+  return mesh;
 }
 
 export function parseStlBuffer(name: string, buffer: ArrayBuffer): ImportedUnitMesh3D {

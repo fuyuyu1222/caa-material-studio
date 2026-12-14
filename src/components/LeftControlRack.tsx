@@ -22,7 +22,8 @@ import { createDefaultKerfZone, resolveKerfSheetOutline, resolveKerfZones } from
 import { placedLaserGeometry } from '../engine/nesting';
 import { generateOrigamiTemplateSVG, parseOrigamiFile } from '../engine/origamiImport';
 import { triggerDownload } from '../exporters/xrExport';
-import type { PullCutConfig, Point2D } from '../types/design';
+import { checkKerfVectorImport, checkOrigamiImport, checkPullCutImport, checkUnitModelImport, emitImportReport } from '../engine/importCheck';
+import type { ImportedPullCut2D, PullCutConfig, Point2D } from '../types/design';
 import { preparePullCutImport } from '../engine/pullCut';
 import { generatePullCutTemplateSVG, parsePullCutFile } from '../engine/pullCutImport';
 import { parseVectorFile } from '../engine/vectorImport';
@@ -267,11 +268,12 @@ function OrigamiImportControls({ state, onPatchState }: Pick<LeftControlRackProp
   const input = useRef<HTMLInputElement>(null), request = useRef(0);
   const [error,setError] = useState('');
   const pattern = state.origami.customPattern, templateName = 'origami-miura-template.svg';
-  async function load(name: string, content: string | Promise<string>) {
+  async function load(name: string, content: string | Promise<string>, emitFeedback = true): Promise<void> {
+    let source = '';
     const version = ++request.current;
     setError('');
     try {
-      const source = await content;
+      source = await content;
       if (!input.current || request.current !== version) return;
       const parsed = parseOrigamiFile(name, source);
       onPatchState({ origami: {
@@ -279,8 +281,11 @@ function OrigamiImportControls({ state, onPatchState }: Pick<LeftControlRackProp
         customPattern: parsed,
         sheetWidth: Math.round(Math.max(120, Math.min(480, parsed.origWidth))),
       } });
+      if (emitFeedback) emitImportReport(checkOrigamiImport(name, source, parsed));
     } catch (cause) {
-      if (input.current && request.current === version) setError('导入失败。' + (cause instanceof Error ? cause.message : '请检查图案文件。'));
+      if (!input.current || request.current !== version) return;
+      setError('导入失败。' + (cause instanceof Error ? cause.message : '请检查图案文件。'));
+      if (emitFeedback) emitImportReport(checkOrigamiImport(name, source, undefined, cause));
     }
   }
   return <div className="mb-2 space-y-2">
@@ -531,17 +536,23 @@ function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'
     label:string,min:number,max:number) => <Slider label={label} min={min} max={max} step={1} unit="%"
       value={Math.round(c[key]*100)} change={v => patch({[key]:v/100})}/>;
   const sampleName='标准拉花 110 mm.svg';
-  async function load(source?:File) {
+  async function load(source?: File, emitFeedback = true): Promise<void> {
+    const fileName = source?.name ?? sampleName;
+    let rawInput: string | ArrayBuffer = '';
+    let customPattern: ImportedPullCut2D | undefined;
     setLoading(true);
     setError('');
     try {
-      const customPattern=await parsePullCutFile(source?.name ?? sampleName,source ? await source.arrayBuffer() : generatePullCutTemplateSVG());
+      rawInput = source ? await source.arrayBuffer() : generatePullCutTemplateSVG();
+      customPattern = await parsePullCutFile(fileName, rawInput);
       const sheetDiameter=Math.round(Math.min(450,Math.max(100,customPattern.origWidth,customPattern.origHeight))*10)/10;
       const next:PullCutConfig={...c,sourceMode:'custom',customPattern,sheetDiameter,pullOffsetX:0,pullOffsetY:0};
       preparePullCutImport(next);
       patch(next);
+      if (emitFeedback) emitImportReport(checkPullCutImport(fileName, rawInput, customPattern));
     } catch (e) {
       setError(e instanceof Error ? e.message : '无法读取图纸，请核对文件格式。');
+      if (emitFeedback) emitImportReport(checkPullCutImport(fileName, rawInput, customPattern, e));
     } finally { setLoading(false); }
   }
   const style=(active:boolean) => pill+'!px-1 '+(active ? selected : idle);
@@ -555,7 +566,7 @@ function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'
         aria-pressed={c.sourceMode===mode} className={'rounded py-1.5 text-[11px] font-semibold '+(c.sourceMode===mode?'bg-swiss-cobalt text-white':'hover:bg-swiss-subtle')}
         onClick={() => {
           setError('');
-          if (mode==='custom' && !drawing) void load();
+          if (mode==='custom' && !drawing) void load(undefined, false);
           else patch({sourceMode:mode});
         }}>{mode==='preset'?'预设拉花':'导入图纸'}</button>)}
     </div>
@@ -583,13 +594,13 @@ function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'
       <input type="file" ref={file} hidden accept=".pdf,.svg,.dxf" aria-label="拉花图纸文件" onChange={e => {
         const item=e.currentTarget.files?.[0];
         e.currentTarget.value='';
-        if (item) void load(item);
+        if (item) void load(item, true);
       }}/>
       <button type="button" disabled={loading} onClick={() => file.current?.click()}
         className="flex w-full items-center justify-center gap-2 rounded bg-swiss-cobalt py-2 text-xs font-semibold text-white hover:bg-swiss-cobaltHover">
         <Upload size={14}/>{loading?'正在解析图纸…':'导入 PDF / SVG / DXF 图纸'}</button>
       <div className="grid grid-cols-2 gap-1">
-        <button type="button" className={pill+idle} disabled={loading} onClick={() => void load()}>载入示例拉花</button>
+        <button type="button" className={pill+idle} disabled={loading} onClick={() => void load(undefined, true)}>载入示例拉花</button>
         <button type="button" className={pill+idle} onClick={() => triggerDownload(generatePullCutTemplateSVG(),sampleName,'image/svg+xml')}>下载标准模板 (.svg)</button>
       </div>
       {drawing && <div className="rounded border border-swiss-line bg-white p-2 text-[10px]">
@@ -809,11 +820,12 @@ function KerfBendControls(props:KerfControlProps) {
     setSelectedIdx(Math.max(0, idx - 1));
   }
 
-  async function handleVectorUpload(file: File | null) {
+  async function handleVectorUpload(file: File | null): Promise<void> {
     if (!file) return;
     setImportError(null);
+    let content = '';
     try {
-      const content = await file.text();
+      content = await file.text();
       const vec = parseVectorFile(file.name, content);
       const clampedW = Math.max(120, Math.min(520, Math.round(vec.origWidth)));
       const aspect = vec.origHeight / Math.max(1e-3, vec.origWidth);
@@ -830,7 +842,9 @@ function KerfBendControls(props:KerfControlProps) {
         },
       });
       setSelectedIdx(0);
+      emitImportReport(checkKerfVectorImport(file.name, content, vec));
     } catch (err) {
+      emitImportReport(checkKerfVectorImport(file.name, content, undefined, err));
       setImportError(err instanceof Error ? err.message : '读取文件失败');
     }
   }
@@ -1312,15 +1326,21 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
     t.select('');
     t.update({ ...patch, connectionPorts: [], snappedUnits: [] });
   }
-  async function load(source: File) {
+  async function load(source: File): Promise<void> {
+    let buffer = new ArrayBuffer(0);
     importing.current = source;
     setLoading(true);
     setError('');
     try {
-      const customMesh = await parseUnitModelFile(source.name, await source.arrayBuffer());
-      if (importing.current === source) replaceSource({ sourceMode: 'custom', customMesh, orientation: 'orig' });
+      buffer = await source.arrayBuffer();
+      const customMesh = await parseUnitModelFile(source.name, buffer);
+      if (importing.current !== source) return;
+      replaceSource({ sourceMode: 'custom', customMesh, orientation: 'orig' });
+      emitImportReport(checkUnitModelImport(source.name, buffer, customMesh));
     } catch (reason) {
-      if (importing.current === source) setError(reason instanceof Error ? reason.message : '无法解析模型，请检查文件。');
+      if (importing.current !== source) return;
+      setError(reason instanceof Error ? reason.message : '无法解析模型，请检查文件。');
+      emitImportReport(checkUnitModelImport(source.name, buffer, undefined, undefined, reason));
     } finally {
       if (importing.current === source) setLoading(false);
     }

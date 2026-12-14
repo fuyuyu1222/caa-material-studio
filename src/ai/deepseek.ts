@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { getLatestImportReport } from '../engine/importCheck';
 import { validUnitMesh } from '../engine/unitModel';
 import { UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
 import { resolveKerfSheetOutline } from '../engine/kerfBend';
@@ -648,6 +649,14 @@ function offlineUnit(prompt: string, state: DesignState): AgentResult {
 }
 
 function offline(prompt: string, state: DesignState, stability: StabilityMetrics): AgentResult {
+  const latest = getLatestImportReport();
+  if (latest && /检查.{0,6}(文件|图纸|模型)|图层.*(?:问题|不对|怎么改)|导入.*(?:失败|问题|怎么修|怎么改|检查)|(?:文件|图纸|模型).*(?:问题|检查|怎么改)|修改意见/i.test(prompt)) {
+    const status = { pass: '检查通过', warn: '发现可优化项', error: '未通过检查' }[latest.status];
+    const issues = latest.checks.filter(c => c.status !== 'pass').map(c => c.label + ' · ' + c.detail);
+    const advice = latest.suggestions.map((tip, i) => (i + 1) + '. ' + tip);
+    return { engineSource: 'local', craftAdvice: [],
+      reply: [latest.fileName + ' · ' + status, latest.summary, ...issues, ...advice].join('\n') };
+  }
   if (hingeWords.test(prompt) || unitWords.test(prompt) || (state.module === 'unitModel' &&
       /交错动网|连动折?链|辐射环|逐个搭接|连接点|连接面|联动|转角|单件|单元与连接|铺.*面/.test(prompt) &&
       !/折纸|切缝|铰接|弯板|拉花/.test(prompt))) return offlineUnit(prompt,state);
@@ -1058,10 +1067,25 @@ export async function askMaterialAgent(userPrompt: string, currentState: DesignS
   history: AgentMessage[], settings: DeepSeekSettings): Promise<AgentResult> {
   if (!isDeepSeekConfigured(settings)) return offline(userPrompt, currentState, stability);
   try {
+    const latest = getLatestImportReport();
+    const latestImportCheck = latest && {
+      fileName: latest.fileName, module: latest.module, format: latest.format, status: latest.status,
+      checks: latest.checks, suggestions: latest.suggestions,
+    };
+    const pattern = currentState.origami.customPattern, vector = currentState.kerfBend.customVector;
     const messages: Message[] = [{
       role: 'system', content: SYSTEM_PROMPT,
     }, ...history.slice(-10).map(({ role, content }) => ({ role, content })),
-    { role: 'user', content: JSON.stringify({ currentState: { ...currentState, unitModel: {
+    { role: 'user', content: JSON.stringify({ latestImportCheck, currentState: { ...currentState, origami: {
+      ...currentState.origami, customPattern: pattern && {
+        mountainCount: pattern.mountainCount, valleyCount: pattern.valleyCount,
+        origWidth: pattern.origWidth, origHeight: pattern.origHeight,
+      },
+    }, kerfBend: {
+      ...currentState.kerfBend, customVector: vector && {
+        origWidth: vector.origWidth, origHeight: vector.origHeight, holeCount: vector.holes.length,
+      },
+    }, unitModel: {
       ...currentState.unitModel, customMesh: currentState.unitModel?.customMesh && {
         format:currentState.unitModel.customMesh.format,origSizeMm:currentState.unitModel.customMesh.origSizeMm,
         triangleCount:currentState.unitModel.customMesh.triangleCount,

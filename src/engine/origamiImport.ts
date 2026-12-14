@@ -9,7 +9,7 @@ type Role = 'B' | OrigamiCreaseKind | 'ignore';
 type Path = { points: Point2D[]; role: Role; foldStrength?: number };
 type Attrs = Record<string, string>;
 const noCreases = '未识别到有效的山折（红色 #FF0000）或谷折（蓝色 #0000FF）折痕线，请参照下方图层颜色说明检查文件。';
-const ignoredLayer = /engrave|text|bed|guide|aux|辅助|标注|刻字/i;
+export const ignoredLayer = /engrave|text|bed|guide|aux|辅助|标注|刻字/i;
 const colors: Record<string, string> = {
   black: '#000000', red: '#ff0000', crimson: '#dc143c', orangered: '#ff4500', orange: '#ffa500',
   blue: '#0000ff', navy: '#000080', cyan: '#00ffff', aqua: '#00ffff', teal: '#008080',
@@ -109,6 +109,21 @@ function finishPaths(paths: Path[], name: string) {
     }
   }
   if (!lines.length) throw new Error(noCreases);
+  let outer = closedBorder(borderPaths, borderPoints);
+  const inferredOutline = !outer.length;
+  if (!outer.length) {
+    const { x, y, right, top, width, height } = bounds(creasePoints);
+    // Parallel crease-only drawings need material on both sides of the outermost hinge.
+    const vertical = lines.every(l => l.x1 === l.x2), horizontal = lines.every(l => l.y1 === l.y2);
+    const padX = vertical ? width / Math.max(1, lines.length - 1) || height / 2 : 0;
+    const padY = horizontal ? height / Math.max(1, lines.length - 1) || width / 2 : 0;
+    outer = [{ x: x-padX, y: y-padY }, { x: right+padX, y: y-padY },
+      { x: right+padX, y: top+padY }, { x: x-padX, y: top+padY }];
+  }
+  return { ...normalizeOrigamiPattern(name, outer, lines), inferredOutline };
+}
+
+function closedBorder(borderPaths: Point2D[][], borderPoints: Point2D[]): Point2D[] {
   const box = bounds(borderPoints);
   const pool = new PlanarVertices(Math.max(1e-7, Math.min(.25, Math.max(box.width, box.height)*.0002)));
   const borderEdges: { a: number; b: number }[] = [];
@@ -123,16 +138,14 @@ function finishPaths(paths: Path[], name: string) {
     const loop = indices.map(i => pool.points[i]), size = Math.abs(signedArea(loop));
     if (size > area) { outer = loop; area = size; }
   }
-  if (!outer.length) {
-    const { x, y, right, top, width, height } = bounds(creasePoints);
-    // Parallel crease-only drawings need material on both sides of the outermost hinge.
-    const vertical = lines.every(l => l.x1 === l.x2), horizontal = lines.every(l => l.y1 === l.y2);
-    const padX = vertical ? width / Math.max(1, lines.length - 1) || height / 2 : 0;
-    const padY = horizontal ? height / Math.max(1, lines.length - 1) || width / 2 : 0;
-    outer = [{ x: x-padX, y: y-padY }, { x: right+padX, y: y-padY },
-      { x: right+padX, y: top+padY }, { x: x-padX, y: top+padY }];
-  }
-  return normalizeOrigamiPattern(name, outer, lines);
+  return outer;
+}
+
+// Used when the crease check failed before a normalized pattern was returned.
+export function hasOrigamiBorder(paths: Path[]): boolean {
+  const borders = paths.filter(p => p.role === 'B' && p.points.length > 1 &&
+    p.points.every(q => Number.isFinite(q.x) && Number.isFinite(q.y))).map(p => p.points);
+  return closedBorder(borders, borders.flat()).length > 0;
 }
 
 function declarations(text = ''): Attrs {
@@ -194,7 +207,20 @@ export function parseOrigamiSVG(content: string, name = 'imported.svg'): Importe
   return finishPaths(readSvgDrawing(content), name);
 }
 
-export function readSvgDrawing(content: string, cutsOnly = false) {
+interface SvgFrame {
+  matrix: Mat2D;
+  stroke?: string;
+  fill?: string;
+  opacity?: string;
+  layer: string;
+  group: string;
+  definition: boolean;
+  hidden: boolean;
+  auxiliary: boolean;
+  skipCut: boolean;
+}
+
+export function* svgElements(content: string): Generator<SvgFrame & { tag: string; attrs: Attrs }> {
   const css: { classes: string[]; style: Attrs }[] = [];
   const xml = content.replace(/<!--[\s\S]*?-->/g, '').replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_, body: string) => {
     const rules = body.replace(/<!\[CDATA\[|\]\]>|\/\*[\s\S]*?\*\//g, '');
@@ -204,9 +230,8 @@ export function readSvgDrawing(content: string, cutsOnly = false) {
     }
     return '';
   });
-  type Frame = { matrix: Mat2D; stroke?: string; opacity?: string; layer: string; skip: boolean };
-  const stack: Frame[] = [{ matrix: IDENTITY, layer: '', skip: false }];
-  const paths: Path[] = [];
+  const stack: SvgFrame[] = [{ matrix: IDENTITY, layer: '', group: '', definition: false,
+    hidden: false, auxiliary: false, skipCut: false }];
   for (const [, close, name, raw, selfClose] of xml.matchAll(/<(\/?)([\w:-]+)\b([^>]*?)(\/?)>/g)) {
     if (close) { if (stack.length > 1) stack.pop(); continue; }
     const tag = name.toLowerCase(), attrs = readAttrs(raw), parent = stack[stack.length-1];
@@ -215,16 +240,28 @@ export function readSvgDrawing(content: string, cutsOnly = false) {
     for (const rule of css) if (rule.classes.some(c => classes.includes(c))) Object.assign(style, rule.style);
     Object.assign(style, declarations(attrs.style));
     const names = [attrs['inkscape:label'], attrs.id, ...classes].filter(Boolean);
-    const skip = parent.skip || ['defs', 'clippath', 'mask', 'symbol', 'metadata', 'pattern', 'marker'].includes(tag)
-      || (cutsOnly && (Number(style.opacity) === 0 || names.some(n => /hidden|score|隐藏|雕刻/i.test(n))))
-      || names.some(n => ignoredLayer.test(n)) || style.display === 'none' || style.visibility === 'hidden';
+    const definition = parent.definition || ['defs', 'clippath', 'mask', 'symbol', 'metadata', 'pattern', 'marker'].includes(tag);
+    const hidden = parent.hidden || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0;
+    const auxiliary = parent.auxiliary || names.some(n => ignoredLayer.test(n));
+    const skipCut = parent.skipCut || names.some(n => /hidden|score|隐藏|雕刻/i.test(n));
+    const group = tag === 'g' ? attrs['inkscape:label'] || attrs.id || parent.group : parent.group;
     const layer = names.find(n => namedRole(n)) ?? parent.layer;
     const inherit = (value: string | undefined, fallback?: string) => !value || value === 'inherit' ? fallback : value;
     const stroke = inherit(style.stroke, parent.stroke), opacity = inherit(style['stroke-opacity'], parent.opacity);
     const viewport = tag === 'svg' ? svgViewport(attrs) : IDENTITY;
     const matrix = mulMat(parent.matrix, mulMat(viewport, parseSvgTransform(attrs.transform)));
-    if (!selfClose) stack.push({ matrix, layer, stroke, opacity, skip });
-    if (skip) continue;
+    const frame: SvgFrame = { matrix, layer, group, stroke, opacity, fill: inherit(style.fill, parent.fill),
+      definition, hidden, auxiliary, skipCut };
+    if (!selfClose) stack.push(frame);
+    if (!definition) yield { ...frame, tag, attrs };
+  }
+}
+
+export function readSvgDrawing(content: string, cutsOnly = false): Path[] {
+  const paths: Path[] = [];
+  for (const element of svgElements(content)) {
+    const { matrix, tag, attrs, layer, stroke, opacity, hidden, auxiliary, skipCut } = element;
+    if (hidden || auxiliary || (cutsOnly && skipCut)) continue;
     const role = cutsOnly ? 'B' : classifyCreaseRole({ stroke, layer });
     if (cutsOnly && (tag === 'circle' || tag === 'ellipse')) {
       const coord = (key: string) => svgCoordinate(attrs[key]);
@@ -243,13 +280,20 @@ export function readSvgDrawing(content: string, cutsOnly = false) {
 }
 
 export type DXFRecord = { type: string; fields: [number, string][] };
-const field = (r: DXFRecord, code: number) => r.fields.find(([c]) => c === code)?.[1];
+export const field = (r: DXFRecord, code: number) => r.fields.find(([c]) => c === code)?.[1];
 
 export function parseOrigamiDXF(content: string, name = 'imported.dxf'): ImportedOrigami2D {
   return finishPaths(readDxfDrawing(content), name);
 }
 
-export function readDxfDrawing(content: string, curve?: (record: DXFRecord, scale: number) => Point2D[]) {
+interface DxfDrawing {
+  layers: Map<string, DXFRecord>;
+  entities: DXFRecord[];
+  mm: number;
+  insUnits?: number;
+}
+
+export function dxfRecords(content: string): DxfDrawing {
   const rows = content.trim().split(/\r\n?|\n/), records: DXFRecord[] = [];
   let current: DXFRecord | undefined;
   for (let i = 0; i + 1 < rows.length; i += 2) {
@@ -258,7 +302,7 @@ export function readDxfDrawing(content: string, curve?: (record: DXFRecord, scal
     else current?.fields.push([code, value]);
   }
 
-  let section = '', mm = 1;
+  let section = '', mm = 1, insUnits: number | undefined;
   const layers = new Map<string, DXFRecord>(), entities: DXFRecord[] = [];
   for (const r of records) {
     if (r.type === 'SECTION') {
@@ -266,7 +310,10 @@ export function readDxfDrawing(content: string, curve?: (record: DXFRecord, scal
       if (section === 'HEADER') {
         const units = r.fields.findIndex(([code, v]) => code === 9 && v === '$INSUNITS');
         const toMm: Record<number, number> = { 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000, 8: .0000254, 9: .0254, 14: 100 };
-        if (units >= 0 && r.fields[units+1]?.[0] === 70) mm = toMm[Number(r.fields[units+1][1])] ?? 1;
+        if (units >= 0 && r.fields[units+1]?.[0] === 70) {
+          insUnits = Number(r.fields[units+1][1]);
+          mm = toMm[insUnits] ?? 1;
+        }
       }
     } else if (r.type === 'ENDSEC') section = '';
     else if (section === 'TABLES' && r.type === 'LAYER') layers.set((field(r, 2) ?? '').toUpperCase(), r);
@@ -274,19 +321,36 @@ export function readDxfDrawing(content: string, curve?: (record: DXFRecord, scal
   }
 
   if (!records.some(r => r.type === 'SECTION')) entities.push(...records);
+  return { layers, entities, mm, insUnits };
+}
+
+interface DxfStyle {
+  layer: string;
+  stroke?: string;
+  aciColor: number;
+  hidden: boolean;
+  skipCut: boolean;
+}
+
+export function dxfStyle(r: DXFRecord, layers: DxfDrawing['layers']): DxfStyle {
+  const layer = field(r, 8) ?? '0', table = layers.get(layer.toUpperCase());
+  const entityColor = Number(field(r, 62) ?? 256);
+  const byLayer = entityColor === 0 || entityColor === 256;
+  const rgb = field(r, 420) ?? (byLayer && table ? field(table, 420) : undefined);
+  const aciColor = byLayer && table ? Number(field(table, 62) ?? 256) : entityColor;
+  const stroke = rgb === undefined ? undefined : '#' + Number(rgb).toString(16).padStart(6, '0');
+  const hidden = aciColor < 0 || field(r, 60) === '1' ||
+    !!(table && (Number(field(table, 62)) < 0 || (Number(field(table, 70)) & 1)));
+  return { layer, stroke, aciColor, hidden, skipCut: ignoredLayer.test(layer) || /hidden|score|隐藏|雕刻/i.test(layer) };
+}
+
+export function readDxfDrawing(content: string, curve?: (record: DXFRecord, scale: number) => Point2D[]): Path[] {
+  const { entities, layers, mm } = dxfRecords(content);
   const paths: Path[] = [];
   for (let i = 0; i < entities.length; i++) {
     const r = entities[i];
-
-    const layer = field(r, 8) ?? '0', table = layers.get(layer.toUpperCase());
-    const entityColor = Number(field(r, 62) ?? 256);
-    const byLayer = entityColor === 0 || entityColor === 256;
-    const rgb = field(r, 420) ?? (byLayer && table ? field(table, 420) : undefined);
-    const aciColor = byLayer && table ? Number(field(table, 62) ?? 256) : entityColor;
-    if (aciColor < 0 || field(r, 60) === '1') continue;
-    const stroke = rgb === undefined ? undefined : '#' + Number(rgb).toString(16).padStart(6, '0');
-    if (curve && (ignoredLayer.test(layer) || /hidden|score|隐藏|雕刻/i.test(layer) ||
-        table && (Number(field(table, 62)) < 0 || (Number(field(table, 70)) & 1)))) continue;
+    const { layer, stroke, aciColor, hidden, skipCut } = dxfStyle(r, layers);
+    if (hidden || (curve && skipCut)) continue;
     const role = curve ? 'B' : classifyCreaseRole({ layer, stroke, aciColor });
     if (!['LINE', 'POLYLINE', 'LWPOLYLINE'].includes(r.type)) {
       if (curve) paths.push({ role, points: curve(r, mm) });

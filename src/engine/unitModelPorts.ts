@@ -53,7 +53,8 @@ function clusters(tris: Triangle[], vertexCount: number, dim: number) {
   return patches;
 }
 
-export function extractUnitModelCandidates(geometry: BufferGeometry, brepFaces?: ImportedUnitMesh3D['brepFaces']): Anchor[] {
+export function extractUnitModelCandidates(geometry: BufferGeometry, brepFaces?: ImportedUnitMesh3D['brepFaces'],
+  onGroupCount?: (count: number) => void): Anchor[] {
   const attr = geometry.getAttribute('position');
   if (!attr?.count) return [];
   geometry.computeBoundingBox();
@@ -143,6 +144,7 @@ export function extractUnitModelCandidates(geometry: BufferGeometry, brepFaces?:
     const triangles = Array.from({length:last-first+1},(_,k) => k+first);
     return [{triangles,area:triangles.reduce((s,i) => s+tris[i].area,0)}];
   }) : clusters(tris,points.length,dim);
+  onGroupCount?.(patches.length);
   patches.sort((a,b) => b.area-a.area);
   for (const [i,patch] of patches.slice(0,cad ? 32 : 28).entries()) {
     if (i < 28 || patch.area >= .008*totalArea) face(patch);

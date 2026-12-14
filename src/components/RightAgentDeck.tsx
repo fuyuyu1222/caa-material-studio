@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
 import { DEEPSEEK_PROMPT_CHIPS, isDeepSeekConfigured } from '../ai/deepseek';
 import { unitModeName } from './UnitModelStage';
 import { pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
-import type { AgentMessage, DesignVariantProposal } from '../types/design';
+import { getImportMessages, subscribeImportMessages } from '../engine/importCheck';
+import type { AgentMessage, DesignVariantProposal, ImportCheckReport, ImportCheckSeverity } from '../types/design';
 import type { RightAgentDeckProps } from '../types/ui';
 
 const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-swiss-cobaltHover';
@@ -20,7 +21,65 @@ const moduleNames = { unitModel: '单元构成', pullCut: '拉花成型', kiriga
 const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
 const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
 
+const feedback: Record<ImportCheckSeverity, { icon: string; label: string; panel: string; ink: string }> = {
+  pass: { icon: '✓', label: '检查通过', panel: 'border-emerald-200 bg-emerald-50 text-emerald-900', ink: 'text-emerald-700' },
+  warn: { icon: '⚠', label: '发现可优化项', panel: 'border-amber-200 bg-amber-50 text-amber-900', ink: 'text-amber-700' },
+  error: { icon: '✕', label: '未通过检查', panel: 'border-red-200 bg-red-50 text-red-900', ink: 'text-red-700' },
+};
+
+function ImportCard({ report }: { report: ImportCheckReport }): JSX.Element {
+  const tone = feedback[report.status];
+  return (
+    <article className="min-w-0 space-y-3 rounded-lg border border-swiss-line bg-white p-3 text-xs leading-relaxed">
+      <header className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+        <span className="text-swiss-muted">文件自动检查 · {report.moduleLabel}</span>
+        <span className={'rounded-full border px-2 py-0.5 ' + tone.panel}>{tone.icon} {tone.label}</span>
+      </header>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="min-w-0 break-all font-semibold">{report.fileName}</span>
+        <span className="rounded-full bg-swiss-subtle px-2 font-mono text-[10px]">{report.format}</span>
+        {report.dimensionsMm && <span className="tabular-nums text-swiss-muted">{report.dimensionsMm}</span>}
+      </div>
+      <div>
+        <h3 className="text-[13px] font-semibold">{report.headline}</h3>
+        <p>{report.summary}</p>
+      </div>
+      {!!report.layers.length && <section>
+        <h4 className="mb-1 font-semibold">图层 / 结构识别</h4>
+        <ul className="flex flex-wrap gap-1">
+          {report.layers.map((layer, i) => (
+            <li key={i} title={layer.color} className={'max-w-full break-all rounded border px-1.5 py-0.5 text-[11px] ' + feedback[layer.status].panel}>
+              {layer.name} · {layer.role} ({layer.count})
+            </li>
+          ))}
+        </ul>
+      </section>}
+      <section>
+        <h4 className="mb-1 font-semibold">检查明细</h4>
+        <ul className="space-y-1.5">
+          {report.checks.map(item => (
+            <li key={item.label} className="flex gap-1.5">
+              <span className={'w-3 shrink-0 font-semibold ' + feedback[item.status].ink}>{feedback[item.status].icon}</span>
+              <div className="min-w-0 break-words">
+                <strong className="font-medium">{item.label}</strong>
+                <p className="text-swiss-muted">{item.detail}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+      {!!report.suggestions.length && <section className={'rounded-md border p-2 ' + tone.panel}>
+        <h4 className="mb-1 font-semibold">{report.status === 'pass' ? '使用建议' : '修改意见'}</h4>
+        <ol className="list-decimal space-y-1 break-words pl-4">
+          {report.suggestions.map((tip, i) => <li key={i}>{tip}</li>)}
+        </ol>
+      </section>}
+    </article>
+  );
+}
+
 function MessageCard({ message, apply }: { message: AgentMessage; apply: (v: DesignVariantProposal) => void }) {
+  if (message.importReport) return <ImportCard report={message.importReport} />;
   const assistant = message.role === 'assistant';
   return (
     <article className={'space-y-2 rounded-lg p-3 text-[13px] leading-relaxed ' + (assistant
@@ -59,13 +118,32 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
   const { messages, snapshots, isThinking, output } = props;
   const [tab, setTab] = useState<'chat' | 'snapshots'>('chat');
   const [draft, setDraft] = useState('');
+  const [importMessages, setImportMessages] = useState<AgentMessage[]>(() => getImportMessages());
+  const previousImports = useRef(importMessages);
+  const allMessages = useMemo(() => [...messages, ...importMessages].sort((a, b) => a.timestamp - b.timestamp),
+    [messages, importMessages]);
   const stream = useRef<HTMLDivElement>(null);
   const warnings = output.stability.craftWarnings;
   const live = isDeepSeekConfigured(props.deepseekSettings);
 
   useEffect(() => {
+    const receive = (next: AgentMessage[]): void => {
+      const previous = previousImports.current;
+      // The oldest entry rolls off after 30 reports, so length alone is insufficient.
+      if (next.length > previous.length || (next.length && next[next.length - 1] !== previous[previous.length - 1])) {
+        setTab('chat');
+      }
+      previousImports.current = next;
+      setImportMessages(next);
+    };
+    const unsubscribe = subscribeImportMessages(receive);
+    receive(getImportMessages());
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
     if (stream.current) stream.current.scrollTop = stream.current.scrollHeight;
-  }, [messages, isThinking, tab]);
+  }, [allMessages, isThinking, tab]);
 
   function submit() {
     if (!isThinking && draft.trim()) {
@@ -98,8 +176,8 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
       </header>
       {tab === 'chat' ? <>
         <div ref={stream} role="log" aria-label="智能体对话" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-          {!messages.length && <p className="rounded-lg border border-swiss-line bg-white p-3 text-sm leading-relaxed">{props.state.module==='pullCut' ? '可以试试「同心圆拉花」或「拉高一点」，也可以在左侧导入自己的切割图纸。' : '想让曲面怎样变化？输入你的想法，或点选下方提示词。'}</p>}
-          {messages.map(message => <MessageCard key={message.id} message={message} apply={props.onApplyVariant} />)}
+          {!allMessages.length && <p className="rounded-lg border border-swiss-line bg-white p-3 text-sm leading-relaxed">{props.state.module==='pullCut' ? '可以试试「同心圆拉花」或「拉高一点」，也可以在左侧导入自己的切割图纸。' : '想让曲面怎样变化？输入你的想法，或点选下方提示词。'}</p>}
+          {allMessages.map(message => <MessageCard key={message.id} message={message} apply={props.onApplyVariant} />)}
           {isThinking && <p className="flex items-center gap-2 text-xs text-swiss-muted"><LoaderCircle size={14} className="motion-safe:animate-spin" />正在推演方案…</p>}
         </div>
         <footer className="max-h-[52%] shrink-0 space-y-2 overflow-y-auto border-t border-swiss-line p-3">
