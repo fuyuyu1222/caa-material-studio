@@ -3,6 +3,7 @@ import { Html, useCursor } from '@react-three/drei';
 import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { BufferGeometry, DoubleSide, Float32BufferAttribute, Quaternion, Vector3 } from 'three';
 import { portBasis } from '../engine/origamiModular';
+import { hingeEdgeKey } from '../engine/unitModel';
 import type { UnitModelAssemblyInfo, UnitModelConfig, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor } from '../types/design';
 import type { UnitModelTools } from './UnitModelStage';
 
@@ -112,6 +113,24 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
   const radius = Math.min(config.targetSizeMm * .055, Math.max(config.targetSizeMm * .022, extent * .014));
   useCursor(picking || !!hover, picking ? 'crosshair' : 'pointer', 'auto', canvas);
 
+  // Shared pins coincide exactly. Inset just their handles toward each unit
+  // so the user can pick either side of the blue joint independently.
+  const handleOffsets = useMemo(() => {
+    const offsets = new Map<Anchor, Vector3>();
+    if (!twoPoint) return offsets;
+    const centers = new Map<string, Vector3>();
+    for (const p of assembly.ports) {
+      if (!centers.has(p.unitId)) centers.set(p.unitId, new Vector3());
+      centers.get(p.unitId)!.add(new Vector3(...p.position));
+    }
+    for (const center of centers.values()) center.divideScalar(tools.root.length);
+    for (const p of assembly.ports) if (p.occupied) {
+      const offset = centers.get(p.unitId)!.clone().sub(new Vector3(...p.position));
+      offsets.set(p, offset.setLength(Math.min(radius * 2.15, offset.length() * .3)));
+    }
+    return offsets;
+  }, [assembly.ports, tools.root.length, twoPoint, radius]);
+
   function events(key: string, action?: () => void) {
     if (picking) return {};
     return {
@@ -129,14 +148,14 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
     return events(j.hingeGroupId ?? j.id, snap && child ? () => tools.select(child) : undefined);
   }
 
-  function portHint(p: Anchor) {
+  function portHint(p: Anchor, blocked: boolean) {
     if (!snap) return p.label;
     const name = p.unitId + ' · ' + p.portId;
     if (!twoPoint) return name + (tools.canAttach ? ' · 点击挂接' : ' · 已达上限');
-    if ((tools.freeByUnit.get(p.unitId)?.length ?? 0) < 2) return '该件仅剩 1 点，无法双点铰接';
+    if (blocked) return pending?.unitId === p.unitId ? '该双点边已连接' : '该点无可用双点边';
     if (!tools.canAttach) return name + ' · 已达上限';
     if (!pending) return name + ' · 点击选第 1 点';
-    return pending.unitId === p.unitId ? '第 2 点 (' + p.portId + ') · 点击双点铰接' : '切换第 1 点到 ' + name;
+    return pending.unitId === p.unitId ? '第 2 点 (' + p.portId + ') · 同位双点复制' : '切换第 1 点到 ' + name;
   }
 
   function marker(p: Anchor, selected?: Anchor) {
@@ -144,13 +163,17 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
     const hot = hover === key && !picking;
     const face = p.kind === 'face';
     const first = pending?.unitId === p.unitId && pending.portId === p.portId;
-    const alpha = pending && pending.unitId !== p.unitId ? .42 : 1;
+    const blocked = twoPoint && !first && (pending?.unitId === p.unitId
+      ? tools.blockedEdges.has(hingeEdgeKey(p.unitId, pending.portId, p.portId))
+      : !tools.freeByUnit.get(p.unitId)?.includes(p));
+    const alpha = blocked ? .35 : pending && pending.unitId !== p.unitId ? .42 : 1;
     const color = first || selected ? emerald : snap ? orange : cobalt;
     const opacity = snap ? (hot ? .32 : .1) : selected ? .45 : hot ? .38 : .14;
-    const action = snap ? () => tools.attach(p) : p.isCustom ? () => tools.removePort(p.portId) : () => tools.toggleCandidate(p);
+    const action = blocked ? undefined : snap ? () => tools.attach(p)
+      : p.isCustom ? () => tools.removePort(p.portId) : () => tools.toggleCandidate(p);
     return <group key={key} position={p.position} {...events(key, action)}>
       {face && p.faceOutline && <FacePatch anchor={p} color={color} opacity={opacity * alpha}/>}
-      <group quaternion={align(p.normal)}>
+      <group position={handleOffsets.get(p)} quaternion={align(p.normal)}>
         {face && p.isCustom && <mesh position-z={.35} scale={radius * 1.65} renderOrder={5}>
           <circleGeometry args={[1, 32]}/>
           <meshBasicMaterial color={color} transparent opacity={snap ? .25 * alpha : .55} side={DoubleSide} depthWrite={false} toneMapped={false}/>
@@ -170,7 +193,7 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
         </mesh>}
         {selected && <NormalArrow radius={radius} text={selected.portId + (face ? ' · 连接面' : '')}/>}
         {first ? <Badge color="#047857" text="第 1 点 · 请选同件第 2 点"/>
-          : hot && !selected && <Badge color={snap ? '#C2410C' : cobalt} text={portHint(p)}/>}
+          : hot && !selected && <Badge color={snap ? '#C2410C' : cobalt} text={portHint(p, blocked)}/>}
       </group>
     </group>;
   }
@@ -192,13 +215,13 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
           <torusGeometry args={[1, active || hot ? .13 : .085, 8, 36]}/>
           <meshBasicMaterial color={cobalt} transparent opacity={active || hot ? 1 : .73} depthTest={false} depthWrite={false} toneMapped={false}/>
         </mesh>
-        <mesh scale={radius * 1.85}>
+        {!twoPoint && <mesh scale={radius * 1.85}>
           <sphereGeometry args={[1, 12, 8]}/>
           <meshBasicMaterial colorWrite={false} depthWrite={false}/>
-        </mesh>
+        </mesh>}
         {hot && !j.hingeGroupId && <Badge color={cobalt} text={j.portA + ' ↔ ' + j.portB + ' · 转角 ' + Math.round(j.angleDeg) + '°'}/>}
       </group>;
     })}
-    {snap && assembly.ports.filter(p => !p.occupied).map(p => marker(p))}
+    {snap && assembly.ports.filter(p => twoPoint ? tools.freeByUnit.has(p.unitId) : !p.occupied).map(p => marker(p))}
   </>;
 }

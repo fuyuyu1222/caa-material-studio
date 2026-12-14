@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Vector3 } from 'three';
 import { UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
-import { findHingePairs, suggestHingePorts } from '../engine/unitModel';
+import { findHingePairs, findSameSideEdge, hingeEdgeKey, planUnitColumnCopy, SNAP_UNIT_LIMIT,
+  snapEdgeAvailability, suggestHingePorts } from '../engine/unitModel';
 import { portTangent } from '../engine/unitModelPorts';
 import type { SurfaceType, UnitModelAssemblyInfo, UnitModelConfig, UnitModelPortAnchor3D,
   UnitModelPortDef, UnitModelSnappedUnit } from '../types/design';
@@ -33,29 +34,39 @@ function validBranches(units: UnitModelSnappedUnit[], ports: UnitModelPortDef[])
   });
 }
 
-function autoHingeParent(root: UnitModelPortAnchor3D[], free: UnitModelPortAnchor3D[],
-  pairs: ReturnType<typeof findHingePairs>, first: string, second: string) {
-  const c1 = root.findIndex(p => p.portId === first), c2 = root.findIndex(p => p.portId === second);
-  const available = (index: number) => free.find(p => p.portId === root[index].portId);
-  // Match either side and preserve the user's endpoint order, including reversed selectors.
-  for (const { a1, a2, b1, b2 } of pairs) {
-    for (const [i, j, k, l] of [[a1, a2, b1, b2], [b1, b2, a1, a2]]) {
-      if (!((k === c1 && l === c2) || (k === c2 && l === c1))) continue;
-      const a = available(i), b = available(j);
-      if (a && b) return k === c1 ? [a, b] : [b, a];
+function autoHingeParent(assembly: UnitModelAssemblyInfo, units: UnitModelSnappedUnit[],
+  portsByUnit: Map<string, UnitModelPortAnchor3D[]>, blockedEdges: Set<string>) {
+  const latest = [...units].reverse();
+  const baseId = latest.find(u => !u.colGroup)?.id ?? 'M1';
+  const candidates = new Set([baseId, ...latest.map(u => u.id), 'M1']);
+  for (const id of candidates) {
+    const ports = portsByUnit.get(id);
+    if (!ports || ports.length < 2) continue;
+    const free = (a: number, b: number) => !blockedEdges.has(hingeEdgeKey(id, ports[a].portId, ports[b].portId));
+    // The two incoming joints are already ordered along the parent's world axis.
+    const pins = assembly.joints.filter(j => j.unitB === id && j.hingeGroupId);
+    if (pins.length === 2) {
+      const axis = new Vector3(...pins[0].axis);
+      const mid = new Vector3(...pins[0].to).lerp(new Vector3(...pins[1].to), .5);
+      const away = ports.reduce((sum, p) => sum.add(new Vector3(...p.position)), new Vector3())
+        .divideScalar(ports.length).sub(mid).projectOnPlane(axis).normalize();
+      const excluded = new Set(blockedEdges);
+      if (ports.length >= 4) for (const pin of pins) for (const p of ports) {
+        excluded.add(hingeEdgeKey(id, pin.portB, p.portId));
+      }
+      const opposite = findSameSideEdge(ports, excluded, axis, away);
+      if (opposite) return opposite;
+    }
+    // Start at the preferred boundary on M1. Also handle mixed single-point
+    // trees and units whose opposite edge already has another branch.
+    for (const { a1, a2, b1, b2 } of findHingePairs(ports)) {
+      if (free(a1, a2)) return [ports[a1], ports[a2]];
+      if (free(b1, b2)) return [ports[b1], ports[b2]];
+    }
+    for (let i = 0; i < ports.length; i++) for (let j = i + 1; j < ports.length; j++) {
+      if (free(i, j)) return [ports[i], ports[j]];
     }
   }
-  const span = (a: UnitModelPortAnchor3D, b: UnitModelPortAnchor3D) => new Vector3(...b.position).sub(new Vector3(...a.position));
-  const childAxis = span(root[c1], root[c2]);
-  let best: UnitModelPortAnchor3D[] = [], error = Infinity;
-  for (let i = 0; i < free.length; i++) for (const b of free.slice(i + 1)) {
-    const a = free[i], delta = Math.abs(span(a, b).length() - childAxis.length());
-    if (delta >= error) continue;
-    const local = (p: UnitModelPortAnchor3D) => root.find(q => q.portId === p.portId)!;
-    best = span(local(a), local(b)).dot(childAxis) < 0 ? [b, a] : [a, b];
-    error = delta;
-  }
-  return best;
 }
 
 export function useUnitModelTools(config: UnitModelConfig, assembly: UnitModelAssemblyInfo | undefined,
@@ -67,7 +78,8 @@ export function useUnitModelTools(config: UnitModelConfig, assembly: UnitModelAs
   const [tiltDeg, setTiltDeg] = useState(0);
   const [flip, setFlip] = useState(false);
   const [childId, setChildPort] = useState('');
-  const [childId2, setChildPort2] = useState('');
+  const [colSide, setColSide] = useState<1 | -1>(1);
+  const [colRollDeg, setColRollDeg] = useState(0);
   const [linkMode, setLinkMode] = useState<SnapLinkMode>('single');
   const [pendingParentPort, setPendingParentPort] = useState<PortRef | null>(null);
   const lastCompose = useRef<ComposeMode>('surface');
@@ -95,19 +107,24 @@ export function useUnitModelTools(config: UnitModelConfig, assembly: UnitModelAs
   const snapLinkMode = root.length >= 2 ? linkMode : 'single';
   const twoPoint = snapLinkMode === 'twoPoint';
   const snapping = mode === 'connect' && config.connectLayout === 'snap';
-  const pairs = twoPoint && snapping ? findHingePairs(root) : [];
-  const preferred = pairs[0];
-  const childPort = root.find(p => p.portId === childId)?.portId ?? root[preferred?.b1 ?? 0]?.portId ?? '';
-  const childPort2 = root.find(p => p.portId === childId2 && p.portId !== childPort)?.portId
-    ?? [root[preferred?.b2 ?? 1], root[preferred?.b1 ?? 0], ...root].find(p => p && p.portId !== childPort)?.portId ?? '';
+  const childPort = root.find(p => p.portId === childId)?.portId ?? root[0]?.portId ?? '';
   const open = assembly?.ports.filter(p => !p.occupied) ?? [];
-  const freeByUnit = new Map<string, UnitModelPortAnchor3D[]>();
-  if (twoPoint && snapping) for (const p of open) {
-    if (!freeByUnit.has(p.unitId)) freeByUnit.set(p.unitId, []);
-    freeByUnit.get(p.unitId)!.push(p);
-  }
-  const canAttach = snapping && !!childPort && units.length < 23
-    && (twoPoint ? [...freeByUnit.values()].some(group => group.length >= 2) : open.length > 0);
+  const { portsByUnit, blockedEdges, freeByUnit } = useMemo(() => {
+    const { portsByUnit, blockedEdges } = snapping && twoPoint && assembly ? snapEdgeAvailability(assembly)
+      : { portsByUnit: new Map<string, UnitModelPortAnchor3D[]>(), blockedEdges: new Set<string>() };
+    const freeByUnit = new Map<string, UnitModelPortAnchor3D[]>();
+    for (const [id, anchors] of portsByUnit) {
+      const free = anchors.filter(p => anchors.some(q => q !== p && !blockedEdges.has(hingeEdgeKey(id, p.portId, q.portId))));
+      if (free.length) freeByUnit.set(id, free);
+    }
+    return { portsByUnit, blockedEdges, freeByUnit };
+  }, [assembly, snapping, twoPoint]);
+  const canAttach = snapping && units.length < SNAP_UNIT_LIMIT - 1
+    && (twoPoint ? freeByUnit.size > 0 : !!childPort && open.length > 0);
+  const columnPlan = useMemo(() => snapping && twoPoint && assembly
+    ? planUnitColumnCopy(assembly, units, { side: colSide, rollDeg: colRollDeg, flip }) : null,
+    [snapping, twoPoint, assembly, units, colSide, colRollDeg, flip]);
+  const columnGroups = [...new Set(units.flatMap(u => u.colGroup ? [u.colGroup] : []))];
   useEffect(() => {
     setPendingParentPort(null);
   }, [mode, config.connectLayout, snapLinkMode, config.connectionPorts, units.length]);
@@ -124,14 +141,32 @@ export function useUnitModelTools(config: UnitModelConfig, assembly: UnitModelAs
     if (!snappedUnits.some(u => u.id === selectedId)) select(snappedUnits[snappedUnits.length - 1]?.id ?? '');
     update({ snappedUnits });
   }
-  function removeUnit(id: string) {
-    const remaining = units.filter(u => u.id !== id);
+  function prune(remaining: UnitModelSnappedUnit[]) {
     setUnits(validBranches(remaining, root.map(p => ({ ...p, id: p.portId }))));
+  }
+  function removeUnit(id: string) {
+    prune(units.filter(u => u.id !== id));
+  }
+  function copyColumn() {
+    if (!columnPlan) return;
+    update({ snappedUnits: [...units, ...columnPlan.units] });
+    setPendingParentPort(null);
+    select(columnPlan.units[0].id);
+  }
+  function undoColumn() {
+    const last = columnGroups[columnGroups.length - 1];
+    if (last) prune(units.filter(u => u.colGroup !== last));
+  }
+  function setColumnRoll(colGroup: string, rollDeg: number) {
+    setUnits(units.map(u => u.colGroup === colGroup ? { ...u, rollDeg } : u));
+  }
+  function setColumnFlip(colGroup: string, flip: boolean) {
+    setUnits(units.map(u => u.colGroup === colGroup ? { ...u, flip } : u));
   }
   function setPorts(connectionPorts: UnitModelPortDef[], reset = false) {
     const snappedUnits = reset ? [] : validBranches(units, connectionPorts);
     if (!snappedUnits.some(u => u.id === selectedId)) select('');
-    if (reset) { setChildPort(''); setChildPort2(''); }
+    if (reset) setChildPort('');
     update({ connectionPorts, snappedUnits });
   }
   function nextPortId() {
@@ -176,27 +211,29 @@ export function useUnitModelTools(config: UnitModelConfig, assembly: UnitModelAs
       if (!free || free.length < 2 || !free.some(p => p.portId === portId)) return;
       if (pendingParentPort?.unitId !== unitId) return setPendingParentPort({ unitId, portId });
       if (pendingParentPort.portId === portId) return setPendingParentPort(null);
+      if (blockedEdges.has(hingeEdgeKey(unitId, pendingParentPort.portId, portId))) return;
       parent = free.find(p => p.portId === pendingParentPort.portId);
       second = anchor;
-    } else {
-      const latest = freeByUnit.get(last);
-      const free = latest && latest.length >= 2 ? latest : [...freeByUnit.values()].find(group => group.length >= 2);
-      if (!free) return;
-      [parent, second] = autoHingeParent(root, free, pairs, childPort, childPort2);
+    } else if (assembly) {
+      const edge = autoHingeParent(assembly, units, portsByUnit, blockedEdges);
+      if (!edge) return;
+      [parent, second] = edge;
     }
     if (!parent || (twoPoint && !second)) return;
     let i = 2;
     while (units.some(u => u.id === 'M' + i)) i++;
     const id = 'M' + i;
     update({ snappedUnits: [...units, { id, parentId: parent.unitId, parentPortId: parent.portId,
-      childPortId: childPort, rollDeg, tiltDeg: !twoPoint && kind === 'point' ? tiltDeg : 0, flip,
-      ...(second && { parentPortId2: second.portId, childPortId2: childPort2 }) }] });
+      childPortId: second?.portId ?? childPort, rollDeg, tiltDeg: !twoPoint && kind === 'point' ? tiltDeg : 0, flip,
+      ...(second && { parentPortId2: second.portId, childPortId2: parent.portId }) }] });
     setPendingParentPort(null);
     select(id);
   }
 
   return { playing, setPlaying, animate, update, selectedId, select, pickSurface, setPickSurface,
-    snapLinkMode, setSnapLinkMode, pendingParentPort, setPendingParentPort, childPort2, setChildPort2, freeByUnit,
+    snapLinkMode, setSnapLinkMode, pendingParentPort, setPendingParentPort, freeByUnit, blockedEdges,
+    colSide, setColSide, colRollDeg, setColRollDeg, canCopyColumn: !!columnPlan,
+    copyColumnCount: columnPlan?.units.length ?? 0, copyColumn, columnGroups, undoColumn, setColumnRoll, setColumnFlip,
     rollDeg, setRollDeg, tiltDeg, setTiltDeg, flip, setFlip, childPort, setChildPort, lastCompose,
     stage, setCompose, ports, root, setPorts, removePort, toggleCandidate, addCustomPort,
     canAttach, attach, setUnits, removeUnit };

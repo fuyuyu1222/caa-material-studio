@@ -324,7 +324,7 @@ export const UNIT_MODEL_CONNECT_LAYOUTS: {
   { id: 'hingeStrip', nameZh: '双点铰接延伸', nameEn: 'Two-Point Hinge',
     noteZh: '两点共轴成铰链，连续延伸并调节折角。', noteEn: 'Extend units along two-point hinges with adjustable fold angle.' },
   { id: 'snap', nameZh: '逐个点选搭接', nameEn: 'Snap Assembly',
-    noteZh: '选择空闲端口逐件搭接，最多 24 件。', noteEn: 'Attach up to 24 units at available ports.' },
+    noteZh: '选择空闲端口逐件搭接，最多 48 件。', noteEn: 'Attach up to 48 units at available ports.' },
 ];
 
 function recipe(
@@ -404,6 +404,7 @@ function recipe(
       sourceMode: 'preset', preset: 'archedShell', targetSizeMm: 90, orientation: 'orig',
       assemblyMode: 'single', connectLayout: 'staggeredGrid', connectorKind: 'face',
       hingeMode: 'curve', hingePairIndex: 0,
+      hingeCols: 1, hingeColAngleDeg: 0, hingeColSide: 1,
       connectionPorts: [], surfaceCols: 8, surfaceRows: 3, surfaceUnitScale: 1,
       gridRows: 2, gridCols: 3, chainCount: 6, pivotMotionDeg: 22, snappedUnits: [], showPins: true,
       ...overrides?.unitModel,

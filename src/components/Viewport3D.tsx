@@ -1034,8 +1034,8 @@ export function Viewport3D({
       {unitConnected && unitInfo.connectLayout === 'snap' && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
         {viewport.explodedFactor ? '退出爆炸视图后挂接' : unitTools.snapLinkMode === 'twoPoint'
           ? pendingPort ? `已选 ${pendingPort.unitId}·${pendingPort.portId}，请点同件第 2 点`
-            : `双点铰接：依次点同件两点 · 点蓝轴调角（${unitInfo.unitCount}/24）`
-          : `点橙色端口挂接 · 点蓝环调角（${unitInfo.unitCount}/24）`}
+            : `双点铰接：依次点同件两点 · 点蓝轴调角（${unitInfo.unitCount}/48）`
+          : `点橙色端口挂接 · 点蓝环调角（${unitInfo.unitCount}/48）`}
       </span>}
       {(isOrigamiSingle || isOrigamiSnap) && assembly && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
         {isOrigamiSnap ? `点击高亮空端口吸附新模块（${assembly.unitCount}/24）`

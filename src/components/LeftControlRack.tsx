@@ -14,6 +14,7 @@ import {
   SURFACE_PRESETS, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS,
 } from '../data/presets';
 import { UnitModelStage, unitModeName, unitSurfaceNames } from './UnitModelStage';
+import { SNAP_UNIT_LIMIT } from '../engine/unitModel';
 import { parseUnitModelFile, suggestDefaultUnitPorts } from '../engine/unitModelImport';
 import type { UnitModelConfig } from '../types/design';
 import { KerfStage } from './KerfStage';
@@ -1321,7 +1322,6 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
     setCandidateId('');
     t.setPickSurface(false);
     t.setChildPort('');
-    t.setChildPort2('');
     t.setSnapLinkMode('single');
     t.select('');
     t.update({ ...patch, connectionPorts: [], snappedUnits: [] });
@@ -1351,7 +1351,6 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
     setCandidateId('');
     t.setPickSurface(false);
     t.setChildPort('');
-    t.setChildPort2('');
     t.setSnapLinkMode('single');
     t.select('');
     t.update({ connectorKind, connectionPorts, snappedUnits: [] });
@@ -1434,9 +1433,19 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
   </>;
 }
 
+function ColumnSide({ side, change }: { side: 1 | -1; change: (side: 1 | -1) => void }) {
+  return <div role="group" aria-label="同侧复制方向" className="grid grid-cols-2 gap-1">
+    {([1, -1] as const).map(value =>
+      <button key={value} className={pill + (side === value ? selected : idle)} aria-pressed={side === value}
+        onClick={() => change(value)}>{value === 1 ? '同侧 A' : '另一侧 B'}</button>)}
+  </div>;
+}
+
 function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
   const u = state.unitModel, units = u.snappedUnits;
   const active = units.find(item => item.id === t.selectedId);
+  const groupId = active?.colGroup ?? t.columnGroups[t.columnGroups.length - 1];
+  const groupUnit = groupId && units.find(item => item.colGroup === groupId);
   const twoPoint = t.snapLinkMode === 'twoPoint', pending = t.pendingParentPort;
   const slider = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1449,11 +1458,14 @@ function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
           aria-pressed={t.snapLinkMode === mode} disabled={mode === 'twoPoint' && t.root.length < 2}
           onClick={() => t.setSnapLinkMode(mode)}>{label}</button>)}
     </div>
+    {twoPoint && <p className="rounded bg-swiss-cobaltSoft p-1.5 leading-relaxed text-swiss-cobalt">
+      同位双点复制：自动以当前所选两点对位复制（不连接另外两点）
+    </p>}
     {twoPoint && pending ? <div role="status" className="flex items-center gap-1 rounded bg-emerald-50 p-1.5 text-emerald-800">
       <span>已选第 1 点：{pending.unitId} · {pending.portId}（请点同件第 2 点）</span>
       <button className="ml-auto shrink-0 font-semibold underline" onClick={() => t.setPendingParentPort(null)}>取消</button>
     </div> : <p className="font-semibold">
-      {twoPoint ? '依次点同件两个橙色点双点铰接，点蓝轴调角' : '点击橙色端口挂接，点蓝环调角'} · {output.unitModelAssembly?.unitCount}/24
+      {twoPoint ? '依次点同件两个橙色点，点蓝轴调角' : '点击橙色端口挂接，点蓝环调角'} · {output.unitModelAssembly?.unitCount}/{SNAP_UNIT_LIMIT}
     </p>}
     <div className="grid grid-cols-[1.35fr_1.25fr_1fr] gap-1">
       <button className={pill + selected + ' disabled:opacity-40'} disabled={!t.canAttach}
@@ -1461,18 +1473,30 @@ function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
       <button className={pill + idle + ' disabled:opacity-40'} disabled={!units.length} onClick={() => t.setUnits(units.slice(0, -1))}>撤销上一个</button>
       <button className={pill + idle} onClick={() => t.setUnits([])}>重置</button>
     </div>
-    {(twoPoint ? [t.childPort, t.childPort2] : [t.childPort]).map((value, i) =>
-      <label key={i} className="flex items-center justify-between">新件端口{twoPoint && ' ' + (i + 1)}
-        <select className="max-w-[65%] rounded border border-swiss-line bg-white px-2 py-1" value={value}
-          onChange={e => i ? t.setChildPort2(e.target.value) : t.setChildPort(e.target.value)}>
-          {t.root.map(p => <option key={p.portId} value={p.portId} disabled={i === 1 && p.portId === t.childPort}>
-            {p.portId} · {p.label}
-          </option>)}
+    {twoPoint ? <div className="space-y-1.5 rounded border border-swiss-line bg-swiss-subtle p-2">
+      <p className="font-semibold">整列复制</p>
+      <ColumnSide side={t.colSide} change={t.setColSide}/>
+      <Slider label="新列默认转角" value={t.colRollDeg} min={-180} max={180} step={1} unit="°" change={t.setColRollDeg}/>
+      <div className="grid grid-cols-[1.6fr_1fr] gap-1">
+        <button className={pill + selected + ' disabled:opacity-40'} disabled={!t.canCopyColumn}
+          onClick={t.copyColumn}>+ 整列复制{t.canCopyColumn && ' (×' + t.copyColumnCount + ' 件)'}</button>
+        <button className={pill + idle + ' disabled:opacity-40'} disabled={!t.columnGroups.length}
+          onClick={t.undoColumn}>撤销整列</button>
+      </div>
+      {groupUnit && <>
+        <Slider label={'整列 ' + groupId + ' 统一转角'} value={groupUnit.rollDeg} min={-180} max={180} step={1} unit="°"
+          change={deg => t.setColumnRoll(groupId, deg)}/>
+        <Toggle label={'整列 ' + groupId + ' 翻转朝向'} value={!!groupUnit.flip} change={flip => t.setColumnFlip(groupId, flip)}/>
+      </>}
+    </div> : <label className="flex items-center justify-between">新件端口
+        <select className="max-w-[65%] rounded border border-swiss-line bg-white px-2 py-1" value={t.childPort}
+          onChange={e => t.setChildPort(e.target.value)}>
+          {t.root.map(p => <option key={p.portId} value={p.portId}>{p.portId} · {p.label}</option>)}
         </select>
-      </label>)}
+      </label>}
     <Slider label="新件默认转角" value={t.rollDeg} min={-180} max={180} step={1} unit="°" change={t.setRollDeg}/>
     {!twoPoint && u.connectorKind === 'point' && <Slider label="倾角" value={t.tiltDeg} min={-60} max={60} step={1} unit="°" change={t.setTiltDeg}/>}
-    <Toggle label="翻转朝向" value={t.flip} change={t.setFlip}/>
+    <Toggle label={twoPoint ? '翻转朝向（' + (t.flip ? '对折' : '直立') + '）' : '翻转朝向'} value={t.flip} change={t.setFlip}/>
     {active && <div ref={slider} className="rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft px-1.5 text-swiss-cobalt">
       <Slider label={active.id + (active.parentPortId2 ? ' 双点铰接转角' : ' 独立转角')} value={active.rollDeg} min={-180} max={180} step={1} unit="°"
         change={rollDeg => t.setUnits(units.map(item => item === active ? { ...item, rollDeg } : item))}/>
@@ -1481,7 +1505,9 @@ function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
     </div>}
     {units.map(item => <div key={item.id} className="flex items-center gap-1">
       <button className={pill + 'flex-1 text-left ' + (active === item ? selected : idle)} aria-pressed={active === item} onClick={() => t.select(item.id)}>
-        {item.id} → {item.parentId} ({item.parentPortId}{item.parentPortId2 && '·' + item.parentPortId2} ↔ {item.childPortId}{item.childPortId2 && '·' + item.childPortId2}) · {item.rollDeg}°
+        {item.colGroup && <span className="mr-1 font-mono text-swiss-muted">[{item.colGroup}]</span>}
+        {item.id} → {item.parentId} ({item.parentPortId}{item.parentPortId2 && '·' + item.parentPortId2} ↔ {item.flip && item.childPortId2
+          ? item.childPortId2 + '·' + item.childPortId : item.childPortId + (item.childPortId2 ? '·' + item.childPortId2 : '')}) · {item.rollDeg}°
       </button>
       <button className="px-1.5 text-sm hover:text-red-600" title="删除该件及其子件" aria-label={'删除' + item.id + '及子件'}
         onClick={() => t.removeUnit(item.id)}>×</button>
@@ -1495,6 +1521,7 @@ function UnitModelControls(props: UnitControlProps) {
   const single = u.assemblyMode === 'single', surface = u.assemblyMode === 'surface';
   const layout = u.connectLayout;
   const strip = layout === 'hingeStrip', motionLimit = strip ? 120 : 65;
+  const hingeCols = u.hingeCols ?? 1;
   const motion = a?.pivotMotionDeg ?? u.pivotMotionDeg;
   const face = u.connectorKind === 'face';
   const source = a?.sourceLabel ?? unitModeName({ ...u, assemblyMode: 'single' }, state.surface.type);
@@ -1572,6 +1599,16 @@ function UnitModelControls(props: UnitControlProps) {
               })}
             </div>
           </>}
+          <div className="space-y-1 border-t border-swiss-line pt-1.5">
+            <Slider label="整列复制（列数）" value={hingeCols} min={1} max={6} step={1} change={hingeCols => t.update({ hingeCols })}/>
+            <button className={unitAction} disabled={hingeCols >= 6} onClick={() => t.update({ hingeCols: hingeCols + 1 })}>+ 复制一列</button>
+            {hingeCols > 1 && <>
+              <Slider label="列间侧向转角" value={u.hingeColAngleDeg ?? 0} min={-120} max={120} step={1} unit="°"
+                change={hingeColAngleDeg => t.update({ hingeColAngleDeg })}/>
+              <p className="font-semibold">同侧复制方向</p>
+              <ColumnSide side={u.hingeColSide ?? 1} change={hingeColSide => t.update({ hingeColSide })}/>
+            </>}
+          </div>
         </div> : layout === 'snap' ? <UnitSnapControls {...props}/> : layout === 'staggeredGrid' ? <div>
           <Slider label="排数" value={u.gridRows} min={2} max={4} step={1} change={gridRows => t.update({ gridRows })}/>
           <Slider label="列数" value={u.gridCols} min={2} max={4} step={1} change={gridCols => t.update({ gridCols })}/>

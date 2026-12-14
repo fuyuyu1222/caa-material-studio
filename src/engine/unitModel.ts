@@ -1,6 +1,6 @@
 import { BufferGeometry, Float32BufferAttribute, Matrix4, Quaternion, Vector3 } from 'three';
 import type { DesignState, ImportedUnitMesh3D, LaserPart2D, Part3DMeshData, UnitModelAssemblyInfo,
-  UnitModelConfig, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor, UnitModelPortDef } from '../types/design';
+  UnitModelConfig, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor, UnitModelPortDef, UnitModelSnappedUnit } from '../types/design';
 import { bounded, meshPart, newLaserPart } from './geometry';
 import { pivotHardware } from './joinHardware';
 import { computeDockingMatrix, portBasis, surfaceNeighbors, transformAnchor } from './origamiModular';
@@ -15,6 +15,7 @@ const rad = Math.PI / 180;
 const integer = (n: number,min: number,max: number) => Math.round(bounded(n,min,max,min));
 const yaw = (radians: number) => new Quaternion().setFromAxisAngle(up,-radians);
 const validXYZ = (p: unknown): p is XYZ => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+export const SNAP_UNIT_LIMIT = 48;
 
 // Design snapshots can contain embedded files. Validate once per immutable mesh,
 // keeping the original reference across motion-only patches.
@@ -168,6 +169,12 @@ interface Pose {
   scale: number;
 }
 
+// With three corners of a rectangle the longest span crosses the unit.
+// A half-turn about its midpoint would place the copy on top of its parent.
+function isCornerDiagonal(ports: Anchor[], i: number, j: number, mid: Vector3, length: number) {
+  return ports.length === 3 && mid.distanceToSquared(vec(ports[3-i-j].position)) <= length**2/4 + 1e-8;
+}
+
 export function findHingePairs(ports: Anchor[]) {
   const points = ports.map(p => vec(p.position));
   const edges: { i: number; j: number; length: number; axis: Vector3; mid: Vector3 }[] = [];
@@ -179,7 +186,7 @@ export function findHingePairs(ports: Anchor[]) {
   }
   function pair(a1: number,a2: number,b1: number,b2: number,sameEdge = false) {
     const label = ports[a1].portId+'·'+ports[a2].portId+
-      (sameEdge ? ' 对折铰接' : ' ↔ '+ports[b1].portId+'·'+ports[b2].portId);
+      (sameEdge ? ' 沿边延伸' : ' · '+ports[b1].portId+'·'+ports[b2].portId);
     return {a1,a2,b1,b2,label,sameEdge};
   }
   const ranked = [];
@@ -204,16 +211,144 @@ export function findHingePairs(ports: Anchor[]) {
     ranked.sort((a,b) => a.rank-b.rank || a.error-b.error || b.area-a.area || b.dx-a.dx || b.dz-a.dz);
     return ranked.slice(0,6).map(entry => entry.pair);
   }
-  // Three ports cannot continue a chain without reusing a pin. Offer the longest fold
-  // first, and the symmetric alternatives on a triangle with equal sides.
-  edges.sort((a,b) => b.length-a.length);
+  function diagonal(edge: typeof edges[number]) {
+    return Number(isCornerDiagonal(ports,edge.i,edge.j,edge.mid,edge.length));
+  }
+  edges.sort((a,b) => diagonal(a)-diagonal(b) || b.length-a.length);
   return edges.filter((edge,i) => i === 0 || (ports.length === 3 && edges.some(other =>
     other !== edge && Math.abs(edge.length-other.length) <= Math.max(.5,.03*Math.max(edge.length,other.length)))))
     .map(({i,j}) => pair(i,j,i,j,true));
 }
 
+function portCenter(ports: Anchor[]) {
+  return ports.reduce((sum,p) => sum.add(vec(p.position)),new Vector3()).divideScalar(ports.length);
+}
+
+export function hingeEdgeKey(unitId: string, portA: string, portB: string) {
+  return unitId+':'+(portA < portB ? portA+'|'+portB : portB+'|'+portA);
+}
+
+export function getOccupiedHingeEdges(joints: UnitModelJoint3D[]) {
+  const edges = new Set<string>(), firstPins = new Map<string,UnitModelJoint3D>();
+  for (const j of joints) {
+    if (!j.hingeGroupId) continue;
+    const first = firstPins.get(j.hingeGroupId);
+    if (!first) firstPins.set(j.hingeGroupId,j);
+    else {
+      edges.add(hingeEdgeKey(j.unitA,first.portA,j.portA));
+      edges.add(hingeEdgeKey(j.unitB,first.portB,j.portB));
+    }
+  }
+  return edges;
+}
+
+// A single-point joint also blocks every incident edge. Keep those exclusions
+// separate from the actual hinges so shared corner pins remain selectable.
+export function snapEdgeAvailability(assembly: UnitModelAssemblyInfo) {
+  const portsByUnit = new Map<string,Anchor[]>();
+  for (const p of assembly.ports) {
+    if (!portsByUnit.has(p.unitId)) portsByUnit.set(p.unitId,[]);
+    portsByUnit.get(p.unitId)!.push(p);
+  }
+  const blockedEdges = getOccupiedHingeEdges(assembly.joints);
+  function blockPin(id: string, port: string) {
+    for (const p of portsByUnit.get(id) ?? []) blockedEdges.add(hingeEdgeKey(id,port,p.portId));
+  }
+  for (const j of assembly.joints) if (!j.hingeGroupId) {
+    blockPin(j.unitA,j.portA);
+    blockPin(j.unitB,j.portB);
+  }
+  return {portsByUnit,blockedEdges};
+}
+
+type HingeEdge = [Anchor,Anchor];
+
+export function findSameSideEdge(unitPorts: Anchor[], occupiedEdges: Set<string>, colDir: Vector3,
+  targetSide: Vector3): HingeEdge | null {
+  if (unitPorts.length < 2) return null;
+  const center = portCenter(unitPorts);
+  let best: HingeEdge | null = null, bestScore = -Infinity;
+  for (let i=0; i<unitPorts.length; i++) for (let j=i+1; j<unitPorts.length; j++) {
+    const p = unitPorts[i], q = unitPorts[j];
+    if (occupiedEdges.has(hingeEdgeKey(p.unitId,p.portId,q.portId))) continue;
+    const span = vec(q.position).sub(vec(p.position)), len = span.length();
+    if (len <= 1e-3) continue;
+    const axis = span.normalize(), mid = vec(p.position).lerp(vec(q.position),.5);
+    if (isCornerDiagonal(unitPorts,i,j,mid,len)) continue;
+    const out = mid.clone().sub(center), outDir = out.clone().projectOnPlane(axis);
+    if (outDir.lengthSq() < 1e-6) continue;
+    outDir.normalize();
+    const sideAlign = outDir.dot(targetSide), reach = out.dot(targetSide);
+    if (sideAlign <= .35 || reach <= 1e-3) continue;
+    // A boundary edge supports the other ports on its inside, within tolerance.
+    if (unitPorts.some(r => r !== p && r !== q && vec(r.position).sub(mid).dot(outDir) > .12*len)) continue;
+    const along = axis.dot(colDir);
+    const score = 2*sideAlign + Math.abs(along) + .1*reach/(reach+len);
+    if (score > bestScore) {
+      bestScore = score;
+      best = along >= 0 ? [p,q] : [q,p];
+    }
+  }
+  return best;
+}
+
+// Always derive the side from the base strip, even when the latest copy has
+// turned through 180 degrees or the user has switched sides.
+function columnFrame(root: Anchor[], last: Anchor[], side: 1 | -1) {
+  const colDir = portCenter(last).sub(portCenter(root));
+  if (colDir.lengthSq() < 1e-10) {
+    const pair = findHingePairs(root)[0];
+    if (pair) colDir.subVectors(vec(root[pair.a2].position),vec(root[pair.a1].position));
+    else colDir.set(0,0,1);
+  }
+  colDir.normalize();
+  const upRef = Math.abs(colDir.y) < .85 ? up : right;
+  const targetSide = new Vector3().crossVectors(upRef,colDir).normalize().multiplyScalar(side);
+  return {colDir,targetSide};
+}
+
+export function planUnitColumnCopy(assembly: UnitModelAssemblyInfo, snappedUnits: UnitModelSnappedUnit[],
+  options: { side: 1 | -1; rollDeg: number; flip: boolean; maxUnits?: number }) {
+  const {portsByUnit,blockedEdges} = snapEdgeAvailability(assembly);
+  const root = portsByUnit.get('M1');
+  if (!root?.length) return null;
+  const base = ['M1'], groups = new Map<string,string[]>();
+  const usedIds = new Set(['M1']);
+  let nextCol = 2;
+  for (const {id,colGroup} of snappedUnits) {
+    usedIds.add(id);
+    if (!colGroup) base.push(id);
+    else {
+      if (!groups.has(colGroup)) groups.set(colGroup,[]);
+      groups.get(colGroup)!.push(id);
+      const n = Number(colGroup.slice(1));
+      if (Number.isSafeInteger(n)) nextCol = Math.max(nextCol,n+1);
+    }
+  }
+  const {colDir,targetSide} = columnFrame(root,portsByUnit.get(base[base.length-1]) ?? root,options.side);
+  let matched: HingeEdge[] = [];
+  for (const ids of [...groups.values()].reverse().concat([base])) {
+    const edges: HingeEdge[] = [];
+    for (const id of ids) {
+      const edge = findSameSideEdge(portsByUnit.get(id) ?? [],blockedEdges,colDir,targetSide);
+      if (edge) edges.push(edge);
+    }
+    if (edges.length === ids.length) { matched = edges; break; }
+    if (edges.length > matched.length) matched = edges;
+  }
+  if (!matched.length || assembly.unitCount+matched.length > (options.maxUnits ?? SNAP_UNIT_LIMIT)) return null;
+  const colGroup = 'C'+nextCol;
+  let nextId = 2;
+  const units: UnitModelSnappedUnit[] = matched.map(([p,q]) => {
+    while (usedIds.has('M'+nextId)) nextId++;
+    return {id:'M'+nextId++,parentId:p.unitId,parentPortId:p.portId,parentPortId2:q.portId,
+      childPortId:q.portId,childPortId2:p.portId,rollDeg:options.rollDeg,tiltDeg:0,flip:options.flip,colGroup};
+  });
+  return {units,colGroup,sourceIds:units.map(u => u.parentId)};
+}
+
 function computeTwoPointDockingMatrix(parentPose: Pose, a1: Anchor, a2: Anchor, a1Local: Anchor, a2Local: Anchor,
-  b1Local: Anchor, b2Local: Anchor, baseCentroid: Vector3, hingeDeg: number, flip: boolean) {
+  b1Local: Anchor, b2Local: Anchor, allLocalPorts: Anchor[], baseCentroid: Vector3, hingeDeg: number, flip: boolean) {
   const matchedB1 = flip ? b2Local : b1Local, matchedB2 = flip ? b1Local : b2Local;
   const spanA = vec(a2.position).sub(vec(a1.position));
   const spanB = vec(matchedB2.position).sub(vec(matchedB1.position));
@@ -223,15 +358,33 @@ function computeTwoPointDockingMatrix(parentPose: Pose, a1: Anchor, a2: Anchor, 
   const midA = vec(a1.position).lerp(vec(a2.position),.5);
   const midB = vec(matchedB1.position).lerp(vec(matchedB2.position),.5);
   const localAxis = vec(a2Local.position).sub(vec(a1Local.position)).normalize();
-  const deltaMid = vec(a1Local.position).lerp(vec(a2Local.position),.5).sub(midB).projectOnPlane(localAxis);
+  const sameEdge = (a1Local === b1Local && a2Local === b2Local) || (a1Local === b2Local && a2Local === b1Local);
+  const midLocal = vec(a1Local.position).lerp(vec(a2Local.position),.5);
+  const deltaMid = midLocal.clone().sub(midB).projectOnPlane(localAxis);
   let xA: Vector3, xB: Vector3;
-  if (Math.abs(localAxis.dot(eB)) > .95 && deltaMid.lengthSq() > 1e-6) {
+  if (sameEdge) {
+    // The mesh centroid can be above the port plane (e.g. an arch). Orient in
+    // that plane so reversing the two endpoints preserves the upright normal.
+    const others = allLocalPorts.filter(p => p !== a1Local && p !== a2Local);
+    const outLocal = new Vector3();
+    if (others.length) outLocal.subVectors(midLocal,portCenter(others)).projectOnPlane(localAxis);
+    if (outLocal.lengthSq() < 1e-6) {
+      const delta = midLocal.clone().sub(baseCentroid);
+      if (Math.abs(localAxis.y) < .7) outLocal.set(delta.x,0,delta.z).projectOnPlane(localAxis);
+      if (outLocal.lengthSq() < 1e-6) outLocal.copy(delta).projectOnPlane(localAxis);
+    }
+    if (outLocal.lengthSq() < 1e-6) outLocal.addVectors(vec(a1Local.normal),vec(a2Local.normal)).projectOnPlane(localAxis);
+    if (outLocal.lengthSq() < 1e-6) outLocal.copy(portTangent(localAxis));
+    outLocal.normalize();
+    xA = outLocal.clone().transformDirection(parentPose.matrix).projectOnPlane(eA).normalize();
+    xB = outLocal.clone().negate().projectOnPlane(eB).normalize();
+  } else if (Math.abs(localAxis.dot(eB)) > .95 && deltaMid.lengthSq() > 1e-6) {
     // Use the same local reference on opposite edges, even on a curved shell.
     const outward = deltaMid.normalize();
     xA = outward.clone().transformDirection(parentPose.matrix).projectOnPlane(eA).normalize();
     xB = outward.projectOnPlane(eB).normalize();
   } else {
-    // For a shared edge, open the child away from the parent at zero degrees.
+    // Legacy nonparallel port pairs use each unit's own centroid.
     xA = midA.clone().sub(baseCentroid.clone().applyMatrix4(parentPose.matrix)).projectOnPlane(eA);
     xB = baseCentroid.clone().sub(midB).projectOnPlane(eB);
     if (xA.lengthSq() < 1e-8) xA = vec(a1.normal).add(vec(a2.normal)).projectOnPlane(eA);
@@ -282,22 +435,29 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     joint(a,pose.ports[local.indexOf(child)],angle,axis);
   }
 
+  const occupiedEdges = new Set<string>();
   let nextHingeId = 1, warnedMismatch = false;
   function dockTwoPoint(parent: Pose, a1: Anchor, a2: Anchor, b1: Anchor, b2: Anchor,
     id: string, hingeDeg: number, flip = false) {
     // place() preserves local port order in every pose.
     const result = computeTwoPointDockingMatrix(parent,a1,a2,local[parent.ports.indexOf(a1)],
-      local[parent.ports.indexOf(a2)],b1,b2,vec(base.part.centroid),hingeDeg,flip);
-    if (!result) return false;
+      local[parent.ports.indexOf(a2)],b1,b2,local,vec(base.part.centroid),hingeDeg,flip);
+    if (!result) return null;
     const {matrix,axis,matchedB1,matchedB2,spanDiffMm} = result;
     const pose = place(matrix,parent.depth+1,id), group = 'H'+nextHingeId++;
     joint(a1,pose.ports[local.indexOf(matchedB1)],hingeDeg,axis,false,group);
     joint(a2,pose.ports[local.indexOf(matchedB2)],hingeDeg,axis,false,group);
+    occupiedEdges.add(hingeEdgeKey(parent.id,a1.portId,a2.portId));
+    occupiedEdges.add(hingeEdgeKey(pose.id,matchedB1.portId,matchedB2.portId));
     if (spanDiffMm > .5 && !warnedMismatch) {
       warnings.push('部分双点间距不一致（差 '+spanDiffMm.toFixed(1)+' mm），已沿铰轴居中对齐。');
       warnedMismatch = true;
     }
-    return true;
+    return pose;
+  }
+  function extend(parent: Pose, p: Anchor, q: Anchor, angle: number) {
+    return dockTwoPoint(parent,p,q,local[parent.ports.indexOf(q)],local[parent.ports.indexOf(p)],
+      'M'+(poses.length+1),angle);
   }
 
   const count = integer(cfg.chainCount,layout === 'ring' ? 3 : 2,12);
@@ -398,26 +558,55 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
         const effectiveCount = pair.sameEdge ? 2 : count;
         for (let i=1;i<effectiveCount;i++) {
           const prev = poses[i-1], angle = cfg.hingeMode === 'zigzag' && i%2 === 0 ? -motion : motion;
-          if (!dockTwoPoint(prev,prev.ports[pair.a1],prev.ports[pair.a2],local[pair.b1],local[pair.b2],
-            'M'+(i+1),angle)) break;
+          // Each new unit turns half a turn. Reverse the opposite edge on
+          // even steps to keep the hinge axis pointing in the same direction.
+          const [p,q] = i%2 ? [pair.a1,pair.a2] : [pair.b2,pair.b1];
+          if (!extend(prev,prev.ports[p],prev.ports[q],angle)) break;
+        }
+        const hingeCols = integer(cfg.hingeCols ?? 1,1,6);
+        const colAngle = bounded(cfg.hingeColAngleDeg ?? 0,-120,120,0);
+        const maxUnits = Math.max(effectiveCount,Math.floor(800000/base.mesh.triangleCount));
+        if (hingeCols > 1) {
+          let prevCol = poses.slice();
+          const {colDir,targetSide} = columnFrame(prevCol[0].ports,prevCol[prevCol.length-1].ports,
+            cfg.hingeColSide === -1 ? -1 : 1);
+          for (let c=1;c<hingeCols;c++) {
+            if (poses.length+prevCol.length > maxUnits) {
+              warnings.push('模型面数较多，双点铰接延伸已限制为 '+c+' 列。');
+              break;
+            }
+            // Check the whole column before placing any of its units.
+            const edges = prevCol.map(prev => findSameSideEdge(prev.ports,occupiedEdges,colDir,targetSide));
+            if (edges.some(edge => !edge)) {
+              warnings.push('当前连接点不足以向该侧整列复制，请在单元两侧补充连接点。');
+              break;
+            }
+            prevCol = prevCol.map((prev,i) => extend(prev,...edges[i]!,colAngle)!);
+          }
         }
       }
     } else if (layout === 'snap') {
+      const occupiedSinglePorts = new Set<string>();
       for (const u of cfg.snappedUnits ?? []) {
-        if (poses.length === 24) break;
+        if (poses.length === SNAP_UNIT_LIMIT) break;
         const parent = poses.find(p => p.id === u.parentId);
-        const a = parent?.ports.find(p => p.portId === u.parentPortId && !p.occupied);
+        const a = parent?.ports.find(p => p.portId === u.parentPortId);
         const b = local.find(p => p.portId === u.childPortId);
         if (!parent || !a || !b || !/^M[1-9]\d*$/.test(u.id) || poses.some(p => p.id === u.id)) continue;
         if (u.parentPortId2 !== undefined || u.childPortId2 !== undefined) {
-          const a2 = parent.ports.find(p => p.portId === u.parentPortId2 && !p.occupied);
+          const a2 = parent.ports.find(p => p.portId === u.parentPortId2);
           const b2 = local.find(p => p.portId === u.childPortId2);
-          if (!a2 || !b2 || a === a2 || b === b2) continue;
-          const angle = bounded(u.rollDeg,-180,180,0)+(parent.depth%2 ? -motion : motion);
+          if (!a2 || !b2 || a === a2 || b === b2 || occupiedEdges.has(hingeEdgeKey(parent.id,a.portId,a2.portId)) ||
+              occupiedSinglePorts.has(parent.id+':'+a.portId) || occupiedSinglePorts.has(parent.id+':'+a2.portId)) continue;
+          const angle = bounded(u.rollDeg,-180,180,0)+(u.colGroup ? 0 : parent.depth%2 ? -motion : motion);
           dockTwoPoint(parent,a,a2,b,b2,u.id,angle,!!u.flip);
-        } else dock(parent,a,b,u.id,u.rollDeg,u.tiltDeg,u.flip);
+        } else if (!a.occupied) {
+          dock(parent,a,b,u.id,u.rollDeg,u.tiltDeg,u.flip);
+          occupiedSinglePorts.add(parent.id+':'+a.portId);
+          occupiedSinglePorts.add(u.id+':'+b.portId);
+        }
       }
-      if (poses.length-1 < cfg.snappedUnits.length) warnings.push('已跳过失效、重复占用或超过 24 件的搭接。');
+      if (poses.length-1 < cfg.snappedUnits.length) warnings.push('已跳过失效、重复占用或超过 '+SNAP_UNIT_LIMIT+' 件的搭接。');
     } else {
       if (layout !== 'chain') warnings.push('四角端口不足，暂按折链预览。');
       for (let i=1;i<count;i++) dock(poses[i-1],poses[i-1].ports[1],local[0],'M'+(i+1));

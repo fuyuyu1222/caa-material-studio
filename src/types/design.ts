@@ -45,6 +45,8 @@ export interface UnitModelSnappedUnit {
   /** Together with the first port pair, these fix a shared hinge axis. */
   parentPortId2?: string;
   childPortId2?: string;
+  /** Copied column (C2 onwards). Ungrouped units form the base column with M1. */
+  colGroup?: string;
   rollDeg: number;
   tiltDeg?: number;
   flip?: boolean;
@@ -112,6 +114,9 @@ export interface UnitModelConfig {
   connectLayout: UnitModelConnectLayout;
   hingeMode?: UnitModelHingeMode;
   hingePairIndex?: number;
+  hingeCols?: number;
+  hingeColAngleDeg?: number;
+  hingeColSide?: 1 | -1;
   connectorKind: UnitModelConnectorKind;
   connectionPorts: UnitModelPortDef[];
   surfaceCols: number;
