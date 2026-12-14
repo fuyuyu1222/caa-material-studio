@@ -25,6 +25,7 @@ import type {
   DesignSnapshot,
   DesignState,
   DesignVariantProposal,
+  MaterialId,
   PipelineOutput,
   ViewportOptions,
 } from './types/design';
@@ -257,6 +258,10 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleChangeMaterial = useCallback((id: MaterialId) => {
+    handlePatchState({ material: { id } });
+  }, [handlePatchState]);
 
   const handleUpdateControlPoint = useCallback((id: string, offset: { dx: number; dy: number; dz: number }) => {
     const clamp = (v: number) => Math.max(-0.35, Math.min(0.35, Number.isFinite(v) ? v : 0));
@@ -545,9 +550,13 @@ export default function App() {
         <main className="flex min-h-0 flex-1 overflow-hidden">
           <Phase2Workspace
             designState={designState}
+            onPatchDesignState={handlePatchState}
             output={output}
             initialViewMode={initialUrl.viewMode}
             initialRokidDisplayMode={initialUrl.rokidDisplayMode}
+            onUpdateControlPoint={handleUpdateControlPoint}
+            onResetControlPoints={handleResetControlPoints}
+            onChangeMaterial={handleChangeMaterial}
             onSyncImportedDesignState={(imported) => {
               setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(imported))));
               setActivePhase('phase1');

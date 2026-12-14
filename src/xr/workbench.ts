@@ -1,0 +1,50 @@
+import { MathUtils } from 'three';
+import type { DeepPartial, DesignState } from '../types/design';
+import type { XRAnchorTransform } from './types';
+
+export const toolModes = [
+  { id: 'grab-part', label: '抓取零件' }, { id: 'sculpt', label: '曲面变形' },
+  { id: 'move-model', label: '移动旋转' }, { id: 'frame-desk', label: '框定桌面' },
+] as const;
+
+export const modules = [
+  ['selfLock', '自锁'], ['interlocking', '插接'], ['kirigami', '折切'],
+  ['weaving', '编织'], ['origami', '折纸'], ['kerfBend', '切缝'],
+] as const;
+export const surfaces = [['mobius', '莫比乌斯'], ['torus', '圆环拱'], ['saddle', '马鞍面']] as const;
+
+// The panel steps are relative to the live value. HTML sliders use finer increments
+// so presets between steps and both ends of a non-divisible range remain accessible.
+export const parameters = [
+  { key: 'scale', label: '尺幅', min: 140, max: 420, step: 20, unit: ' mm' },
+  { key: 'heightScale', label: '高度', min: 0.5, max: 1.8, step: 0.1, unit: '' },
+  { key: 'widthRatio', label: '宽度', min: 0.45, max: 1.4, step: 0.08, unit: '' },
+  { key: 'twist', label: '扭转', min: 0, max: 2, step: 0.15, unit: '' },
+  { key: 'waveAmp', label: '起伏', min: 0, max: 1, step: 0.08, unit: '' },
+  { key: 'thickness', label: '板厚', min: 0.4, max: 6, step: 0.2, unit: ' mm' },
+] as const;
+type Parameter = typeof parameters[number];
+
+export function parameterValue(state: DesignState, key: Parameter['key']) {
+  return key === 'thickness' ? state.material.thickness : state.surface[key];
+}
+
+export function parameterPatch({ key, min, max }: Parameter, value: number): DeepPartial<DesignState> {
+  const next = MathUtils.clamp(+value.toFixed(3), min, max);
+  return key === 'thickness' ? { material: { thickness: next } } : { surface: { [key]: next } };
+}
+
+export function wrapDegrees(angle: number) {
+  return MathUtils.euclideanModulo(angle + 180, 360) - 180;
+}
+
+export function rotationPatch(anchor: XRAnchorTransform, action: string): Partial<XRAnchorTransform> {
+  switch (action) {
+    case 'yaw-': return { yawDeg: wrapDegrees(anchor.yawDeg - 45) };
+    case 'yaw+': return { yawDeg: wrapDegrees(anchor.yawDeg + 45) };
+    case 'free': return anchor.freeRotate
+      ? { freeRotate: false, pitchDeg: 0, rollDeg: 0 } : { freeRotate: true };
+    case 'level': return { pitchDeg: 0, rollDeg: 0 };
+    default: return {};
+  }
+}

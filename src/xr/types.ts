@@ -1,11 +1,27 @@
 import type * as THREE from 'three';
-import type { AssemblyStepInfo, DesignState, StabilityMetrics } from '../types/design';
+import type { AssemblyStepInfo, DeepPartial, DesignState, MaterialId, StabilityMetrics } from '../types/design';
 
 export type StudioPhase = 'phase1' | 'phase2';
 
 export type XRViewMode = 'desktop' | 'camera' | 'pico' | 'rokid';
 
-export type XROverlayStyle = 'solid' | 'hologram' | 'wireframe';
+export type XROverlayStyle = 'solid' | 'hologram' | 'blueprint' | 'xray' | 'wireframe';
+
+export type XRToolMode = 'grab-part' | 'sculpt' | 'move-model' | 'frame-desk';
+
+export interface XRPartTransform {
+  /** Offset in anchor-local meters relative to the part's assembled home pose */
+  position: [number, number, number];
+  /** Rotation quaternion [x, y, z, w] about the part centroid in anchor-local space */
+  quaternion: [number, number, number, number];
+}
+
+export interface XRDesignCallbacks {
+  onPatchDesignState?: (patch: DeepPartial<DesignState>) => void;
+  onUpdateControlPoint?: (id: string, offset: { dx: number; dy: number; dz: number }) => void;
+  onResetControlPoints?: () => void;
+  onChangeMaterial?: (materialId: MaterialId) => void;
+}
 
 export type RokidDisplayMode = 'ost-2d' | 'sbs-half' | 'sbs-full';
 
@@ -31,10 +47,50 @@ export interface XRAnchorTransform {
   zMm: number;
   /** Rotation around vertical Y axis in degrees (-180..180) */
   yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+  /** Allow pitch and roll during single-hand grab and joystick rotation. Otherwise keep the model level. */
+  freeRotate: boolean;
   /** Preview scale multiplier (1.0 = exact 1:1 physical scale) */
   scale: number;
   /** When true, scale is strictly locked to 1:1 real-world meters */
   lockRealScale: boolean;
+}
+
+export interface XRDeskSurface {
+  enabled: boolean;
+  /** Center of the framed desk in world meters. */
+  center: [number, number, number];
+  /** Rotation around world Y in degrees. */
+  yawDeg: number;
+  widthMeters: number;
+  depthMeters: number;
+  showShadow: boolean;
+}
+
+export type XRDeskPlacementStatus = 'no-desk' | 'grounded' | 'floating' | 'penetrating' | 'out-of-bounds';
+
+export interface XRDeskPlacementReport {
+  status: XRDeskPlacementStatus;
+  /** Signed bottom clearance in mm, positive above the desk. */
+  gapMm: number;
+  /** Largest horizontal overhang past any edge in mm. */
+  overhangMm: number;
+  /** Whether the model center projects inside the desk. */
+  centerInside: boolean;
+  /** Anchor height that seats the lowest point on the desk. */
+  snapYMm: number;
+  labelZh: string;
+  detailZh: string;
+}
+
+export interface XRPlacedModel {
+  id: string;
+  title: string;
+  asset: XRAssemblyAsset;
+  anchor: XRAnchorTransform;
+  overlayStyle: XROverlayStyle;
+  materialId: MaterialId | null;
 }
 
 export interface XRPartItem {
@@ -98,6 +154,10 @@ export interface XRAssemblyAsset {
 export interface XRAssemblyOptions {
   viewMode: XRViewMode;
   overlayStyle: XROverlayStyle;
+  toolMode: XRToolMode;
+  showControlPoints: boolean;
+  /** Requested framebuffer scale for the next WebXR session (1.0..1.5). */
+  xrResolutionScale: number;
   /** 0 = all steps overview; 1..N = active assembly step */
   currentStep: number;
   /** Optional single-part spotlight inside the current step */
@@ -108,7 +168,7 @@ export interface XRAssemblyOptions {
   activeOpacity: number;
   /** Opacity of already completed parts (0.08..1.0) */
   completedOpacity: number;
-  /** Show upcoming parts as faint wireframe ghost */
+  /** Show upcoming parts as a faint ghost */
   showFutureGhost: boolean;
   /** Show 3D CanvasTexture sprite labels (visible in Desktop, Camera AR, and WebXR) */
   showPartBadges: boolean;
@@ -176,8 +236,20 @@ export const DEFAULT_XR_ANCHOR: XRAnchorTransform = {
   yMm: 0,
   zMm: 0,
   yawDeg: 0,
+  pitchDeg: 0,
+  rollDeg: 0,
+  freeRotate: false,
   scale: 1,
   lockRealScale: true,
+};
+
+export const DEFAULT_XR_DESK: XRDeskSurface = {
+  enabled: false,
+  center: [0, 0, 0],
+  yawDeg: 0,
+  widthMeters: 0.72,
+  depthMeters: 0.48,
+  showShadow: true,
 };
 
 export const DEFAULT_ROKID_CONFIG: RokidConfig = {
@@ -190,11 +262,14 @@ export const DEFAULT_ROKID_CONFIG: RokidConfig = {
 
 export const DEFAULT_XR_OPTIONS: XRAssemblyOptions = {
   viewMode: 'desktop',
-  overlayStyle: 'hologram',
+  overlayStyle: 'solid',
+  toolMode: 'grab-part',
+  showControlPoints: false,
+  xrResolutionScale: 1.4,
   currentStep: 1,
   focusedPartId: null,
   checkedPartIds: [],
-  activeOpacity: 0.92,
+  activeOpacity: 1,
   completedOpacity: 0.36,
   showFutureGhost: true,
   showPartBadges: true,

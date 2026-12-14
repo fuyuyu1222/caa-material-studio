@@ -1,7 +1,7 @@
 import { hardwareMaterial } from '../data/hardwareMaterial';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { ContactShadows, Environment, Grid, Lightformer, Line, OrbitControls } from '@react-three/drei';
+import { Environment, Grid, Lightformer, Line, OrbitControls } from '@react-three/drei';
 import {
   Camera,
   CameraOff,
@@ -23,21 +23,45 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  ACESFilmicToneMapping,
   Box3,
   CanvasTexture,
   Color,
   DoubleSide,
+  Float32BufferAttribute,
+  LineSegments,
+  Mesh,
+  MeshBasicMaterial,
+  MeshPhysicalMaterial,
   Group,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   MathUtils,
   Matrix4,
+  Object3D,
   Quaternion,
   Shape,
   SRGBColorSpace,
   Vector3,
 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
-import { PicoXRControllerRig, RokidStereoRenderer, SpatialHUD3D } from './HardwareRigs';
-import type { RokidConfig, XRAnchorTransform, XRAssemblyAsset, XRAssemblyOptions, XRPartItem } from './types';
+import { DesktopSpatialInput } from './DesktopSpatialInput';
+import { PicoXRInteractionRig } from './PicoXRInteractionRig';
+import { SpatialControlPanel3D, type PanelTab } from './SpatialControlPanel3D';
+import { modules, surfaces, parameters, parameterValue, parameterPatch, rotationPatch } from './workbench';
+import { SpatialInput, useRayTarget, type SpatialInputProps } from './spatialInput';
+import { RokidStereoRenderer, SpatialHUD3D } from './HardwareRigs';
+import type { ControlHandle3D, DesignState, MaterialId } from '../types/design';
+import { MATERIAL_PRESETS } from '../data/presets';
+import { ensurePlanarBoxUVs, getFeatureEdgesGeometry, getProceduralMaterial, retainProceduralMaterials } from './proceduralMaterials';
+import type {
+  RokidConfig, XRAnchorTransform, XRAssemblyAsset, XRAssemblyOptions, XRDesignCallbacks,
+  XRDeskPlacementReport, XRDeskSurface, XRPartItem, XRPartTransform, XRPlacedModel,
+} from './types';
+import { DEFAULT_XR_OPTIONS } from './types';
+import { anchorRotation, applyAnchorTransformToMatrix, computeDeskFromTwoCorners } from './deskPhysics';
+import { placedLocalBounds } from './multiModel';
+import { DeskSurface3D, type DeskFramingPreview } from './DeskSurface3D';
 import { probeWebXRArSupport, requestImmersiveArSession, type WebXRCapability } from './webxrManager';
 
 const COBALT = '#2546F0';
@@ -45,7 +69,31 @@ const CYAN_OST = '#38BDF8';
 const AMBER = '#F59E0B';
 const EMERALD = '#15803D';
 
-interface XRAssemblyViewportProps {
+export interface XRAssemblyViewportProps extends Required<XRDesignCallbacks> {
+  designState: DesignState;
+  boundsMeters: Box3;
+  desk: XRDeskSurface;
+  onChangeDesk: (desk: XRDeskSurface) => void;
+  onPresetDesk: (height?: number) => void;
+  onChangeStyle: (style: XRAssemblyOptions['overlayStyle']) => void;
+  placedModels: XRPlacedModel[];
+  selectedModelId: string;
+  onSelectModel: (id: string) => void;
+  onUpdateModelAnchor: (id: string, patch: Partial<XRAnchorTransform>) => void;
+  onCloneActiveToSpace: () => void;
+  onDeletePlacedModel: (id: string) => void;
+  onClearPlacedModels: () => void;
+  onSnapSelectedToDesk: () => void;
+  placementReport: XRDeskPlacementReport;
+  selectedWorldBounds: Box3;
+  controlHandles: ControlHandle3D[];
+  selectedHandleId?: string;
+  onSelectHandle: (id: string) => void;
+  surfaceScale: number;
+  partTransforms: Record<string, XRPartTransform>;
+  onUpdatePartTransform: (id: string, transform: XRPartTransform) => void;
+  onResetPartTransforms: () => void;
+  materialOverride: MaterialId | null;
   asset: XRAssemblyAsset;
   options: XRAssemblyOptions;
   onChangeOptions: (patch: Partial<XRAssemblyOptions>) => void;
@@ -55,17 +103,31 @@ interface XRAssemblyViewportProps {
   onNotify: (msg: string) => void;
 }
 
-const StageLighting = memo(function StageLighting() {
+const StageLighting = memo(function StageLighting({ shadowCenter = [0, 0, 0] }: {
+  shadowCenter?: [number, number, number];
+}) {
+  const target = useMemo(() => new Object3D(), []);
+  const [cx, cy, cz] = shadowCenter;
   return (
     <>
-      <hemisphereLight args={['#ffffff', '#b8b6b0', 1.25]} />
-      <directionalLight position={[1.2, 2.2, 1.4]} intensity={2.0} />
-      <directionalLight position={[-1.0, 1.1, -1.2]} intensity={1.1} />
-      <Environment resolution={128} frames={1}>
-        <color attach="background" args={['#b0afa9']} />
-        <Lightformer position={[0, 4, 0]} rotation-x={Math.PI / 2} scale={[6, 4, 1]} intensity={2.8} />
-        <Lightformer position={[-3, 1, 0]} rotation-y={Math.PI / 2} scale={[2, 5, 1]} intensity={3.2} />
-        <Lightformer position={[3, 0.5, 0]} rotation-y={-Math.PI / 2} scale={[4, 6, 1]} color="#283044" />
+      <hemisphereLight args={['#f1f6ff', '#c7b9ac', 0.64]} />
+      <primitive object={target} position={shadowCenter} />
+      <directionalLight castShadow target={target} position={[cx + 0.9, cy + 2.1, cz + 0.8]}
+        onUpdate={light => light.shadow.camera.updateProjectionMatrix()}
+        color="#fff2de" intensity={1.85} shadow-mapSize={[1024, 1024]}
+        shadow-camera-near={0.1} shadow-camera-far={6}
+        shadow-camera-left={-1.1} shadow-camera-right={1.1} shadow-camera-top={1.1} shadow-camera-bottom={-1.1}
+        shadow-bias={-0.0004} shadow-normalBias={0.015} />
+      <directionalLight position={[-2, 1.5, -2]} color="#b5d9ff" intensity={1.35} />
+      <directionalLight position={[-1, 0.6, 2]} color="#f7faff" intensity={0.48} />
+      <Environment resolution={256} frames={1}>
+        <color attach="background" args={['#646c7b']} />
+        <Lightformer position={[0, 4, 0]} rotation-x={Math.PI / 2} scale={[6, 4, 1]} intensity={3.1} />
+        <Lightformer position={[-3, 1, 0]} rotation-y={Math.PI / 2} scale={[2, 5, 1]} color="#ffedd4" intensity={3.8} />
+        <Lightformer position={[3, 1, -1]} rotation-y={-Math.PI / 2} scale={[1, 5, 1]} color="#b4dbff" intensity={4.5} />
+        <Lightformer position={[0, 1, -4]} scale={[7, 0.65, 1]} color="#dbeaff" intensity={4} />
+        <Lightformer position={[1, -1, 4]} rotation-y={Math.PI} scale={[4, 2, 1]} color="#ffdfbe" intensity={1.6} />
+        <Lightformer position={[0, -3, 0]} rotation-x={-Math.PI / 2} scale={[5, 5, 1]} color="#949ba9" intensity={0.8} />
       </Environment>
     </>
   );
@@ -125,11 +187,13 @@ function PartSpriteBadge({
       ctx.font = font;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1);
+      ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1, w - 20);
     }
     const tex = new CanvasTexture(canvas);
     tex.colorSpace = SRGBColorSpace;
-    tex.needsUpdate = true;
+    tex.anisotropy = 8;
+    tex.minFilter = LinearMipmapLinearFilter;
+    tex.magFilter = LinearFilter;
     return { texture: tex, aspect: canvas.width / canvas.height };
   }, [text, bgColor]);
 
@@ -139,9 +203,75 @@ function PartSpriteBadge({
 
   return (
     <sprite position={position} scale={[scale * aspect, scale, 1]} renderOrder={12}>
-      <spriteMaterial map={texture} transparent depthTest={false} depthWrite={false} />
+      <spriteMaterial map={texture} toneMapped={false} transparent depthTest={false} depthWrite={false} />
     </sprite>
   );
+}
+
+function SpatialControlHandle({ handle, selected, surfaceScale, input }: {
+  handle: ControlHandle3D; selected: boolean; surfaceScale: number; input: SpatialInput;
+}) {
+  const hitRef = useRayTarget(input.points);
+  const point = useRef<Group>(null);
+  const core = useRef<MeshBasicMaterial>(null);
+  const halo = useRef<Mesh>(null);
+  const tether = useRef<LineSegments>(null);
+  const sphereRadius = Math.max(0.005, surfaceScale * 0.000025);
+  const radius = Math.max(0.024, sphereRadius * 2.6);
+  const base = useMemo(() => new Vector3(...handle.basePosition).multiplyScalar(0.001), [handle]);
+  const current = useMemo(() => new Vector3(...handle.position).multiplyScalar(0.001), [handle]);
+  const attributes = useMemo(() => ({
+    position: new Float32BufferAttribute(new Float32Array(6), 3),
+    lineDistance: new Float32BufferAttribute([0, 0], 1),
+  }), []);
+  const previous = useRef(new Vector3(Infinity, Infinity, Infinity));
+  const previousBase = useRef<Vector3 | null>(null);
+
+  useFrame(() => {
+    if (!point.current || !core.current || !halo.current || !tether.current) return;
+    const live = input.livePoints.get(handle.id);
+    const active = live || input.hovered.has('point:' + handle.id);
+    const pos = live ?? current;
+    point.current.position.copy(pos);
+    core.current.color.set(active ? '#ff79df' : selected ? AMBER : CYAN_OST);
+    halo.current.scale.setScalar(active ? 1.32 : 1);
+    const length = base.distanceTo(pos);
+    tether.current.visible = length > 0.0001;
+    if (length > 0.0001 && (base !== previousBase.current || !previous.current.equals(pos))) {
+      previousBase.current = base;
+      previous.current.copy(pos);
+      const { position: positions, lineDistance: distances } = attributes;
+      positions.setXYZ(0, base.x, base.y, base.z);
+      positions.setXYZ(1, pos.x, pos.y, pos.z);
+      distances.setX(1, length);
+      positions.needsUpdate = distances.needsUpdate = true;
+    }
+  });
+
+  return <>
+    <lineSegments ref={tether} frustumCulled={false} renderOrder={10}>
+      <bufferGeometry attributes={attributes} />
+      <lineDashedMaterial color="#ff79df" dashSize={0.005} gapSize={0.003}
+        transparent depthTest={false} depthWrite={false} toneMapped={false} />
+    </lineSegments>
+    <group ref={point} position={current}>
+      <mesh ref={hitRef} userData={{ xrControlPointId: handle.id }}>
+        <sphereGeometry args={[radius, 14, 10]} />
+        <meshBasicMaterial visible={false} side={DoubleSide} />
+      </mesh>
+      <mesh renderOrder={13}>
+        <sphereGeometry args={[sphereRadius, 18, 12]} />
+        <meshBasicMaterial ref={core} transparent depthTest={false} depthWrite={false} toneMapped={false} />
+      </mesh>
+      <mesh ref={halo} renderOrder={14}>
+        <sphereGeometry args={[sphereRadius * 1.55, 10, 7]} />
+        <meshBasicMaterial color="#ffe4fa" wireframe transparent opacity={0.36}
+          depthTest={false} depthWrite={false} toneMapped={false} />
+      </mesh>
+      <PartSpriteBadge text={handle.id} position={[0, sphereRadius * 2.1 + 0.009, 0]}
+        bgColor={selected ? '#a21caf' : '#37457f'} scale={0.017} />
+    </group>
+  </>;
 }
 
 /** Insertion trajectory dashed line + directional arrowhead pointing into the joint */
@@ -200,27 +330,40 @@ function InsertionGuide({
 }
 
 /** Single assembly part with smooth explode + guided insertion slide animation */
-function XRPartMesh({
+const XRPartMesh = memo(function XRPartMesh({
+  modelId,
   part,
   index,
   unitScale,
   badgeScale,
   materialSummary,
+  materialOverride,
+  transform,
   options,
   isChecked,
-  onSelectPart,
+  input,
 }: {
+  modelId?: string;
   part: XRPartItem;
   index: number;
   unitScale: number;
   badgeScale: number;
   materialSummary: XRAssemblyAsset['material'];
+  materialOverride: MaterialId | null;
+  transform?: XRPartTransform;
   options: XRAssemblyOptions;
   isChecked: boolean;
-  onSelectPart: (partId: string) => void;
+  input: SpatialInput;
 }) {
   const groupRef = useRef<Group>(null);
-  const pulseRef = useRef(0);
+  const pickRef = useRayTarget(modelId ? input.models : input.parts);
+  const materialRef = useRef<MeshPhysicalMaterial>(null);
+  const target = useMemo(() => new Vector3(), []);
+  const grabbed = useRef(false);
+  const holdUntil = useRef(0);
+  const rotation = useMemo(() => transform
+    ? new Quaternion().fromArray(transform.quaternion).normalize()
+    : new Quaternion(), [transform]);
 
   const isOverview = options.currentStep === 0;
   const isCurrentStep = !isOverview && part.stepIndex === options.currentStep;
@@ -237,7 +380,31 @@ function XRPartMesh({
   }, [part.explodeDir]);
 
   useFrame((state, dt) => {
-    if (!groupRef.current) return;
+    if (modelId || !groupRef.current) return;
+    const live = input.activePartGrabRef.get(part.id);
+    const hovered = input.hovered.has('part:' + part.id);
+    const mat = materialRef.current;
+    if (mat) {
+      mat.emissive.set(live?.snap ? '#34d399' : live || hovered ? AMBER : emissiveColor);
+      mat.emissiveIntensity = live || hovered ? 0.52 : emissiveIntensity;
+    }
+    if (live) {
+      grabbed.current = true;
+      groupRef.current.position.copy(live.position);
+      groupRef.current.quaternion.copy(live.quaternion);
+      return;
+    }
+    if (grabbed.current) {
+      grabbed.current = false;
+      holdUntil.current = state.clock.elapsedTime + 0.35;
+    }
+    // User-placed pieces stay put. Never add an animated offset twice on release.
+    if (transform) {
+      groupRef.current.position.fromArray(transform.position);
+      groupRef.current.quaternion.copy(rotation);
+      return;
+    }
+    if (state.clock.elapsedTime < holdUntil.current) return;
     let offsetMeters = options.explodedFactor * 0.075;
 
     // Smooth guided slide-in motion for active step (or focused part)
@@ -263,14 +430,17 @@ function XRPartMesh({
       offsetMeters += slide * 0.044;
     }
 
-    const target = dirVec.clone().multiplyScalar(offsetMeters);
-    groupRef.current.position.lerp(target, 1 - Math.exp(-12 * Math.min(dt, 0.1)));
-    pulseRef.current = 0.5 + 0.5 * Math.sin(state.clock.elapsedTime * 3.4);
+    target.set(0, 0, 0);
+    target.addScaledVector(dirVec, offsetMeters);
+    const damping = 1 - Math.exp(-12 * Math.min(dt, 0.1));
+    groupRef.current.position.lerp(target, damping);
+    groupRef.current.quaternion.slerp(rotation, damping);
   });
 
   const hardware = hardwareMaterial(part);
   const baseColor = useMemo(() => {
     if (hardware) return new Color(hardware.color);
+    if (materialOverride) return new Color(MATERIAL_PRESETS[materialOverride].color);
     if (options.colorByTier && part.tierColor) return new Color(part.tierColor);
     const secondary =
       part.group === 'B' ||
@@ -278,98 +448,47 @@ function XRPartMesh({
       (part.group === 'UNIT' && index % 2 === 1);
     const mix = part.group === 'UNIT' ? (secondary ? 0.24 : 0) : secondary ? 0.42 : 0;
     return new Color(part.accentTint ?? materialSummary.color).lerp(new Color(materialSummary.secondaryColor), mix);
-  }, [part, index, materialSummary, options.colorByTier, hardware?.color]);
+  }, [part, index, materialSummary, materialOverride, options.colorByTier, hardware?.color]);
 
   if (!shouldRender) return null;
 
-  // Compute opacity & visual styling per state & overlay mode
-  const isWireMode = options.overlayStyle === 'wireframe';
-  const isHoloMode = options.overlayStyle === 'hologram';
-
-  let fillOpacity = options.activeOpacity;
-  if (isFutureStep) {
-    fillOpacity = 0.05;
-  } else if (isDimmedByFocus) {
-    fillOpacity = 0.14;
-  } else if (isCompletedStep) {
-    fillOpacity = Math.min(options.completedOpacity, isWireMode ? 0.1 : 1);
-  } else if (isChecked && isCurrentStep) {
-    fillOpacity = Math.max(0.45, options.completedOpacity + 0.15);
-  } else if (isWireMode) {
-    fillOpacity = isFocused || isCurrentStep ? 0.22 : 0.12;
-  } else if (isHoloMode) {
-    fillOpacity = Math.min(options.activeOpacity, isOverview ? 0.68 : 0.84);
-  } else {
-    fillOpacity = materialSummary.opacity ?? 1;
-  }
-
-  const isRokidGlow = options.viewMode === 'rokid' && options.rokid.highContrastGlow;
-  const activeAccent = isRokidGlow ? CYAN_OST : COBALT;
-
-  const displayColor = isFocused
-    ? new Color(AMBER)
-    : isChecked && isCurrentStep
-      ? new Color(EMERALD)
-      : isHoloMode && isCurrentStep && !options.colorByTier
-        ? baseColor.clone().lerp(new Color(activeAccent), isRokidGlow ? 0.55 : 0.32)
-        : baseColor;
-
-  const emissiveColor = isFocused
-    ? AMBER
-    : isChecked && isCurrentStep
-      ? EMERALD
-      : isCurrentStep
-        ? activeAccent
-        : isRokidGlow
-          ? '#1E3A5F'
-          : '#000000';
-
-  const emissiveIntensity = isFocused
-    ? isRokidGlow
-      ? 0.55
-      : 0.34
-    : isCurrentStep
-      ? isChecked
-        ? 0.22
-        : isRokidGlow
-          ? 0.45
-          : 0.22
-      : isRokidGlow
-        ? 0.16
-        : 0;
-
-  const showWireOverlay =
-    isFutureStep || isWireMode || isHoloMode || isFocused || isCurrentStep;
-
-  const wireColor = isFocused
-    ? AMBER
-    : isChecked && isCurrentStep
-      ? EMERALD
-      : isCurrentStep
-        ? activeAccent
-        : isFutureStep
-          ? isRokidGlow
-            ? '#64748B'
-            : '#94A3B8'
-          : isRokidGlow
-            ? '#38BDF8'
-            : '#334155';
-
-  const wireOpacity = isFutureStep
-    ? 0.24
-    : isDimmedByFocus
-      ? 0.14
-      : isFocused
-        ? 0.96
-        : isCurrentStep
-          ? isRokidGlow
-            ? 0.92
-            : 0.72
-          : isWireMode
-            ? 0.48
-            : isRokidGlow
-              ? 0.36
-              : 0.22;
+  const mode = options.overlayStyle;
+  const solid = mode === 'solid';
+  const xray = mode === 'xray';
+  const blueprint = mode === 'blueprint';
+  const glow = options.viewMode === 'rokid' && options.rokid.highContrastGlow;
+  const highlighted = isFocused || (isCurrentStep && !isDimmedByFocus);
+  const accent = isFocused ? AMBER : isChecked && isCurrentStep ? EMERALD : glow ? CYAN_OST : COBALT;
+  const materialId = materialOverride ?? materialSummary.id;
+  const finish = solid && !hardware && Object.prototype.hasOwnProperty.call(MATERIAL_PRESETS, materialId)
+    ? getProceduralMaterial(materialId as MaterialId) : null;
+  const geometry = finish ? ensurePlanarBoxUVs(part.geometry, unitScale) : part.geometry;
+  const edgesGeometry = !solid || highlighted ? getFeatureEdgesGeometry(part.geometry) : null;
+  const dark = glow || options.viewMode === 'pico' || (options.viewMode === 'desktop' && options.darkStudioBackdrop);
+  const tint = xray && hardware ? AMBER : '#43D9FF';
+  const edgeColor = isFocused ? AMBER
+    : solid ? accent
+    : blueprint ? highlighted ? '#FFFFFF' : '#84E8FF'
+    : xray ? tint
+    : mode === 'hologram' ? highlighted || dark ? '#38DEFF' : '#2155D4'
+    : highlighted ? accent : dark ? '#BDEFFF' : '#263D66';
+  const edgeOpacity = isFutureStep ? 0.16 : isDimmedByFocus ? 0.18
+    : highlighted ? (solid && !isFocused ? 0.72 : 1) : isCompletedStep ? 0.52 : 0.9;
+  const visibility = isFutureStep ? 0.055 : isDimmedByFocus ? 0.14
+    : isCompletedStep ? options.completedOpacity
+    : isChecked && isCurrentStep ? MathUtils.clamp(options.completedOpacity + 0.15, 0.45, 1)
+    : options.activeOpacity;
+  const opacity = solid ? finish?.opacity ?? (hardware ? 1 : materialSummary.opacity ?? 1)
+    : mode === 'wireframe' ? 0.06 : xray ? 0.13 : blueprint ? 0.68 : 0.4;
+  const fillOpacity = visibility * opacity;
+  const displayColor = solid ? baseColor
+    : blueprint ? highlighted ? '#1D4ED8' : '#13296B'
+    : xray ? tint
+    : mode === 'hologram' ? baseColor.clone().lerp(new Color('#209AEF'), 0.65) : edgeColor;
+  const emissiveColor = xray ? tint : mode === 'hologram' ? '#1686F5'
+    : highlighted ? accent : glow ? CYAN_OST : '#000000';
+  const emissiveIntensity = xray ? 0.68 : mode === 'hologram' ? (glow ? 0.72 : 0.36)
+    : isFocused ? 0.2 : glow ? 0.18 : highlighted ? 0.045 : 0;
 
   const showBadge =
     options.showPartBadges &&
@@ -385,7 +504,7 @@ function XRPartMesh({
       : options.colorByTier && part.tierColor
         ? part.tierColor
         : isCurrentStep
-          ? isRokidGlow
+          ? glow
             ? '#0284C7'
             : COBALT
           : '#1E293B';
@@ -397,63 +516,76 @@ function XRPartMesh({
     !isChecked &&
     ((options.focusedPartId !== null && isFocused) || (options.focusedPartId === null && isCurrentStep));
 
-  const badgePos: [number, number, number] = [
-    part.centroidMeters[0],
-    part.centroidMeters[1] + Math.max(0.012, badgeScale * 0.9),
-    part.centroidMeters[2],
-  ];
-
+  const [cx, cy, cz] = part.centroidMeters;
   return (
     <group>
-      <group ref={groupRef}>
-        <group scale={unitScale}>
-          <mesh
-            geometry={part.geometry}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectPart(part.id);
-            }}
-          >
-            <meshStandardMaterial
-              color={displayColor}
-              metalness={isHoloMode || isWireMode ? 0.15 : hardware?.metalness ?? materialSummary.metalness}
-              roughness={isHoloMode || isWireMode ? 0.42 : hardware?.roughness ?? materialSummary.roughness}
-              side={DoubleSide}
-              opacity={fillOpacity}
-              transparent={fillOpacity < 0.99}
-              depthWrite={fillOpacity >= 0.95}
-              emissive={emissiveColor}
-              emissiveIntensity={emissiveIntensity}
-              polygonOffset={showWireOverlay}
-              polygonOffsetFactor={1}
-              polygonOffsetUnits={1}
-            />
-          </mesh>
-          {showWireOverlay && (
-            <mesh geometry={part.geometry} renderOrder={4}>
-              <meshBasicMaterial
-                wireframe
-                color={wireColor}
-                transparent
-                opacity={wireOpacity}
-                depthWrite={false}
+      {/* Geometry is baked in assembly coordinates. Rotate about the part's own center. */}
+      <group position={part.centroidMeters}>
+        <group ref={groupRef}>
+          <group position={[-cx, -cy, -cz]} scale={unitScale}>
+            <mesh
+              ref={pickRef}
+              castShadow
+              receiveShadow={solid}
+              geometry={geometry}
+              userData={modelId ? { xrModelId: modelId } : { xrPartId: part.id }}
+            >
+              <meshPhysicalMaterial
+                ref={materialRef}
+                key={finish ? 'textured' : 'plain'}
+                color={displayColor}
+                map={finish?.map ?? null}
+                roughnessMap={finish?.roughnessMap ?? null}
+                bumpMap={finish?.bumpMap ?? null}
+                bumpScale={finish?.bumpScale ?? 0}
+                metalness={solid ? hardware?.metalness ?? finish?.metalness ?? materialSummary.metalness : 0.06}
+                roughness={solid ? hardware?.roughness ?? finish?.roughness ?? materialSummary.roughness : 0.32}
+                clearcoat={finish?.clearcoat ?? (mode === 'hologram' ? 0.8 : 0)}
+                clearcoatRoughness={finish?.clearcoatRoughness ?? 0.12}
+                ior={finish?.ior ?? 1.5}
+                specularIntensity={finish?.reflectivity ?? 1}
+                sheen={finish?.sheen ?? 0}
+                sheenColor="#e6f3ff"
+                envMapIntensity={finish?.envMapIntensity ?? (solid ? 1.35 : 0.55)}
+                side={DoubleSide}
+                opacity={fillOpacity}
+                transparent={fillOpacity < 1}
+                forceSinglePass
+                depthWrite={solid && fillOpacity >= 0.95}
+                emissive={emissiveColor}
+                emissiveIntensity={emissiveIntensity}
+                polygonOffset={Boolean(edgesGeometry)}
+                polygonOffsetFactor={1}
+                polygonOffsetUnits={1}
               />
             </mesh>
+            {edgesGeometry && (
+              <lineSegments geometry={edgesGeometry} renderOrder={4}>
+                <lineBasicMaterial
+                  color={edgeColor}
+                  toneMapped={false}
+                  transparent
+                  opacity={edgeOpacity}
+                  depthTest={!xray}
+                  depthWrite={false}
+                />
+              </lineSegments>
+            )}
+          </group>
+
+          {showBadge && (
+            <PartSpriteBadge
+              text={
+                options.colorByTier && part.sizeTier && part.id !== part.sizeTier
+                  ? `${part.id} · ${part.sizeTier}`
+                  : part.id
+              }
+              position={[0, Math.max(0.012, badgeScale * 0.9), 0]}
+              bgColor={badgeBg}
+              scale={isFocused ? badgeScale * 1.2 : badgeScale}
+            />
           )}
         </group>
-
-        {showBadge && (
-          <PartSpriteBadge
-            text={
-              options.colorByTier && part.sizeTier && part.id !== part.sizeTier
-                ? `${part.id} · ${part.sizeTier}`
-                : part.id
-            }
-            position={badgePos}
-            bgColor={badgeBg}
-            scale={isFocused ? badgeScale * 1.2 : badgeScale}
-          />
-        )}
       </group>
 
       {showGuide && (
@@ -465,7 +597,45 @@ function XRPartMesh({
       )}
     </group>
   );
-}
+});
+
+const XRPlacedModelGroup = memo(function XRPlacedModelGroup({ model, selected, input, viewMode, rokid, darkStudioBackdrop }: {
+  model: XRPlacedModel; selected: boolean; input: SpatialInput;
+  viewMode: XRAssemblyOptions['viewMode']; rokid: RokidConfig; darkStudioBackdrop: boolean;
+}) {
+  const { asset, anchor, id } = model;
+  const register = useCallback((group: Group | null) => {
+    if (group) input.modelGroups.set(id, group);
+    else input.modelGroups.delete(id);
+  }, [id, input]);
+  const bounds = useMemo(() => placedLocalBounds(asset), [asset]);
+  const center = bounds.getCenter(new Vector3());
+  const size = bounds.getSize(new Vector3());
+  const radius = Math.max(0.035, Math.hypot(size.x, size.z) / 2 + 0.01);
+  // A snapshot always shows the assembled model, independent of the active step, grabs and focus.
+  const display = useMemo(() => ({
+    ...DEFAULT_XR_OPTIONS, viewMode, rokid, darkStudioBackdrop, currentStep: 0, overlayStyle: model.overlayStyle,
+    showPartBadges: false, showInsertionGuides: false, animateInsertion: false,
+  }), [viewMode, rokid, darkStudioBackdrop, model.overlayStyle]);
+  return (
+    <group ref={register} name={id} position={[anchor.xMm * 0.001, anchor.yMm * 0.001, anchor.zMm * 0.001]}
+      rotation={anchorRotation(anchor)} scale={anchor.lockRealScale ? 1 : anchor.scale}>
+      {asset.parts.map((part, index) => (
+        <XRPartMesh key={part.id} modelId={id} part={part} index={index} unitScale={asset.unitScale}
+          badgeScale={0.016} materialSummary={asset.material} materialOverride={model.materialId}
+          options={display} isChecked={false} input={input} />
+      ))}
+      {selected && <>
+        <mesh position={[center.x, bounds.min.y + 0.002, center.z]} rotation-x={-Math.PI / 2}>
+          <ringGeometry args={[radius, radius + 0.003, 96]} />
+          <meshBasicMaterial color={CYAN_OST} side={DoubleSide} toneMapped={false} depthWrite={false} />
+        </mesh>
+        <PartSpriteBadge text={model.title} position={[center.x, bounds.max.y + 0.028, center.z]}
+          bgColor="#075985" scale={0.022} />
+      </>}
+    </group>
+  );
+});
 
 /** 1:1 Base footprint contour + millimeter scale dimension ticks on table plane (y = 0) */
 function FootprintRuler({
@@ -678,6 +848,9 @@ function XRCameraRig({
 
 /** Manages transparent/pure-black clear color & native PICO 4 Ultra WebXR immersive-ar session + hit-test reticle */
 function WebXRBridge({
+  input,
+  toolMode,
+  xrResolutionScale,
   transparentBg,
   pureBlackOst,
   darkStudioBackdrop,
@@ -685,6 +858,9 @@ function WebXRBridge({
   hasHitTest,
   onAnchorHitPlace,
 }: {
+  input: SpatialInput;
+  toolMode: XRAssemblyOptions['toolMode'];
+  xrResolutionScale: number;
   transparentBg: boolean;
   pureBlackOst: boolean;
   darkStudioBackdrop: boolean;
@@ -697,6 +873,17 @@ function WebXRBridge({
   const hitTestSourceRef = useRef<XRHitTestSource | null>(null);
   const hitMatrixRef = useRef(new Matrix4());
   const hasHitRef = useRef(false);
+
+  // Resolution is a session creation option. Changes must never reattach the current session.
+  const placement = useRef({ toolMode, onAnchorHitPlace });
+  placement.current = { toolMode, onAnchorHitPlace };
+  const scaleRef = useRef(xrResolutionScale);
+  scaleRef.current = xrResolutionScale;
+  useLayoutEffect(() => {
+    gl.toneMapping = ACESFilmicToneMapping;
+    gl.toneMappingExposure = 1.08;
+    gl.outputColorSpace = SRGBColorSpace;
+  }, [gl]);
 
   // Sync clear color & alpha for seamless passthrough (Camera AR / PICO WebXR) or pure-black optical see-through (Rokid Max 2)
   useEffect(() => {
@@ -722,51 +909,80 @@ function WebXRBridge({
     }
 
     let cancelled = false;
+    const requested = MathUtils.clamp(Number.isFinite(scaleRef.current) ? scaleRef.current : 1.4, 1, 1.5);
+    let nativeFactor = requested;
+    try {
+      if (typeof XRWebGLLayer !== 'undefined' && typeof XRWebGLLayer.getNativeFramebufferScaleFactor === 'function') {
+        const factor = XRWebGLLayer.getNativeFramebufferScaleFactor(xrSession);
+        if (Number.isFinite(factor) && factor >= 1) nativeFactor = factor;
+      }
+    } catch { /* Some runtimes expose the query but reject it. */ }
+    try {
+      const maxAllowed = Math.max(1.5, nativeFactor);
+      const scale = Math.min(requested, maxAllowed);
+      gl.xr.setFramebufferScaleFactor(scale);
+    } catch { /* Keep the runtime default if scaling is unavailable. */ }
+    try {
+      if (typeof gl.xr.setFoveation === 'function') gl.xr.setFoveation(0);
+    } catch { /* Fixed foveation is optional. */ }
+
     gl.xr.setReferenceSpaceType('local-floor');
     void gl.xr.setSession(xrSession).catch(() => {
+      if (cancelled) return;
       gl.xr.setReferenceSpaceType('local');
-      void gl.xr.setSession(xrSession);
+      return gl.xr.setSession(xrSession);
+    }).catch(() => {
+      if (!cancelled) void xrSession.end().catch(() => {});
     });
+    return () => { cancelled = true; };
+  }, [gl, xrSession]);
 
+  useEffect(() => {
+    if (!xrSession) return;
+    let cancelled = false;
     // Request viewer hit-test source only if PICO Browser enabled hit-test
     if (hasHitTest && typeof xrSession.requestHitTestSource === 'function') {
       xrSession
         .requestReferenceSpace('viewer')
         .then((viewerSpace) => xrSession.requestHitTestSource!({ space: viewerSpace }))
         .then((source) => {
-          if (!cancelled && source) hitTestSourceRef.current = source;
+          if (cancelled) source?.cancel();
+          else if (source) hitTestSourceRef.current = source;
         })
         .catch(() => {
           // hit-test optional; 6DoF controller stick & squeeze grab remain active
         });
     }
 
-    const onSelect = () => {
-      if (!hasHitRef.current) return;
+    const onSelect = (event: XRInputSourceEvent) => {
+      if (placement.current.toolMode !== 'move-model' || !hasHitRef.current || !input.canPlace?.(event)) return;
       const pos = new Vector3();
       const quat = new Quaternion();
       const scl = new Vector3();
       hitMatrixRef.current.decompose(pos, quat, scl);
       const forward = new Vector3(0, 0, 1).applyQuaternion(quat);
       const yawDeg = Math.round(MathUtils.radToDeg(Math.atan2(forward.x, forward.z)));
-      onAnchorHitPlace([pos.x, pos.y, pos.z], yawDeg);
+      placement.current.onAnchorHitPlace([pos.x, pos.y, pos.z], yawDeg);
     };
     xrSession.addEventListener('select', onSelect);
 
     return () => {
       cancelled = true;
       xrSession.removeEventListener('select', onSelect);
-      hitTestSourceRef.current?.cancel?.();
+      hasHitRef.current = false;
+      input.deskHit = null;
+      try { hitTestSourceRef.current?.cancel?.(); } catch { /* Session already ended. */ }
       hitTestSourceRef.current = null;
     };
-  }, [gl, xrSession, hasHitTest, onAnchorHitPlace]);
+  }, [xrSession, hasHitTest, input]);
 
   useFrame((state) => {
     if (!xrSession || !reticleRef.current) return;
     const frame = state.gl.xr.getFrame?.();
     const refSpace = state.gl.xr.getReferenceSpace?.();
     const source = hitTestSourceRef.current;
-    if (!frame || !refSpace || !source) {
+    input.deskHit = null;
+    if ((toolMode !== 'move-model' && toolMode !== 'frame-desk') || !frame || !refSpace || !source) {
       reticleRef.current.visible = false;
       hasHitRef.current = false;
       return;
@@ -776,12 +992,9 @@ function WebXRBridge({
       const pose = results[0].getPose(refSpace);
       if (pose) {
         hitMatrixRef.current.fromArray(pose.transform.matrix);
-        const pos = new Vector3();
-        const quat = new Quaternion();
-        const scl = new Vector3();
-        hitMatrixRef.current.decompose(pos, quat, scl);
-        reticleRef.current.position.copy(pos);
-        reticleRef.current.quaternion.copy(quat);
+        const { position, quaternion, scale } = reticleRef.current;
+        hitMatrixRef.current.decompose(position, quaternion, scale);
+        if (toolMode === 'frame-desk') input.deskHit = position;
         reticleRef.current.visible = true;
         hasHitRef.current = true;
         return;
@@ -789,7 +1002,7 @@ function WebXRBridge({
     }
     reticleRef.current.visible = false;
     hasHitRef.current = false;
-  });
+  }, -3);
 
   if (!xrSession) return null;
 
@@ -799,16 +1012,44 @@ function WebXRBridge({
         <ringGeometry args={[0.042, 0.052, 32]} />
         <meshBasicMaterial color={CYAN_OST} side={DoubleSide} />
       </mesh>
-      <mesh rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[0.008, 16]} />
-        <meshBasicMaterial color={CYAN_OST} side={DoubleSide} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} renderOrder={27}>
+        <sphereGeometry args={[0.008, 16, 12]} />
+        <meshBasicMaterial color="#39edff" toneMapped={false} transparent depthTest={false} depthWrite={false} />
       </mesh>
     </group>
   );
 }
 
 export function XRAssemblyViewport({
+  designState,
+  onPatchDesignState,
+  onClearPlacedModels,
+  onPresetDesk,
+  onChangeStyle,
   asset,
+  boundsMeters,
+  desk,
+  onChangeDesk,
+  placedModels,
+  selectedModelId,
+  onSelectModel,
+  onCloneActiveToSpace,
+  onDeletePlacedModel,
+  onUpdateModelAnchor,
+  onSnapSelectedToDesk,
+  placementReport,
+  selectedWorldBounds,
+  materialOverride,
+  partTransforms,
+  onUpdatePartTransform,
+  onResetPartTransforms,
+  onUpdateControlPoint,
+  onResetControlPoints,
+  onChangeMaterial,
+  controlHandles,
+  surfaceScale,
+  selectedHandleId,
+  onSelectHandle,
   options,
   onChangeOptions,
   onChangeAnchor,
@@ -819,6 +1060,20 @@ export function XRAssemblyViewport({
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  useEffect(retainProceduralMaterials, []);
+  const input = useMemo(() => new SpatialInput(), []);
+  const setAnchorRoot = useCallback((group: Group | null) => { input.anchor = group; }, [input]);
+  const selected = placedModels.find(model => model.id === selectedModelId);
+  const selectedAnchor = selected?.anchor ?? options.anchor;
+  const [panelTab, setPanelTab] = useState<PanelTab>('operate');
+  // Phase 1 rounds Möbius twist to whole half-turns. Accumulate fractional taps
+  // until the controlled value changes, without ever displaying an unaccepted value.
+  const twistTarget = useRef<number | null>(null);
+  useLayoutEffect(() => { twistTarget.current = null; }, [designState.surface.type, designState.surface.twist, panelTab]);
+  const [previewPanel, setPreviewPanel] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const desktopAnchor = useRef(options.anchor);
 
   const [resetSeq, setResetSeq] = useState(0);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -836,6 +1091,13 @@ export function XRAssemblyViewport({
   const [xrSession, setXrSession] = useState<XRSession | null>(null);
   const [xrHasHitTest, setXrHasHitTest] = useState(false);
   const [xrLaunching, setXrLaunching] = useState(false);
+  if (!xrSession) desktopAnchor.current = options.anchor;
+
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // Probe WebXR support once on mount
   useEffect(() => {
@@ -899,17 +1161,17 @@ export function XRAssemblyViewport({
         void toggleFullscreen();
       } else if (options.viewMode === 'rokid') {
         const stepMm = e.shiftKey ? 20 : 5;
-        if (e.key === 'a' || e.key === 'A') onChangeAnchor({ xMm: options.anchor.xMm - stepMm });
-        else if (e.key === 'd' || e.key === 'D') onChangeAnchor({ xMm: options.anchor.xMm + stepMm });
-        else if (e.key === 'w' || e.key === 'W') onChangeAnchor({ zMm: options.anchor.zMm - stepMm });
-        else if (e.key === 's' || e.key === 'S') onChangeAnchor({ zMm: options.anchor.zMm + stepMm });
-        else if (e.key === 'q' || e.key === 'Q') onChangeAnchor({ yawDeg: Math.max(-180, options.anchor.yawDeg - 5) });
-        else if (e.key === 'e' || e.key === 'E') onChangeAnchor({ yawDeg: Math.min(180, options.anchor.yawDeg + 5) });
+        if (e.key === 'a' || e.key === 'A') onChangeAnchor({ xMm: selectedAnchor.xMm - stepMm });
+        else if (e.key === 'd' || e.key === 'D') onChangeAnchor({ xMm: selectedAnchor.xMm + stepMm });
+        else if (e.key === 'w' || e.key === 'W') onChangeAnchor({ zMm: selectedAnchor.zMm - stepMm });
+        else if (e.key === 's' || e.key === 'S') onChangeAnchor({ zMm: selectedAnchor.zMm + stepMm });
+        else if (e.key === 'q' || e.key === 'Q') onChangeAnchor({ yawDeg: Math.max(-180, selectedAnchor.yawDeg - 5) });
+        else if (e.key === 'e' || e.key === 'E') onChangeAnchor({ yawDeg: Math.min(180, selectedAnchor.yawDeg + 5) });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [asset.assemblySteps.length, options, onChangeOptions, onChangeAnchor, onChangeRokid, toggleFullscreen]);
+  }, [asset.assemblySteps.length, options, selectedAnchor, onChangeOptions, onChangeAnchor, onChangeRokid, toggleFullscreen]);
 
   // Manage rear/front camera stream when in 'camera' viewMode
   useEffect(() => {
@@ -970,37 +1232,44 @@ export function XRAssemblyViewport({
     else void vid.play().catch(() => {});
   }, [cameraFrozen, options.viewMode]);
 
-  // Clean up WebXR session on unmount
   useEffect(() => {
-    return () => {
-      void xrSession?.end?.().catch(() => {});
+    if (!xrSession) return;
+    let ended = false;
+    const onEnd = () => {
+      ended = true;
+      setXrSession(null);
+      setXrHasHitTest(false);
+      onChangeOptions({ viewMode: 'desktop', anchor: desktopAnchor.current });
     };
-  }, [xrSession]);
+    xrSession.addEventListener('end', onEnd);
+    return () => {
+      xrSession.removeEventListener('end', onEnd);
+      if (!ended) void xrSession.end().catch(() => {});
+    };
+  }, [xrSession, onChangeOptions]);
 
   const handleStartPicoWebXR = useCallback(async () => {
     if (xrLaunching || xrSession) return;
     setXrLaunching(true);
     try {
       const { session, hasHitTest } = await requestImmersiveArSession(containerRef.current);
-      const onEnd = () => {
-        setXrSession(null);
-        setXrHasHitTest(false);
-        onChangeOptions({ viewMode: 'desktop' });
-      };
-      session.addEventListener('end', onEnd, { once: true });
+      if (!mounted.current) {
+        void session.end().catch(() => {});
+        return;
+      }
+      setCollapsed(false);
       setXrSession(session);
       setXrHasHitTest(hasHitTest);
       onChangeOptions({ viewMode: 'pico' });
-      // Place 1:1 model comfortably 55 cm ahead on tabletop
-      onChangeAnchor({ xMm: 0, yMm: -150, zMm: -550 });
       onNotify('PICO 4 Ultra 1:1 透视 MR 已启动：左摇杆平移 · 右摇杆旋转/升降 · 握柄抓取 · A/X 切步');
     } catch (err) {
+      if (!mounted.current) return;
       const msg = err instanceof Error ? err.message : '无法启动 WebXR 会话';
       onNotify(`PICO 4 Ultra WebXR 启动失败：${msg}`);
     } finally {
-      setXrLaunching(false);
+      if (mounted.current) setXrLaunching(false);
     }
-  }, [xrLaunching, xrSession, onChangeOptions, onChangeAnchor, onNotify]);
+  }, [xrLaunching, xrSession, onChangeOptions, onNotify]);
 
   const handleExitWebXR = useCallback(async () => {
     if (!xrSession) return;
@@ -1009,8 +1278,9 @@ export function XRAssemblyViewport({
     } catch {
       setXrSession(null);
       setXrHasHitTest(false);
+      onChangeOptions({ viewMode: 'desktop', anchor: desktopAnchor.current });
     }
-  }, [xrSession]);
+  }, [xrSession, onChangeOptions]);
 
   const handleAnchorHitPlace = useCallback(
     (posMeters: [number, number, number], yawDeg: number) => {
@@ -1025,23 +1295,63 @@ export function XRAssemblyViewport({
     [onChangeAnchor, onNotify],
   );
 
-  // Compute real-world meter bounds for initial desktop camera framing & 3D HUD placement
-  const boundsMeters = useMemo(() => {
-    const box = new Box3();
-    for (const part of asset.parts) {
-      part.geometry.computeBoundingBox();
-      if (part.geometry.boundingBox) {
-        const b = part.geometry.boundingBox.clone();
-        b.min.multiplyScalar(asset.unitScale);
-        b.max.multiplyScalar(asset.unitScale);
-        box.union(b);
-      }
+  const activeWorldBounds = useMemo(() => boundsMeters.clone().applyMatrix4(
+    applyAnchorTransformToMatrix(options.anchor)), [boundsMeters, options.anchor]);
+  const sceneBounds = useMemo(() => {
+    if (options.viewMode !== 'desktop') return boundsMeters;
+    const scene = activeWorldBounds.clone();
+    for (const model of placedModels) {
+      scene.union(placedLocalBounds(model.asset).applyMatrix4(applyAnchorTransformToMatrix(model.anchor)));
     }
-    if (box.isEmpty()) {
-      box.set(new Vector3(-0.14, 0, -0.14), new Vector3(0.14, 0.22, 0.14));
+    if (desk.enabled) {
+      const half = new Vector3(desk.widthMeters / 2, 0, desk.depthMeters / 2);
+      scene.union(new Box3(half.clone().negate(), half).applyMatrix4(
+        new Matrix4().makeRotationY(MathUtils.degToRad(desk.yawDeg)).setPosition(...desk.center)));
     }
-    return box;
-  }, [asset]);
+    return scene;
+  }, [options.viewMode, boundsMeters, activeWorldBounds, placedModels, desk]);
+  const shadowCenter = useMemo(() => desk.enabled ? desk.center
+    : selectedWorldBounds.getCenter(new Vector3()).toArray(), [desk, selectedWorldBounds]);
+  const [framingPreview, setFramingPreview] = useState<DeskFramingPreview | null>(null);
+  const firstCorner = useRef<{ point: XRDeskSurface['center']; yaw: number; dragged: boolean } | null>(null);
+  const lastPreview = useRef(0);
+  const framing = options.toolMode === 'frame-desk';
+  const cancelFrame = useCallback(() => {
+    firstCorner.current = null;
+    input.framingSource = null;
+    setFramingPreview(null);
+  }, [input]);
+  useLayoutEffect(cancelFrame, [cancelFrame, framing, xrSession, options.viewMode]);
+  const onDeskPoint: SpatialInputProps['onDeskPoint'] = (phase, point, source, yaw = 0) => {
+    if (!framing) return;
+    const first = firstCorner.current;
+    if (phase === 'cancel') return cancelFrame();
+    if (!first) {
+      if (phase !== 'press') return;
+      input.framingSource = source ?? null;
+      firstCorner.current = { point, yaw, dragged: false };
+      lastPreview.current = performance.now();
+      setFramingPreview({ cornerA: point, cornerB: point, yawDeg: yaw });
+      return;
+    }
+    if ((source ?? null) !== input.framingSource) return;
+    const [x, y, z] = first.point;
+    if (Math.hypot(point[0] - x, point[1] - y, point[2] - z) > 0.08) first.dragged = true;
+    if (phase === 'preview') {
+      const now = performance.now();
+      if (now - lastPreview.current < 50) return;
+      if (framingPreview && point.every((v, i) => Math.abs(v - framingPreview.cornerB[i]) < 0.001)) return;
+      lastPreview.current = now;
+      setFramingPreview({ cornerA: first.point, cornerB: point, yawDeg: first.yaw });
+      return;
+    }
+    // A short first trigger tap leaves A locked for a second press. Desktop uses drag only.
+    if (phase === 'release' && source && !first.dragged) return;
+    const surface = computeDeskFromTwoCorners(first.point, point, first.yaw);
+    onChangeDesk({ ...surface, showShadow: desk.showShadow });
+    cancelFrame();
+    onChangeOptions({ toolMode: 'move-model' });
+  };
 
   const checkedSet = useMemo(() => new Set(options.checkedPartIds), [options.checkedPartIds]);
   const totalSteps = Math.max(1, asset.assemblySteps.length);
@@ -1050,6 +1360,116 @@ export function XRAssemblyViewport({
       ? asset.assemblySteps.find((s) => s.step === options.currentStep) ?? asset.assemblySteps[0]
       : null;
 
+  const canSculpt = controlHandles.length > 0;
+  const onAction = (action: string, tipY?: number) => {
+    const step = options.currentStep;
+    const go = (currentStep: number) => onChangeOptions({ currentStep, focusedPartId: null });
+    switch (action) {
+      case 'panel:toggle': setCollapsed(v => !v); break;
+      case 'tab:operate':
+      case 'tab:params':
+      case 'tab:models':
+      case 'tab:desk': setPanelTab(action.slice(4) as PanelTab); break;
+      case 'desk:snap': onSnapSelectedToDesk(); break;
+      case 'desk:preset': onPresetDesk(); break;
+      case 'desk:clear':
+        onChangeDesk({ ...desk, enabled: false });
+        if (framing) onChangeOptions({ toolMode: 'move-model' });
+        break;
+      case 'desk:touch-height': {
+        const y = tipY ?? options.anchor.yMm * 0.001;
+        if (!desk.enabled) onPresetDesk(y);
+        else {
+          onChangeDesk({ ...desk, center: [desk.center[0], y, desk.center[2]] });
+          if (framing) onChangeOptions({ toolMode: 'move-model' });
+        }
+        break;
+      }
+      case 'desk:shadow': onChangeDesk({ ...desk, showShadow: !desk.showShadow }); break;
+      case 'desk:y-':
+      case 'desk:y+': {
+        const [x, y, z] = desk.center;
+        onChangeDesk({ ...desk, center: [x, y + (action.endsWith('+') ? 0.005 : -0.005), z] });
+        break;
+      }
+      case 'desk:w-':
+      case 'desk:w+':
+      case 'desk:d-':
+      case 'desk:d+': {
+        const key = action[5] === 'w' ? 'widthMeters' : 'depthMeters';
+        onChangeDesk({ ...desk, [key]: MathUtils.clamp(desk[key] + (action.endsWith('+') ? 0.1 : -0.1), 0.18, 2.5) });
+        break;
+      }
+      case 'model:scale-lock':
+        onUpdateModelAnchor(selectedModelId, { lockRealScale: !selectedAnchor.lockRealScale, scale: 1 });
+        break;
+      case 'model:clone': onCloneActiveToSpace(); break;
+      case 'model:delete': if (selected) onDeletePlacedModel(selectedModelId); break;
+      case 'model:clear': onClearPlacedModels(); break;
+      case 'rotate:yaw-':
+      case 'rotate:yaw+':
+      case 'rotate:level':
+      case 'rotate:free': onUpdateModelAnchor(selectedModelId, rotationPatch(selectedAnchor, action.slice(7))); break;
+      case 'mode:grab-part':
+      case 'mode:sculpt':
+      case 'mode:frame-desk':
+      case 'mode:move-model': {
+        const toolMode = action.slice(5) as XRAssemblyOptions['toolMode'];
+        if (toolMode !== 'sculpt' || canSculpt) onChangeOptions({ toolMode, showControlPoints: toolMode === 'sculpt' });
+        break;
+      }
+      case 'step:prev': go(step <= 0 ? totalSteps : step - 1); break;
+      case 'step:next': go(step >= totalSteps ? 0 : step + 1); break;
+      case 'step:overview': go(step ? 0 : 1); break;
+      case 'toggle:anim': onChangeOptions({ animateInsertion: !options.animateInsertion }); break;
+      case 'cycle:explode': {
+        const f = options.explodedFactor;
+        onChangeOptions({ explodedFactor: f < 0.2 ? 0.45 : f < 0.7 ? 0.9 : 0 });
+        break;
+      }
+      case 'reset:parts':
+        input.activePartGrabRef.clear();
+        onResetPartTransforms();
+        break;
+      case 'reset:sculpt':
+        input.livePoints.clear();
+        if (canSculpt) onResetControlPoints();
+        break;
+      case 'reset:anchor':
+        if (xrSession) input.centerAnchor?.();
+        else {
+          onChangeAnchor({ xMm: 0, yMm: 0, zMm: 0, yawDeg: 0, pitchDeg: 0, rollDeg: 0 });
+          setResetSeq(v => v + 1);
+        }
+        break;
+      case 'xr:exit': void handleExitWebXR(); break;
+      default:
+        if (action.startsWith('model:select:')) onSelectModel(action.slice(13));
+        if (action.startsWith('style:')) onChangeStyle(action.slice(6) as XRAssemblyOptions['overlayStyle']);
+        if (action.startsWith('design:')) {
+          const [, kind, key, direction] = action.split(':');
+          const mod = modules.find(([id]) => id === key);
+          const surface = surfaces.find(([id]) => id === key);
+          const param = parameters.find(p => p.key === key);
+          if (kind === 'mod' && mod) onPatchDesignState({ module: mod[0] });
+          if (kind === 'surf' && surface) onPatchDesignState({ surface: { type: surface[0] } });
+          if (kind === 'param' && param) {
+            const value = parameterValue(designState, param.key);
+            const delta = direction === '+' ? param.step : -param.step;
+            const integerTwist = param.key === 'twist' && designState.surface.type === 'mobius';
+            const next = (integerTwist ? twistTarget.current ?? value : value) + delta;
+            if (integerTwist) twistTarget.current = next;
+            onPatchDesignState(parameterPatch(param, next));
+          }
+        }
+        if (action.startsWith('material:')) onChangeMaterial(action.slice(9) as MaterialId);
+    }
+  };
+  const interaction = { input, options, controlHandles, surfaceScale, onAction, onSelectPart, onSelectModel,
+    desk, boundsMeters, placedModels, selectedModelId, onUpdateModelAnchor, onDeskPoint,
+    onSelectHandle, onUpdatePartTransform, onUpdateControlPoint };
+
+  const selectedStability = (selected?.asset ?? asset).stability;
   const effectiveScale = options.anchor.lockRealScale ? 1 : options.anchor.scale;
   const isRokidMode = options.viewMode === 'rokid';
   const isRokidStereo = isRokidMode && options.rokid.displayMode !== 'ost-2d';
@@ -1095,12 +1515,15 @@ export function XRAssemblyViewport({
       {/* Main 1:1 Meter-Scale 3D / AR / WebXR / Rokid SBS Canvas */}
       <div className="absolute inset-0">
         <Canvas
+          shadows
           camera={{ fov: 42, near: 0.005, far: 40, position: [0.35, 0.28, 0.42] }}
           dpr={[1, 2]}
-          gl={{ antialias: true, alpha: true, preserveDrawingBuffer: true }}
-          onPointerMissed={() => onSelectPart(null)}
+          gl={{ antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' }}
         >
           <WebXRBridge
+            input={input}
+            toolMode={options.toolMode}
+            xrResolutionScale={options.xrResolutionScale}
             transparentBg={isTransparentMode}
             pureBlackOst={isRokidMode}
             darkStudioBackdrop={options.darkStudioBackdrop}
@@ -1109,16 +1532,18 @@ export function XRAssemblyViewport({
             onAnchorHitPlace={handleAnchorHitPlace}
           />
 
-          {/* PICO 4 Ultra 6DoF WebXR Controller Rig */}
-          {xrSession && (
-            <PicoXRControllerRig
-              xrSession={xrSession}
-              anchor={options.anchor}
-              options={options}
-              totalSteps={totalSteps}
-              onChangeAnchor={onChangeAnchor}
-              onChangeOptions={onChangeOptions}
-            />
+          {xrSession
+            ? <PicoXRInteractionRig {...interaction} xrSession={xrSession} />
+            : <DesktopSpatialInput {...interaction} />}
+
+          {(xrSession || (previewPanel && options.viewMode === 'desktop')) && (
+            <SpatialControlPanel3D key={xrSession ? 'immersive' : 'preview'} input={input}
+              options={options} material={selected ? selected.materialId ?? selected.asset.material.id : materialOverride ?? asset.material.id}
+              total={totalSteps} panelTab={panelTab} designState={designState} imported={asset.source !== 'live'}
+              desk={desk} placementReport={placementReport} placedModels={placedModels}
+              selectedModelId={selectedModelId} framingStarted={!!framingPreview}
+              moved={Object.keys(partTransforms).length} immersive={!!xrSession}
+              canSculpt={canSculpt} collapsed={collapsed} />
           )}
 
           {/* Rokid Max 2 (RA301) Side-by-Side 3D Stereo Renderer (Half-SBS 2s / Full-SBS 8s) */}
@@ -1130,10 +1555,16 @@ export function XRAssemblyViewport({
             />
           )}
 
-          <StageLighting />
+          <StageLighting shadowCenter={shadowCenter} />
+          <DeskSurface3D desk={desk} placementReport={placementReport} selectedWorldBounds={selectedWorldBounds}
+            framingPreview={framingPreview} />
+          {placedModels.map(model => (
+            <XRPlacedModelGroup key={model.id} model={model} selected={selectedModelId === model.id}
+              viewMode={options.viewMode} rokid={options.rokid} darkStudioBackdrop={options.darkStudioBackdrop} input={input} />
+          ))}
           <XRCameraRig
-            boundsMeters={boundsMeters}
-            assetKey={`${asset.source}:${asset.title}:${asset.parts.length}`}
+            boundsMeters={sceneBounds}
+            assetKey={`${asset.source}:${asset.designState?.module ?? 'glb'}:${asset.parts.length}:${placedModels.length}:${desk.enabled}`}
             resetSeq={resetSeq}
             disabled={Boolean(xrSession)}
             isRokidMode={isRokidMode}
@@ -1154,25 +1585,25 @@ export function XRAssemblyViewport({
               fadeDistance={1.6}
               fadeStrength={1.2}
             />
-            <ContactShadows
-              position={[0, -0.0002, 0]}
-              opacity={options.darkStudioBackdrop ? 0.35 : 0.24}
-              scale={1.1}
-              blur={2.2}
-              far={0.6}
-            />
+            {!desk.enabled && !framingPreview && (
+              <mesh receiveShadow rotation-x={-Math.PI / 2} position-y={-0.0002}>
+                <planeGeometry args={[2.4, 2.4]} />
+                <shadowMaterial transparent depthWrite={false} opacity={options.darkStudioBackdrop ? 0.35 : 0.24} />
+              </mesh>
+            )}
           </>
         )}
 
         {/* 1:1 Real-World Anchor Root */}
         <group
+          ref={setAnchorRoot}
           name="xr-anchor-root"
           position={[
             options.anchor.xMm * 0.001,
             options.anchor.yMm * 0.001,
             options.anchor.zMm * 0.001,
           ]}
-          rotation={[0, MathUtils.degToRad(options.anchor.yawDeg), 0]}
+          rotation={anchorRotation(options.anchor)}
           scale={effectiveScale}
         >
           {options.showFootprintRuler && (
@@ -1182,12 +1613,18 @@ export function XRAssemblyViewport({
           {/* Native 3D Floating Spatial HUD inside PICO 4 Ultra immersive-ar */}
           {xrSession && (
             <SpatialHUD3D
+              input={input}
               stepNumber={options.currentStep}
               totalSteps={totalSteps}
               stepInfo={activeStepInfo}
               position={hudPosition}
             />
           )}
+
+          {options.showControlPoints && controlHandles.map(handle => (
+            <SpatialControlHandle key={handle.id} handle={handle} input={input}
+              surfaceScale={surfaceScale} selected={selectedHandleId === handle.id} />
+          ))}
 
           {asset.parts.map((part, idx) => (
             <XRPartMesh
@@ -1197,9 +1634,11 @@ export function XRAssemblyViewport({
               unitScale={asset.unitScale}
               badgeScale={badgeScale}
               materialSummary={asset.material}
+              materialOverride={materialOverride}
+              transform={Object.prototype.hasOwnProperty.call(partTransforms, part.id) ? partTransforms[part.id] : undefined}
               options={options}
               isChecked={checkedSet.has(part.id)}
-              onSelectPart={(id) => onSelectPart(options.focusedPartId === id ? null : id)}
+              input={input}
             />
           ))}
         </group>
@@ -1306,6 +1745,21 @@ export function XRAssemblyViewport({
 
           {/* Right Quick Actions & Dimensions */}
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            {desk.enabled && (
+              <button type="button" onClick={onSnapSelectedToDesk}
+                title={`${placementReport.detailZh} · 点击吸附到桌面`}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
+                  placementReport.status === 'grounded' ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                  : placementReport.status === 'penetrating' ? 'border-red-300 bg-red-50 text-red-800'
+                  : 'border-amber-300 bg-amber-50 text-amber-900'}`}>
+                {placementReport.labelZh}
+              </button>
+            )}
+            {framing && (
+              <span className="rounded bg-sky-950 px-2 py-1 text-[11px] font-semibold text-sky-100">
+                {framingPreview ? '选取对角 B' : '选取桌角 A'}
+              </span>
+            )}
             {isRokidMode && (
               <div className="inline-flex items-center rounded-md border border-sky-500/40 bg-black/85 p-0.5 text-[11px] text-white shadow-sm backdrop-blur">
                 {(
@@ -1349,11 +1803,20 @@ export function XRAssemblyViewport({
               </div>
             )}
 
+            {!xrSession && options.viewMode === 'desktop' && (
+              <button type="button" aria-pressed={previewPanel}
+                onClick={() => { setPreviewPanel(v => !v); setCollapsed(false); }}
+                className={`rounded border px-2.5 py-1.5 text-xs font-semibold shadow-sm ${previewPanel
+                  ? 'border-swiss-cobalt bg-swiss-cobalt text-white'
+                  : 'border-swiss-line bg-white text-swiss-ink hover:border-swiss-cobalt'}`}>
+                空间面板
+              </button>
+            )}
             {!isRokidMode && (
               <span className="rounded border border-swiss-line bg-white/95 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-swiss-ink shadow-sm backdrop-blur">
-                {options.anchor.lockRealScale ? '1:1 实尺' : `${Math.round(effectiveScale * 100)}% 比例`}
-                {asset.stability
-                  ? ` · ${Math.round(asset.stability.boundingBoxMm[0])}×${Math.round(asset.stability.boundingBoxMm[1])}×${Math.round(asset.stability.boundingBoxMm[2])} mm`
+                {selectedAnchor.lockRealScale ? '1:1 实尺' : `${Math.round(selectedAnchor.scale * 100)}% 比例`}
+                {selectedStability
+                  ? ` · ${Math.round(selectedStability.boundingBoxMm[0])}×${Math.round(selectedStability.boundingBoxMm[1])}×${Math.round(selectedStability.boundingBoxMm[2])} mm`
                   : ''}
               </span>
             )}
@@ -1553,7 +2016,7 @@ export function XRAssemblyViewport({
             {xrSession && (
               <button
                 type="button"
-                onClick={() => onChangeAnchor({ xMm: 0, yMm: -150, zMm: -550, yawDeg: 0 })}
+                onClick={() => onAction('reset:anchor')}
                 className="inline-flex h-7 items-center gap-1 rounded border border-swiss-cobalt bg-swiss-cobalt px-2 text-[11px] font-semibold text-white"
               >
                 <Crosshair className="h-3 w-3" />
