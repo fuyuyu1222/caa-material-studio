@@ -208,22 +208,29 @@ export function suggestDefaultUnitPorts(candidates: Anchor[], kind: UnitModelCon
   const options = candidates.filter(p => p.kind === kind);
   const picked: Anchor[] = [];
   const two = layout === 'chain' || layout === 'ring';
-  if (layout === 'staggeredGrid') {
-    // Prefer a level, axis-aligned rectangle with the widest available footprint.
+  const corners = layout === 'staggeredGrid' || layout === 'hingeStrip';
+  function rectangle(horizontal: number, vertical: number, fixed: number) {
+    const minSpan = layout === 'hingeStrip' ? 1e-3 : 0;
     let area = 0;
     for (const a of options) for (const b of options) {
-      const [x,y,z] = a.position, [u,v,w] = b.position;
-      if (u <= x || w <= z || Math.abs(v-y) > 1e-5 || (u-x)*(w-z) <= area) continue;
-      const at = (x: number,z: number) => options.find(p =>
-        Math.hypot(p.position[0]-x,p.position[1]-y,p.position[2]-z) < 1e-5);
-      const c = at(u,z), d = at(x,w);
-      if (c && d) { area = (u-x)*(w-z); picked.splice(0,4,a,c,d,b); }
+      const x = a.position[horizontal], y = a.position[vertical], level = a.position[fixed];
+      const u = b.position[horizontal], v = b.position[vertical];
+      if (u-x <= minSpan || v-y <= minSpan || Math.abs(b.position[fixed]-level) > 1e-5 || (u-x)*(v-y) <= area) continue;
+      const at = (s: number,t: number) => options.find(p =>
+        Math.hypot(p.position[horizontal]-s,p.position[vertical]-t,p.position[fixed]-level) < 1e-5);
+      const c = at(u,y), d = at(x,v);
+      if (c && d) { area = (u-x)*(v-y); picked.splice(0,4,a,c,d,b); }
     }
   }
-  const goals = layout === 'staggeredGrid' ? [[-1,-1],[1,-1],[-1,1],[1,1]] : [[-1,0],[1,0],[0,-1],[0,1]];
+  if (corners) rectangle(0,2,1);
+  // Some shells (tetArch) have a trapezoidal footprint but rectangular side edges.
+  if (layout === 'hingeStrip' && !picked.length) rectangle(0,1,2);
+  if (layout === 'hingeStrip' && !picked.length) rectangle(2,1,0);
+  const goals = corners ? [[-1,-1],[1,-1],[-1,1],[1,1]] : [[-1,0],[1,0],[0,-1],[0,1]];
   for (const [x,z] of goals) {
     if (picked.length >= (two ? 2 : 4)) break;
-    const choices = options.filter(p => !picked.includes(p));
+    const choices = options.filter(p => !picked.some(q => p === q || (layout === 'hingeStrip' &&
+      Math.hypot(...p.position.map((v,i) => v-q.position[i])) < 1e-6)));
     if (!choices.length) break;
     const score = ({position:[a,b,c]}: Anchor) =>
       x*a+z*c - .1*Math.abs(z*a-x*c) - .01*Math.abs(b-(picked[0]?.position[1] ?? 0));

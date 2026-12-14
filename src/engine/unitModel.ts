@@ -93,6 +93,11 @@ function baseUnit(cfg: UnitModelConfig, target: number) {
   return cached.base;
 }
 
+export function suggestHingePorts(cfg: UnitModelConfig) {
+  const base = baseUnit(cfg,bounded(cfg.targetSizeMm,25,220,90));
+  return suggestDefaultUnitPorts(base.candidates,cfg.connectorKind,'hingeStrip');
+}
+
 export function resolveUnitModelPorts(cfg: UnitModelConfig, candidates: Anchor[]): Anchor[] {
   const kind = cfg.connectorKind, target = bounded(cfg.targetSizeMm,25,220,90);
   function resolve(defs: UnitModelPortDef[]) {
@@ -163,11 +168,91 @@ interface Pose {
   scale: number;
 }
 
+export function findHingePairs(ports: Anchor[]) {
+  const points = ports.map(p => vec(p.position));
+  const edges: { i: number; j: number; length: number; axis: Vector3; mid: Vector3 }[] = [];
+  for (let i=0; i<points.length; i++) for (let j=i+1; j<points.length; j++) {
+    const span = points[j].clone().sub(points[i]);
+    const length = span.length();
+    if (length < 1e-3) continue;
+    edges.push({i,j,length,axis:span.normalize(),mid:points[i].clone().lerp(points[j],.5)});
+  }
+  function pair(a1: number,a2: number,b1: number,b2: number,sameEdge = false) {
+    const label = ports[a1].portId+'·'+ports[a2].portId+
+      (sameEdge ? ' 对折铰接' : ' ↔ '+ports[b1].portId+'·'+ports[b2].portId);
+    return {a1,a2,b1,b2,label,sameEdge};
+  }
+  const ranked = [];
+  for (let i=0; i<edges.length; i++) for (let j=i+1; j<edges.length; j++) {
+    let a = edges[i], b = edges[j];
+    if (a.i === b.i || a.i === b.j || a.j === b.i || a.j === b.j) continue;
+    const delta = a.mid.clone().sub(b.mid);
+    const sep = delta.length();
+    if (sep < 1e-3) continue;
+    // Each unordered pair occurs once. Prefer extension towards +X, then +Z, then +Y.
+    if ((delta.x || delta.z || delta.y) < 0) [a,b] = [b,a];
+    const dot = a.axis.dot(b.axis);
+    const shorter = Math.min(a.length,b.length), longer = Math.max(a.length,b.length);
+    const diff = longer-shorter;
+    const equal = diff <= Math.max(.5,.03*longer);
+    const rank = equal ? (Math.abs(dot) >= .9 ? 0 : 1) : 2;
+    const area = sep*shorter*(sep < .25*shorter ? .1 : 1);
+    ranked.push({rank,error:diff/longer,area,dx:Math.abs(delta.x),dz:Math.abs(delta.z),
+      pair:pair(a.i,a.j,dot < 0 ? b.j : b.i,dot < 0 ? b.i : b.j)});
+  }
+  if (ranked.length) {
+    ranked.sort((a,b) => a.rank-b.rank || a.error-b.error || b.area-a.area || b.dx-a.dx || b.dz-a.dz);
+    return ranked.slice(0,6).map(entry => entry.pair);
+  }
+  // Three ports cannot continue a chain without reusing a pin. Offer the longest fold
+  // first, and the symmetric alternatives on a triangle with equal sides.
+  edges.sort((a,b) => b.length-a.length);
+  return edges.filter((edge,i) => i === 0 || (ports.length === 3 && edges.some(other =>
+    other !== edge && Math.abs(edge.length-other.length) <= Math.max(.5,.03*Math.max(edge.length,other.length)))))
+    .map(({i,j}) => pair(i,j,i,j,true));
+}
+
+function computeTwoPointDockingMatrix(parentPose: Pose, a1: Anchor, a2: Anchor, a1Local: Anchor, a2Local: Anchor,
+  b1Local: Anchor, b2Local: Anchor, baseCentroid: Vector3, hingeDeg: number, flip: boolean) {
+  const matchedB1 = flip ? b2Local : b1Local, matchedB2 = flip ? b1Local : b2Local;
+  const spanA = vec(a2.position).sub(vec(a1.position));
+  const spanB = vec(matchedB2.position).sub(vec(matchedB1.position));
+  if (spanA.lengthSq() < 1e-10 || spanB.lengthSq() < 1e-10) return null;
+  const spanDiffMm = Math.abs(spanA.length()-spanB.length());
+  const eA = spanA.normalize(), eB = spanB.normalize();
+  const midA = vec(a1.position).lerp(vec(a2.position),.5);
+  const midB = vec(matchedB1.position).lerp(vec(matchedB2.position),.5);
+  const localAxis = vec(a2Local.position).sub(vec(a1Local.position)).normalize();
+  const deltaMid = vec(a1Local.position).lerp(vec(a2Local.position),.5).sub(midB).projectOnPlane(localAxis);
+  let xA: Vector3, xB: Vector3;
+  if (Math.abs(localAxis.dot(eB)) > .95 && deltaMid.lengthSq() > 1e-6) {
+    // Use the same local reference on opposite edges, even on a curved shell.
+    const outward = deltaMid.normalize();
+    xA = outward.clone().transformDirection(parentPose.matrix).projectOnPlane(eA).normalize();
+    xB = outward.projectOnPlane(eB).normalize();
+  } else {
+    // For a shared edge, open the child away from the parent at zero degrees.
+    xA = midA.clone().sub(baseCentroid.clone().applyMatrix4(parentPose.matrix)).projectOnPlane(eA);
+    xB = baseCentroid.clone().sub(midB).projectOnPlane(eB);
+    if (xA.lengthSq() < 1e-8) xA = vec(a1.normal).add(vec(a2.normal)).projectOnPlane(eA);
+    if (xB.lengthSq() < 1e-8) xB = vec(matchedB1.normal).add(vec(matchedB2.normal)).negate().projectOnPlane(eB);
+    xA = xA.lengthSq() < 1e-8 ? portTangent(eA) : xA.normalize();
+    xB = xB.lengthSq() < 1e-8 ? portTangent(eB) : xB.normalize();
+  }
+  const matrix = new Matrix4().makeRotationAxis(eA,hingeDeg*rad)
+    .multiply(portBasis(eA,xA)).multiply(portBasis(eB,xB).transpose());
+  matrix.setPosition(midA.sub(midB.applyMatrix4(matrix)));
+  return {matrix,axis:eA,matchedB1,matchedB2,spanDiffMm};
+}
+
 export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluator) {
   const cfg = state.unitModel, mode = cfg.assemblyMode, layout = cfg.connectLayout;
   const target = bounded(cfg.targetSizeMm,25,220,90), base = baseUnit(cfg,target);
   const local = resolveUnitModelPorts(cfg,base.candidates);
-  const motion = bounded(cfg.pivotMotionDeg,-65,65,0);
+  const strip = mode === 'connect' && layout === 'hingeStrip';
+  const motion = strip ? bounded(cfg.pivotMotionDeg,-120,120,0) : bounded(cfg.pivotMotionDeg,-65,65,0);
+  const pairs = strip ? findHingePairs(local) : [];
+  const activeIdx = integer(cfg.hingePairIndex ?? 0,0,Math.max(0,pairs.length-1));
   const poses: Pose[] = [], joints: UnitModelJoint3D[] = [], warnings: string[] = [];
   if (cfg.sourceMode === 'custom' && !base.custom) warnings.push('尚无有效导入模型，暂用预设单元。');
   if (base.mesh.triangleCount > 30000) warnings.push('单元超过 3 万个三角面，建议在 CAD 中简化后再联动。');
@@ -176,12 +261,13 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     poses.push(pose);
     return pose;
   }
-  function joint(a: Anchor,b: Anchor,angleDeg: number,axis = up,grid = false) {
+  function joint(a: Anchor,b: Anchor,angleDeg: number,axis = up,grid = false,hingeGroupId?: string) {
     const delta = vec(b.position).sub(vec(a.position));
     const gapMm = grid ? delta.projectOnPlane(up).length() : delta.length();
     a.occupied = b.occupied = true;
     joints.push({id:'J'+(joints.length+1),unitA:a.unitId,portA:a.portId,unitB:b.unitId,portB:b.portId,
       from:[...a.position],to:[...b.position],axis:axis.toArray(),angleDeg,gapMm,
+      ...(hingeGroupId && {hingeGroupId}),
       ...(mode === 'connect' && layout === 'snap' && {childUnitId:b.unitId})});
   }
   function dock(parent: Pose, a: Anchor, child: Anchor, id: string, roll = 0, tilt = 0, flip = false) {
@@ -194,6 +280,24 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     const matrix = computeDockingMatrix(ref,child,rotation,bounded(tilt,-60,60,0));
     const pose = place(matrix,parent.depth+1,id);
     joint(a,pose.ports[local.indexOf(child)],angle,axis);
+  }
+
+  let nextHingeId = 1, warnedMismatch = false;
+  function dockTwoPoint(parent: Pose, a1: Anchor, a2: Anchor, b1: Anchor, b2: Anchor,
+    id: string, hingeDeg: number, flip = false) {
+    // place() preserves local port order in every pose.
+    const result = computeTwoPointDockingMatrix(parent,a1,a2,local[parent.ports.indexOf(a1)],
+      local[parent.ports.indexOf(a2)],b1,b2,vec(base.part.centroid),hingeDeg,flip);
+    if (!result) return false;
+    const {matrix,axis,matchedB1,matchedB2,spanDiffMm} = result;
+    const pose = place(matrix,parent.depth+1,id), group = 'H'+nextHingeId++;
+    joint(a1,pose.ports[local.indexOf(matchedB1)],hingeDeg,axis,false,group);
+    joint(a2,pose.ports[local.indexOf(matchedB2)],hingeDeg,axis,false,group);
+    if (spanDiffMm > .5 && !warnedMismatch) {
+      warnings.push('部分双点间距不一致（差 '+spanDiffMm.toFixed(1)+' mm），已沿铰轴居中对齐。');
+      warnedMismatch = true;
+    }
+    return true;
   }
 
   const count = integer(cfg.chainCount,layout === 'ring' ? 3 : 2,12);
@@ -286,14 +390,32 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     });
   } else {
     place(new Matrix4());
-    if (layout === 'snap') {
+    if (strip) {
+      const pair = pairs[activeIdx];
+      if (!pair) warnings.push('双点间距过小，请重新选择连接点。');
+      else {
+        if (pair.sameEdge && count > 2) warnings.push('当前连接点不足 4 个，已按 2 件双点对折预览；增设至 4 个连接点可连续延伸。');
+        const effectiveCount = pair.sameEdge ? 2 : count;
+        for (let i=1;i<effectiveCount;i++) {
+          const prev = poses[i-1], angle = cfg.hingeMode === 'zigzag' && i%2 === 0 ? -motion : motion;
+          if (!dockTwoPoint(prev,prev.ports[pair.a1],prev.ports[pair.a2],local[pair.b1],local[pair.b2],
+            'M'+(i+1),angle)) break;
+        }
+      }
+    } else if (layout === 'snap') {
       for (const u of cfg.snappedUnits ?? []) {
         if (poses.length === 24) break;
         const parent = poses.find(p => p.id === u.parentId);
         const a = parent?.ports.find(p => p.portId === u.parentPortId && !p.occupied);
         const b = local.find(p => p.portId === u.childPortId);
         if (!parent || !a || !b || !/^M[1-9]\d*$/.test(u.id) || poses.some(p => p.id === u.id)) continue;
-        dock(parent,a,b,u.id,u.rollDeg,u.tiltDeg,u.flip);
+        if (u.parentPortId2 !== undefined || u.childPortId2 !== undefined) {
+          const a2 = parent.ports.find(p => p.portId === u.parentPortId2 && !p.occupied);
+          const b2 = local.find(p => p.portId === u.childPortId2);
+          if (!a2 || !b2 || a === a2 || b === b2) continue;
+          const angle = bounded(u.rollDeg,-180,180,0)+(parent.depth%2 ? -motion : motion);
+          dockTwoPoint(parent,a,a2,b,b2,u.id,angle,!!u.flip);
+        } else dock(parent,a,b,u.id,u.rollDeg,u.tiltDeg,u.flip);
       }
       if (poses.length-1 < cfg.snappedUnits.length) warnings.push('已跳过失效、重复占用或超过 24 件的搭接。');
     } else {
@@ -342,6 +464,7 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     mode,connectLayout:layout,connectorKind:cfg.connectorKind,unitCount:poses.length,jointCount:joints.length,
     pivotMotionDeg:motion,candidates,ports,joints,maxGapMm:Math.max(0,...joints.map(j => j.gapMm)),
     unitSizeMm:[...base.size],triangleCount:base.mesh.triangleCount,sourceLabel:base.mesh.name,
+    ...(strip && {hingePairLabels:pairs.map(p => p.label),activeHingePairIndex:activeIdx}),
     ...(warnings.length && {warning:warnings.join(' ')}),
   };
   return {parts2D,parts3D,unitModelAssembly};

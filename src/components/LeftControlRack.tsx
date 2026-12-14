@@ -1307,6 +1307,8 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
     setCandidateId('');
     t.setPickSurface(false);
     t.setChildPort('');
+    t.setChildPort2('');
+    t.setSnapLinkMode('single');
     t.select('');
     t.update({ ...patch, connectionPorts: [], snappedUnits: [] });
   }
@@ -1324,10 +1326,13 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
     }
   }
   function recommend(connectorKind: UnitModelConfig['connectorKind']) {
-    const connectionPorts = suggestDefaultUnitPorts(a?.candidates ?? [], connectorKind);
+    const connectionPorts = suggestDefaultUnitPorts(a?.candidates ?? [], connectorKind,
+      u.connectLayout === 'hingeStrip' || t.snapLinkMode === 'twoPoint' ? 'hingeStrip' : 'single');
     setCandidateId('');
     t.setPickSurface(false);
     t.setChildPort('');
+    t.setChildPort2('');
+    t.setSnapLinkMode('single');
     t.select('');
     t.update({ connectorKind, connectionPorts, snappedUnits: [] });
   }
@@ -1412,32 +1417,51 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
 function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
   const u = state.unitModel, units = u.snappedUnits;
   const active = units.find(item => item.id === t.selectedId);
+  const twoPoint = t.snapLinkMode === 'twoPoint', pending = t.pendingParentPort;
   const slider = useRef<HTMLDivElement>(null);
   useEffect(() => {
     slider.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [active?.id]);
   return <div className={unitBox}>
-    <p className="font-semibold">点击橙色端口挂接，点蓝环调角 · {output.unitModelAssembly?.unitCount}/24</p>
+    <div className="grid grid-cols-2 gap-1">
+      {([['single', '单点连接'], ['twoPoint', '双点铰接']] as const).map(([mode, label]) =>
+        <button key={mode} className={pill + (t.snapLinkMode === mode ? selected : idle) + ' disabled:opacity-40'}
+          aria-pressed={t.snapLinkMode === mode} disabled={mode === 'twoPoint' && t.root.length < 2}
+          onClick={() => t.setSnapLinkMode(mode)}>{label}</button>)}
+    </div>
+    {twoPoint && pending ? <div role="status" className="flex items-center gap-1 rounded bg-emerald-50 p-1.5 text-emerald-800">
+      <span>已选第 1 点：{pending.unitId} · {pending.portId}（请点同件第 2 点）</span>
+      <button className="ml-auto shrink-0 font-semibold underline" onClick={() => t.setPendingParentPort(null)}>取消</button>
+    </div> : <p className="font-semibold">
+      {twoPoint ? '依次点同件两个橙色点双点铰接，点蓝轴调角' : '点击橙色端口挂接，点蓝环调角'} · {output.unitModelAssembly?.unitCount}/24
+    </p>}
     <div className="grid grid-cols-[1.35fr_1.25fr_1fr] gap-1">
-      <button className={pill + selected + ' disabled:opacity-40'} disabled={!t.canAttach} onClick={() => t.attach()}>+ 挂接一个</button>
+      <button className={pill + selected + ' disabled:opacity-40'} disabled={!t.canAttach}
+        onClick={() => t.attach()}>{twoPoint ? '+ 双点延伸' : '+ 挂接一个'}</button>
       <button className={pill + idle + ' disabled:opacity-40'} disabled={!units.length} onClick={() => t.setUnits(units.slice(0, -1))}>撤销上一个</button>
       <button className={pill + idle} onClick={() => t.setUnits([])}>重置</button>
     </div>
-    <label className="flex items-center justify-between">新件端口
-      <select className="rounded border border-swiss-line bg-white px-2 py-1" value={t.childPort} onChange={e => t.setChildPort(e.target.value)}>
-        {t.root.map(p => <option key={p.portId} value={p.portId}>{p.portId} · {p.label}</option>)}
-      </select>
-    </label>
+    {(twoPoint ? [t.childPort, t.childPort2] : [t.childPort]).map((value, i) =>
+      <label key={i} className="flex items-center justify-between">新件端口{twoPoint && ' ' + (i + 1)}
+        <select className="max-w-[65%] rounded border border-swiss-line bg-white px-2 py-1" value={value}
+          onChange={e => i ? t.setChildPort2(e.target.value) : t.setChildPort(e.target.value)}>
+          {t.root.map(p => <option key={p.portId} value={p.portId} disabled={i === 1 && p.portId === t.childPort}>
+            {p.portId} · {p.label}
+          </option>)}
+        </select>
+      </label>)}
     <Slider label="新件默认转角" value={t.rollDeg} min={-180} max={180} step={1} unit="°" change={t.setRollDeg}/>
-    {u.connectorKind === 'point' && <Slider label="倾角" value={t.tiltDeg} min={-60} max={60} step={1} unit="°" change={t.setTiltDeg}/>}
+    {!twoPoint && u.connectorKind === 'point' && <Slider label="倾角" value={t.tiltDeg} min={-60} max={60} step={1} unit="°" change={t.setTiltDeg}/>}
     <Toggle label="翻转朝向" value={t.flip} change={t.setFlip}/>
     {active && <div ref={slider} className="rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft px-1.5 text-swiss-cobalt">
-      <Slider label={active.id + ' 独立转角'} value={active.rollDeg} min={-180} max={180} step={1} unit="°"
+      <Slider label={active.id + (active.parentPortId2 ? ' 双点铰接转角' : ' 独立转角')} value={active.rollDeg} min={-180} max={180} step={1} unit="°"
         change={rollDeg => t.setUnits(units.map(item => item === active ? { ...item, rollDeg } : item))}/>
+      {active.parentPortId2 && <Toggle label="翻转朝向" value={!!active.flip}
+        change={flip => t.setUnits(units.map(item => item === active ? { ...item, flip } : item))}/>}
     </div>}
     {units.map(item => <div key={item.id} className="flex items-center gap-1">
       <button className={pill + 'flex-1 text-left ' + (active === item ? selected : idle)} aria-pressed={active === item} onClick={() => t.select(item.id)}>
-        {item.id} → {item.parentId} ({item.parentPortId} ↔ {item.childPortId}) · {item.rollDeg}°
+        {item.id} → {item.parentId} ({item.parentPortId}{item.parentPortId2 && '·' + item.parentPortId2} ↔ {item.childPortId}{item.childPortId2 && '·' + item.childPortId2}) · {item.rollDeg}°
       </button>
       <button className="px-1.5 text-sm hover:text-red-600" title="删除该件及其子件" aria-label={'删除' + item.id + '及子件'}
         onClick={() => t.removeUnit(item.id)}>×</button>
@@ -1450,6 +1474,8 @@ function UnitModelControls(props: UnitControlProps) {
   const u = state.unitModel, a = output.unitModelAssembly;
   const single = u.assemblyMode === 'single', surface = u.assemblyMode === 'surface';
   const layout = u.connectLayout;
+  const strip = layout === 'hingeStrip', motionLimit = strip ? 120 : 65;
+  const motion = a?.pivotMotionDeg ?? u.pivotMotionDeg;
   const face = u.connectorKind === 'face';
   const source = a?.sourceLabel ?? unitModeName({ ...u, assemblyMode: 'single' }, state.surface.type);
   return <div className="space-y-2.5 text-[11px]">
@@ -1467,7 +1493,7 @@ function UnitModelControls(props: UnitControlProps) {
           {(['surface', 'connect'] as const).map(mode => <button key={mode} aria-pressed={mode === u.assemblyMode}
             className={card + (mode === u.assemblyMode ? selected : idle)} onClick={() => t.setCompose(mode)}>
             <strong className="block text-xs">{mode === 'surface' ? '三大基本曲面' : '自由连接组合'}</strong>
-            <span className="text-[9px] opacity-80">{mode === 'surface' ? '莫比乌斯环 / 环形 / 马鞍面' : '动网 / 折链 / 辐射环 / 逐个搭接'}</span>
+            <span className="text-[9px] opacity-80">{mode === 'surface' ? '莫比乌斯环 / 环形 / 马鞍面' : '动网 / 折链 / 辐射环 / 双点延伸 / 搭接'}</span>
           </button>)}
         </div>
       </fieldset>
@@ -1487,17 +1513,17 @@ function UnitModelControls(props: UnitControlProps) {
       </div> : <>
         <div className="grid grid-cols-2 gap-1.5">
           {UNIT_MODEL_CONNECT_LAYOUTS.map(p => <button key={p.id} aria-pressed={layout === p.id}
-            className={pill + 'py-2 text-left ' + (layout === p.id ? selected : idle)}
-            onClick={() => t.update({ connectLayout: p.id })}>
+            className={pill + 'py-2 text-left ' + (p.id === 'snap' ? 'col-span-2 ' : '') + (layout === p.id ? selected : idle)}
+            onClick={() => t.update({ connectLayout: p.id, ...(p.id === 'hingeStrip' && face && { connectorKind: 'point' }) })}>
             <strong className="block text-[11px]">{p.nameZh}</strong>
             <span className="opacity-75">{p.noteZh}</span>
           </button>)}
         </div>
         <div className="space-y-1 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
-          <Slider label="自由转动角" value={u.pivotMotionDeg} min={-65} max={65} step={1} unit="°"
+          <Slider label="自由转动角" value={motion} min={-motionLimit} max={motionLimit} step={1} unit="°"
             change={pivotMotionDeg => t.update({ pivotMotionDeg })}/>
           <div className="grid grid-cols-4 gap-1">
-            {[-35, 0, 25, 45].map(deg => <button key={deg} className={pill + (u.pivotMotionDeg === deg ? selected : idle)}
+            {(strip ? [-60, 0, 30, 60] : [-35, 0, 25, 45]).map(deg => <button key={deg} className={pill + (motion === deg ? selected : idle)}
               onClick={() => t.update({ pivotMotionDeg: deg })}>{deg > 0 ? '+' : ''}{deg}°</button>)}
           </div>
           <button aria-pressed={t.playing} className={unitAction} onClick={() => t.setPlaying(!t.playing)}>
@@ -1506,7 +1532,27 @@ function UnitModelControls(props: UnitControlProps) {
           <Toggle label="显示连接销钉" value={u.showPins ?? true} change={showPins => t.update({ showPins })}/>
           {a?.warning && <p className="text-amber-800">{a.warning}</p>}
         </div>
-        {layout === 'snap' ? <UnitSnapControls {...props}/> : layout === 'staggeredGrid' ? <div>
+        {strip ? <div className={unitBox}>
+          <p className="font-semibold">延伸姿态</p>
+          <div className="grid grid-cols-2 gap-1">
+            {([['curve', '同向弯卷'], ['zigzag', '交替折扇']] as const).map(([hingeMode, label]) => {
+              const active = (u.hingeMode ?? 'curve') === hingeMode;
+              return <button key={hingeMode} aria-pressed={active} className={pill + (active ? selected : idle)}
+                onClick={() => t.update({ hingeMode })}>{label}</button>;
+            })}
+          </div>
+          <Slider label="单元数量" value={u.chainCount} min={2} max={12} step={1} change={chainCount => t.update({ chainCount })}/>
+          {a?.hingePairLabels && a.hingePairLabels.length > 1 && <>
+            <p className="font-semibold">铰接点对</p>
+            <div className="grid grid-cols-2 gap-1">
+              {a.hingePairLabels.map((label, hingePairIndex) => {
+                const active = (a.activeHingePairIndex ?? u.hingePairIndex ?? 0) === hingePairIndex;
+                return <button key={label} aria-pressed={active} className={pill + (active ? selected : idle)}
+                  onClick={() => t.update({ hingePairIndex })}>{label}</button>;
+              })}
+            </div>
+          </>}
+        </div> : layout === 'snap' ? <UnitSnapControls {...props}/> : layout === 'staggeredGrid' ? <div>
           <Slider label="排数" value={u.gridRows} min={2} max={4} step={1} change={gridRows => t.update({ gridRows })}/>
           <Slider label="列数" value={u.gridCols} min={2} max={4} step={1} change={gridCols => t.update({ gridCols })}/>
         </div> : <Slider label="单元数量" value={u.chainCount} min={layout === 'ring' ? 3 : 2} max={12} step={1}

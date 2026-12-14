@@ -321,6 +321,8 @@ export const UNIT_MODEL_CONNECT_LAYOUTS: {
     noteZh: '首尾依次连接，关节交替转动。', noteEn: 'Link units end to end with alternating joint angles.' },
   { id: 'ring', nameZh: '星形辐射环', nameEn: 'Radial Ring',
     noteZh: '等长弦首尾闭合，调节开口或翻转角。', noteEn: 'Close equal chords into a ring and adjust aperture or roll.' },
+  { id: 'hingeStrip', nameZh: '双点铰接延伸', nameEn: 'Two-Point Hinge',
+    noteZh: '两点共轴成铰链，连续延伸并调节折角。', noteEn: 'Extend units along two-point hinges with adjustable fold angle.' },
   { id: 'snap', nameZh: '逐个点选搭接', nameEn: 'Snap Assembly',
     noteZh: '选择空闲端口逐件搭接，最多 24 件。', noteEn: 'Attach up to 24 units at available ports.' },
 ];
@@ -401,6 +403,7 @@ function recipe(
     unitModel: {
       sourceMode: 'preset', preset: 'archedShell', targetSizeMm: 90, orientation: 'orig',
       assemblyMode: 'single', connectLayout: 'staggeredGrid', connectorKind: 'face',
+      hingeMode: 'curve', hingePairIndex: 0,
       connectionPorts: [], surfaceCols: 8, surfaceRows: 3, surfaceUnitScale: 1,
       gridRows: 2, gridCols: 3, chainCount: 6, pivotMotionDeg: 22, snappedUnits: [], showPins: true,
       ...overrides?.unitModel,

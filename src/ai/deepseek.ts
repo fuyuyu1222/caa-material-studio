@@ -54,6 +54,9 @@ const rules: Record<string, Rule> = {
   'unitModel.preset': UNIT_MODEL_PRESETS.map(p => p.id),
   'unitModel.assemblyMode': ['single','surface','connect'],
   'unitModel.connectLayout': UNIT_MODEL_CONNECT_LAYOUTS.map(p => p.id),
+  'unitModel.hingeMode': ['curve','zigzag'],
+  'unitModel.hingePairIndex': [0,5,true],
+  'unitModel.pivotMotionDeg': [-120,120],
   'unitModel.connectorKind': ['face','point'],
   'unitModel.orientation': ['orig','zToY','xToY'],
   'unitModel.targetSizeMm': [25,220],
@@ -244,13 +247,22 @@ function cleanUnitConnections(data: Record<string,unknown>) {
       ? Math.max(-limit,Math.min(limit,v)) : 0;
     const parents = new Set(['M1']), occupied = new Set<string>();
     for (const item of data.snappedUnits) {
-      const {id,parentId,parentPortId,childPortId,rollDeg,tiltDeg,flip} = record(item);
+      const {id,parentId,parentPortId,childPortId,parentPortId2,childPortId2,rollDeg,tiltDeg,flip} = record(item);
       if (!unit(id) || !unit(parentId) || !parents.has(parentId) || parents.has(id) ||
           !port(parentPortId) || !port(childPortId) || occupied.has(parentId+'/'+parentPortId)) continue;
+      const second: Partial<UnitModelSnappedUnit> = {};
+      if (parentPortId2 !== undefined || childPortId2 !== undefined) {
+        if (!port(parentPortId2) || !port(childPortId2) || parentPortId2 === parentPortId ||
+            childPortId2 === childPortId || occupied.has(parentId+'/'+parentPortId2)) continue;
+        second.parentPortId2 = parentPortId2;
+        second.childPortId2 = childPortId2;
+        occupied.add(parentId+'/'+parentPortId2);
+        occupied.add(id+'/'+childPortId2);
+      }
       parents.add(id);
       occupied.add(parentId+'/'+parentPortId);
       occupied.add(id+'/'+childPortId);
-      units.push({id,parentId,parentPortId,childPortId,rollDeg:angle(rollDeg,180),
+      units.push({id,parentId,parentPortId,childPortId,...second,rollDeg:angle(rollDeg,180),
         ...(tiltDeg !== undefined && {tiltDeg:angle(tiltDeg,60)}),...(typeof flip === 'boolean' && {flip})});
       if (units.length === 23) break;
     }
@@ -574,6 +586,7 @@ function offlinePullCut(prompt:string,state:DesignState): AgentResult {
     craftAdvice,engineSource:'local',patch:safe,appliedSummary:summary};
 }
 
+const hingeWords = /双点|两点|铰接延伸|同向弯卷|交替折扇/;
 const unitWords = /单元构成|导入单元|单元(?:铺|交错动网|连动折?链|星形辐射环|辐射环|逐个)|拱形瓦片|切角八面体|四面折壳|星形联块|STL|STEP|\bSTP\b|unitModel/i;
 
 function offlineUnit(prompt: string, state: DesignState): AgentResult {
@@ -585,6 +598,7 @@ function offlineUnit(prompt: string, state: DesignState): AgentResult {
   if (importing) Object.assign(edit,{sourceMode:'custom',assemblyMode:'single'});
   if (preset) Object.assign(edit,{sourceMode:'preset',preset:preset.id});
   const layouts: [RegExp,UnitModelConnectLayout][] = [
+    [hingeWords,'hingeStrip'],
     [/交错动网|四角联动/,'staggeredGrid'], [/连动折?链|折链/,'chain'],
     [/辐射环|可动星环/,'ring'], [/逐个|搭接/,'snap'],
   ];
@@ -600,7 +614,12 @@ function offlineUnit(prompt: string, state: DesignState): AgentResult {
   } else if (/单件|单元与连接/.test(prompt) || state.module !== 'unitModel') edit.assemblyMode = 'single';
   if (/连接面|面连接/.test(prompt)) edit.connectorKind = 'face';
   if (/连接点|点连接/.test(prompt)) edit.connectorKind = 'point';
-  const angle = prompt.match(/(?:联动|转角|转动|旋转)\s*(?:角度|到|为)?\s*(-?\d+(?:\.\d+)?)/);
+  if (layout === 'hingeStrip') {
+    edit.connectorKind = 'point';
+    if (/折扇|交替|波浪/.test(prompt)) edit.hingeMode = 'zigzag';
+    else if (/弯卷|同向|拱/.test(prompt)) edit.hingeMode = 'curve';
+  }
+  const angle = prompt.match(/(?:联动|转角|转动|旋转|折角|铰角)\s*(?:角度|到|为)?\s*([+-]?\d+(?:\.\d+)?)/);
   if (angle) edit.pivotMotionDeg = Number(angle[1]);
   const count = prompt.match(/(\d+)\s*(?:件|个单元)/);
   if (count) edit.chainCount = Number(count[1]);
@@ -629,7 +648,7 @@ function offlineUnit(prompt: string, state: DesignState): AgentResult {
 }
 
 function offline(prompt: string, state: DesignState, stability: StabilityMetrics): AgentResult {
-  if (unitWords.test(prompt) || (state.module === 'unitModel' &&
+  if (hingeWords.test(prompt) || unitWords.test(prompt) || (state.module === 'unitModel' &&
       /交错动网|连动折?链|辐射环|逐个搭接|连接点|连接面|联动|转角|单件|单元与连接|铺.*面/.test(prompt) &&
       !/折纸|切缝|铰接|弯板|拉花/.test(prompt))) return offlineUnit(prompt,state);
   if (pullWords.test(prompt) || (state.module==='pullCut' &&
@@ -951,7 +970,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、snap 逐个搭接。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 24 件，端口互斥，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 24 件，端口互斥，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。双点搭接需同时提供 parentPortId2 和 childPortId2，分别与第一端口不同，两边间距应相等，rollDeg 为铰角，tiltDeg 为 0。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

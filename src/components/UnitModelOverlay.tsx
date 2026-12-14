@@ -8,7 +8,9 @@ import type { UnitModelTools } from './UnitModelStage';
 
 const cobalt = '#2546F0', emerald = '#10B981', orange = '#F97316';
 const z = new Vector3(0, 0, 1);
+const y = new Vector3(0, 1, 0);
 const align = (axis: Anchor['normal']) => new Quaternion().setFromUnitVectors(z, new Vector3(...axis));
+const pinCenter = (j: UnitModelJoint3D) => new Vector3(...j.from).lerp(new Vector3(...j.to), .5);
 
 function Badge({ text, color, offset = 0 }: { text: string; color: string; offset?: number }) {
   return <Html center position-z={offset} style={{ pointerEvents: 'none' }} zIndexRange={[2, 0]}>
@@ -69,6 +71,34 @@ function JointLinks({ joints }: { joints: UnitModelJoint3D[] }) {
   </lineSegments>;
 }
 
+function HingeAxisLinks({ joints, radius, hover, selectedId, events }: {
+  joints: UnitModelJoint3D[]; radius: number; hover: string; selectedId?: string;
+  events: (joint: UnitModelJoint3D) => JSX.IntrinsicElements['group'];
+}) {
+  const groups = new Map<string, UnitModelJoint3D[]>();
+  for (const j of joints) {
+    if (!j.hingeGroupId) continue;
+    if (!groups.has(j.hingeGroupId)) groups.set(j.hingeGroupId, []);
+    groups.get(j.hingeGroupId)!.push(j);
+  }
+  return <>{[...groups].map(([key, pins]) => {
+    if (pins.length !== 2) return null;
+    const [a, b] = pins, p1 = pinCenter(a), p2 = pinCenter(b);
+    const dir = p2.clone().sub(p1), length = dir.length();
+    if (length < 1e-5) return null;
+    const hot = hover === key, active = !!selectedId && selectedId === a.childUnitId;
+    const r = radius * (active || hot ? .34 : .24);
+    return <group key={key} position={p1.lerp(p2, .5)} {...events(a)}>
+      <mesh quaternion={new Quaternion().setFromUnitVectors(y, dir.normalize())} scale={[r, length, r]} renderOrder={8}>
+        <cylinderGeometry args={[1, 1, 1, 16]}/>
+        <meshBasicMaterial color={cobalt} transparent opacity={active || hot ? 1 : .78}
+          depthTest={false} depthWrite={false} toneMapped={false}/>
+      </mesh>
+      {hot && <Badge color={cobalt} text={`${a.portA}·${b.portA} ↔ ${a.portB}·${b.portB} · 铰角 ${Math.round(a.angleDeg)}°`}/>}
+    </group>;
+  })}</>;
+}
+
 export function UnitModelOverlay({ assembly, config, tools, extent }: {
   assembly: UnitModelAssemblyInfo; config: UnitModelConfig; tools: UnitModelTools; extent: number;
 }) {
@@ -76,6 +106,8 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
   const canvas = useThree(state => state.gl.domElement);
   const single = assembly.mode === 'single';
   const snap = assembly.mode === 'connect' && assembly.connectLayout === 'snap';
+  const twoPoint = snap && tools.snapLinkMode === 'twoPoint';
+  const pending = twoPoint ? tools.pendingParentPort : null;
   const picking = single && tools.pickSurface;
   const radius = Math.min(config.targetSizeMm * .055, Math.max(config.targetSizeMm * .022, extent * .014));
   useCursor(picking || !!hover, picking ? 'crosshair' : 'pointer', 'auto', canvas);
@@ -92,32 +124,53 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
     };
   }
 
+  function jointEvents(j: UnitModelJoint3D) {
+    const child = j.childUnitId;
+    return events(j.hingeGroupId ?? j.id, snap && child ? () => tools.select(child) : undefined);
+  }
+
+  function portHint(p: Anchor) {
+    if (!snap) return p.label;
+    const name = p.unitId + ' · ' + p.portId;
+    if (!twoPoint) return name + (tools.canAttach ? ' · 点击挂接' : ' · 已达上限');
+    if ((tools.freeByUnit.get(p.unitId)?.length ?? 0) < 2) return '该件仅剩 1 点，无法双点铰接';
+    if (!tools.canAttach) return name + ' · 已达上限';
+    if (!pending) return name + ' · 点击选第 1 点';
+    return pending.unitId === p.unitId ? '第 2 点 (' + p.portId + ') · 点击双点铰接' : '切换第 1 点到 ' + name;
+  }
+
   function marker(p: Anchor, selected?: Anchor) {
     const key = p.unitId + ':' + p.portId;
     const hot = hover === key && !picking;
     const face = p.kind === 'face';
-    const color = snap ? orange : selected ? emerald : cobalt;
+    const first = pending?.unitId === p.unitId && pending.portId === p.portId;
+    const alpha = pending && pending.unitId !== p.unitId ? .42 : 1;
+    const color = first || selected ? emerald : snap ? orange : cobalt;
     const opacity = snap ? (hot ? .32 : .1) : selected ? .45 : hot ? .38 : .14;
     const action = snap ? () => tools.attach(p) : p.isCustom ? () => tools.removePort(p.portId) : () => tools.toggleCandidate(p);
     return <group key={key} position={p.position} {...events(key, action)}>
-      {face && p.faceOutline && <FacePatch anchor={p} color={color} opacity={opacity}/>}
+      {face && p.faceOutline && <FacePatch anchor={p} color={color} opacity={opacity * alpha}/>}
       <group quaternion={align(p.normal)}>
         {face && p.isCustom && <mesh position-z={.35} scale={radius * 1.65} renderOrder={5}>
           <circleGeometry args={[1, 32]}/>
-          <meshBasicMaterial color={color} transparent opacity={snap ? .25 : .55} side={DoubleSide} depthWrite={false} toneMapped={false}/>
+          <meshBasicMaterial color={color} transparent opacity={snap ? .25 * alpha : .55} side={DoubleSide} depthWrite={false} toneMapped={false}/>
         </mesh>}
-        {(snap || (face && p.isCustom)) && <mesh position-z={.35} scale={radius * (hot ? 1.9 : 1.65)} renderOrder={6}>
+        {(snap || (face && p.isCustom)) && <mesh position-z={.35} scale={radius * (first || hot ? 1.9 : 1.65)} renderOrder={6}>
           <torusGeometry args={[1, .075, 8, 32]}/>
-          <meshBasicMaterial color={color} toneMapped={false} transparent depthWrite={false} depthTest={!snap}/>
+          <meshBasicMaterial color={color} toneMapped={false} transparent opacity={alpha} depthWrite={false} depthTest={!snap}/>
+        </mesh>}
+        {first && <mesh scale={radius * 2.45} renderOrder={6}>
+          <torusGeometry args={[1, .055, 8, 32]}/>
+          <meshBasicMaterial color={emerald} toneMapped={false} transparent depthWrite={false} depthTest={false}/>
         </mesh>}
         {(!face || snap) && <mesh scale={radius * (hot ? 1.18 : selected || snap ? 1 : .78)} renderOrder={7}>
           <sphereGeometry args={[1, 16, 12]}/>
-          <meshBasicMaterial color={color} transparent opacity={selected || hot || snap ? 1 : .55}
+          <meshBasicMaterial color={color} transparent opacity={selected || hot || snap ? alpha : .55}
             depthWrite={false} depthTest={!snap} toneMapped={false}/>
         </mesh>}
         {selected && <NormalArrow radius={radius} text={selected.portId + (face ? ' · 连接面' : '')}/>}
-        {hot && !selected && <Badge color={snap ? '#C2410C' : cobalt}
-          text={snap ? p.unitId + ' · ' + p.portId + (tools.canAttach ? ' · 点击挂接' : ' · 已达上限') : p.label}/>}
+        {first ? <Badge color="#047857" text="第 1 点 · 请选同件第 2 点"/>
+          : hot && !selected && <Badge color={snap ? '#C2410C' : cobalt} text={portHint(p)}/>}
       </group>
     </group>;
   }
@@ -129,12 +182,12 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
   </>;
   if (assembly.mode === 'surface') return <JointLinks joints={assembly.joints}/>;
   return <>
+    <HingeAxisLinks joints={assembly.joints} radius={radius} hover={hover}
+      selectedId={snap ? tools.selectedId : undefined} events={jointEvents}/>
     {assembly.joints.map(j => {
       const active = snap && j.childUnitId === tools.selectedId;
-      const hot = hover === j.id;
-      const center = new Vector3(...j.from).lerp(new Vector3(...j.to), .5);
-      return <group key={j.id} position={center} quaternion={align(j.axis)}
-        {...events(j.id, snap && j.childUnitId ? () => tools.select(j.childUnitId!) : undefined)}>
+      const hot = hover === (j.hingeGroupId ?? j.id);
+      return <group key={j.id} position={pinCenter(j)} quaternion={align(j.axis)} {...jointEvents(j)}>
         <mesh scale={radius * (active || hot ? 1.85 : 1.48)} renderOrder={9}>
           <torusGeometry args={[1, active || hot ? .13 : .085, 8, 36]}/>
           <meshBasicMaterial color={cobalt} transparent opacity={active || hot ? 1 : .73} depthTest={false} depthWrite={false} toneMapped={false}/>
@@ -143,7 +196,7 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
           <sphereGeometry args={[1, 12, 8]}/>
           <meshBasicMaterial colorWrite={false} depthWrite={false}/>
         </mesh>
-        {hot && <Badge color={cobalt} text={j.portA + ' ↔ ' + j.portB + ' · 转角 ' + Math.round(j.angleDeg) + '°'}/>}
+        {hot && !j.hingeGroupId && <Badge color={cobalt} text={j.portA + ' ↔ ' + j.portB + ' · 转角 ' + Math.round(j.angleDeg) + '°'}/>}
       </group>;
     })}
     {snap && assembly.ports.filter(p => !p.occupied).map(p => marker(p))}

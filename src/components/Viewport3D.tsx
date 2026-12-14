@@ -808,6 +808,8 @@ export function Viewport3D({
   const isUnitModel = state.module === 'unitModel';
   const unitInfo = output.unitModelAssembly;
   const unitConnected = isUnitModel && unitInfo?.mode === 'connect';
+  const unitMotionLimit = unitInfo?.connectLayout === 'hingeStrip' ? 120 : 65;
+  const pendingPort = unitTools.pendingParentPort;
   const unitSingle = isUnitModel && unitInfo?.mode === 'single';
   const { playing: unitPlaying, animate: animateUnit } = unitTools;
   const unitAngle = useRef(0);
@@ -816,8 +818,8 @@ export function Viewport3D({
     if (!unitPlaying || !unitConnected) return;
     // Keep the grid moving above its inversion limit and ease in from the manual setting.
     const grid = unitInfo.connectLayout === 'staggeredGrid';
-    const mid = grid ? 28 : 0, amplitude = grid ? 27 : 60;
-    const initial = unitAngle.current;
+    const mid = grid ? 28 : 0, amplitude = grid ? 27 : unitInfo.connectLayout === 'hingeStrip' ? 55 : 60;
+    const initial = MathUtils.clamp(unitAngle.current, -unitMotionLimit, unitMotionLimit);
     const phase = Math.asin(MathUtils.clamp((initial - mid) / amplitude, -1, 1));
     const start = performance.now();
     let frame: number;
@@ -829,7 +831,7 @@ export function Viewport3D({
     }
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [unitPlaying, unitConnected, unitInfo?.connectLayout, animateUnit]);
+  }, [unitPlaying, unitConnected, unitInfo?.connectLayout, unitMotionLimit, animateUnit]);
 
   const isKerfBend = state.module === 'kerfBend';
   const kerf = output.kerfAssembly, hinged = kerf?.mode === 'hinge';
@@ -1030,7 +1032,10 @@ export function Viewport3D({
           : unitInfo.connectorKind === 'face' ? '点击蓝色面片设置连接面' : '点击蓝色圆点设置连接点'}
       </span>}
       {unitConnected && unitInfo.connectLayout === 'snap' && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
-        {viewport.explodedFactor ? '退出爆炸视图后挂接' : '点橙色端口挂接 · 点蓝环调角'}（{unitInfo.unitCount}/24）
+        {viewport.explodedFactor ? '退出爆炸视图后挂接' : unitTools.snapLinkMode === 'twoPoint'
+          ? pendingPort ? `已选 ${pendingPort.unitId}·${pendingPort.portId}，请点同件第 2 点`
+            : `双点铰接：依次点同件两点 · 点蓝轴调角（${unitInfo.unitCount}/24）`
+          : `点橙色端口挂接 · 点蓝环调角（${unitInfo.unitCount}/24）`}
       </span>}
       {(isOrigamiSingle || isOrigamiSnap) && assembly && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
         {isOrigamiSnap ? `点击高亮空端口吸附新模块（${assembly.unitCount}/24）`
@@ -1095,7 +1100,7 @@ export function Viewport3D({
               <Ruler size={12} className="text-swiss-cobalt"/>
               {unitConnected ? '转动' : '单元尺寸'}
               <input type="range" className="swiss-slider !w-24" aria-label={unitConnected ? '转动' : '单元尺寸'}
-                min={unitConnected ? -65 : 25} max={unitConnected ? 65 : 220} step={unitConnected ? 1 : 5}
+                min={unitConnected ? -unitMotionLimit : 25} max={unitConnected ? unitMotionLimit : 220} step={unitConnected ? 1 : 5}
                 value={unitConnected ? unitInfo.pivotMotionDeg : state.unitModel.targetSizeMm}
                 onChange={e => unitTools.update(unitConnected ? { pivotMotionDeg: e.currentTarget.valueAsNumber }
                   : { targetSizeMm: e.currentTarget.valueAsNumber })}/>

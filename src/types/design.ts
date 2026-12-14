@@ -7,7 +7,8 @@ export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 
 export type UnitModelSourceMode = 'preset' | 'custom';
 export type UnitModelPreset = 'archedShell' | 'octaPod' | 'tetArch' | 'starBlock';
 export type UnitModelAssemblyMode = 'single' | 'surface' | 'connect';
-export type UnitModelConnectLayout = 'staggeredGrid' | 'chain' | 'ring' | 'snap';
+export type UnitModelConnectLayout = 'staggeredGrid' | 'chain' | 'ring' | 'hingeStrip' | 'snap';
+export type UnitModelHingeMode = 'curve' | 'zigzag';
 export type UnitModelConnectorKind = 'face' | 'point';
 export type UnitModelOrientation = 'orig' | 'zToY' | 'xToY';
 
@@ -40,6 +41,9 @@ export interface UnitModelSnappedUnit {
   parentId: string;
   parentPortId: string;
   childPortId: string;
+  /** Together with the first port pair, these fix a shared hinge axis. */
+  parentPortId2?: string;
+  childPortId2?: string;
   rollDeg: number;
   tiltDeg?: number;
   flip?: boolean;
@@ -74,6 +78,8 @@ export interface UnitModelJoint3D {
   angleDeg: number;
   gapMm: number;
   childUnitId?: string;
+  /** Shared by the two pins of one hinge. */
+  hingeGroupId?: string;
 }
 
 export interface UnitModelAssemblyInfo {
@@ -86,6 +92,8 @@ export interface UnitModelAssemblyInfo {
   candidates: UnitModelPortAnchor3D[];
   ports: UnitModelPortAnchor3D[];
   joints: UnitModelJoint3D[];
+  hingePairLabels?: string[];
+  activeHingePairIndex?: number;
   maxGapMm: number;
   unitSizeMm: [number, number, number];
   triangleCount: number;
@@ -101,6 +109,8 @@ export interface UnitModelConfig {
   orientation: UnitModelOrientation;
   assemblyMode: UnitModelAssemblyMode;
   connectLayout: UnitModelConnectLayout;
+  hingeMode?: UnitModelHingeMode;
+  hingePairIndex?: number;
   connectorKind: UnitModelConnectorKind;
   connectionPorts: UnitModelPortDef[];
   surfaceCols: number;
