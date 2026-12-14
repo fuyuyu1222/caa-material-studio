@@ -1,10 +1,10 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Move3d, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import {
   ORIGAMI_SURFACE_NAMES, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
   KERF_PATTERN_PRESETS, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS,
-  KERF_SHEET_SHAPE_PRESETS,
+  KERF_SHEET_SHAPE_PRESETS, KERF_HINGE_LAYOUT_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
   LASER_BED_PRESETS,
   MATERIAL_PRESETS,
@@ -13,6 +13,8 @@ import {
   KIRIGAMI_JOIN_PRESETS,
   SURFACE_PRESETS,
 } from '../data/presets';
+import { KerfStage } from './KerfStage';
+import { defaultKerfConnectionPoints, pointInSheet, resolveKerfConnectionPoints2D } from '../engine/kerfHinge';
 import { createDefaultKerfZone, resolveKerfSheetOutline, resolveKerfZones } from '../engine/kerfBend';
 import { placedLaserGeometry } from '../engine/nesting';
 import { generateOrigamiTemplateSVG, parseOrigamiFile } from '../engine/origamiImport';
@@ -631,7 +633,88 @@ function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'
   </div>;
 }
 
-function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackProps, 'state' | 'output' | 'onPatchState'>) {
+type KerfControlProps = Pick<LeftControlRackProps,'state'|'output'|'onPatchState'|'kerfTools'>;
+
+function KerfAssemblyControls({state,output,kerfTools:t}:KerfControlProps) {
+  const k = state.kerfBend, a = output.kerfAssembly!;
+  const patch = t.update;
+  const units = k.hingedUnits ?? [];
+  const active = units.find(u=>u.id===t.selectedId) ?? units[units.length-1];
+  const sliderRef = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if (t.selectedId && a.layout==='customSnap') sliderRef.current?.scrollIntoView({block:'nearest'});
+  },[t.selectedId,a.layout]);
+  const count = a.anchors.filter(p=>p.unitId==='KB1').length;
+  return <div className="space-y-2 text-[11px]">
+    <KerfStage hinge tools={t}/>
+    <div className="flex items-center justify-between rounded border border-swiss-line bg-white p-2 text-[10px]">
+      <span>{KERF_PATTERN_PRESETS.find(p=>p.id===k.pattern)?.nameZh} · {count} 个连接点 · 孔径 {a.rivetHoleMm} mm</span>
+      <button className="font-semibold text-swiss-cobalt" onClick={()=>t.stage(false)}>修改单板</button>
+    </div>
+    <fieldset>
+      <legend className="mb-1.5 font-semibold text-swiss-muted">成型方式</legend>
+      <div className="grid grid-cols-2 gap-1.5">
+        {KERF_HINGE_LAYOUT_PRESETS.map(p=><button key={p.id} aria-pressed={a.layout===p.id}
+          className={pill+'py-2 text-left '+(a.layout===p.id?selected:idle)}
+          onClick={()=>patch({hingeLayout:p.id})}>
+          <strong className="block text-[11px]">{p.nameZh}</strong>
+          <span className="opacity-75">{p.noteZh}</span>
+        </button>)}
+      </div>
+    </fieldset>
+    <div className="space-y-1 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
+      <Slider label="自由转动角" value={a.pivotMotionDeg} min={-65} max={65} step={1} unit="°" change={pivotMotionDeg=>patch({pivotMotionDeg})}/>
+      <div className="grid grid-cols-4 gap-1">
+        {[-35,0,25,45].map(deg=><button key={deg} className={pill+(a.pivotMotionDeg===deg?selected:idle)}
+          onClick={()=>patch({pivotMotionDeg:deg})}>{deg>0?'+':''}{deg}°</button>)}
+      </div>
+      <button aria-pressed={t.playing} className="w-full rounded bg-swiss-cobalt p-2 font-semibold text-white hover:bg-swiss-cobaltHover"
+        onClick={()=>t.setPlaying(!t.playing)}>{t.playing?'⏸ 暂停转动':'▶ 自动转动演示'}</button>
+      <Slider label="弯曲程度" value={Math.round(k.bendProgress*100)} min={0} max={100} step={1} unit="%" change={v=>patch({bendProgress:v/100})}/>
+      {a.warning && <p className="text-amber-800">{a.warning}</p>}
+    </div>
+    {a.layout==='staggeredGrid' ? <div>
+      <Slider label="排数" value={k.gridRows ?? 2} min={2} max={4} step={1} change={gridRows=>patch({gridRows})}/>
+      <Slider label="列数" value={k.gridCols ?? 3} min={2} max={4} step={1} change={gridCols=>patch({gridCols})}/>
+    </div> : a.layout!=='customSnap' ? <div>
+      <Slider label="单元数量" value={k.chainCount ?? 5} min={a.layout==='ring'?3:2} max={10} step={1} change={chainCount=>patch({chainCount})}/>
+      <p className="text-[10px] text-swiss-muted">使用前两个连接点。{a.layout==='ring' && '偶数片交替开合，奇数片绕两孔连线同步翻转。'}</p>
+    </div> : <div className="space-y-1.5 rounded border border-swiss-line bg-white p-2">
+      <p className="font-semibold">点击橙色点挂接，点击蓝环选中铰点 · {a.unitCount}/16</p>
+      <div className="grid grid-cols-[1.35fr_1.25fr_1fr] gap-1 disabled:opacity-40">
+        <button className={pill+selected+' disabled:opacity-40'} disabled={!t.canAttach} onClick={()=>t.attach()}>+ 挂接一片</button>
+        <button className={pill+idle+' disabled:opacity-40'} disabled={!units.length} onClick={()=>patch({hingedUnits:units.slice(0,-1)})}>撤销上一片</button>
+        <button className={pill+idle} onClick={()=>{patch({hingedUnits:[]}); t.select('')}}>重置</button>
+      </div>
+      <label className="flex items-center justify-between">新件连接点
+        <select className="rounded border border-swiss-line bg-white px-2 py-1" value={t.childPoint} onChange={e=>t.setChildPoint(e.target.value)}>
+          {t.root.map(p=><option key={p.pointId} value={p.pointId}>{p.pointId}</option>)}
+        </select>
+      </label>
+      <Slider label="新件默认转角" value={t.angle} min={-180} max={180} step={1} unit="°" change={t.setAngle}/>
+      <Toggle label="翻转朝向" value={t.flip} change={t.setFlip}/>
+      {active && <div ref={sliderRef} className="rounded bg-swiss-cobaltSoft px-1.5">
+        <Slider label={active.id+' 独立转角'} value={active.pivotAngleDeg} min={-180} max={180} step={1} unit="°"
+          change={pivotAngleDeg=>patch({hingedUnits:units.map(u=>u===active?{...u,pivotAngleDeg}:u)})}/>
+      </div>}
+      {units.map(u=><div key={u.id} className="flex items-center gap-1">
+        <button className={pill+'flex-1 text-left '+(active===u?selected:idle)} onClick={()=>t.select(u.id)}>
+          {u.id} → {u.parentId} ({u.parentPointId} ↔ {u.childPointId}) · {u.pivotAngleDeg}°{u.flip?' · 翻转':''}
+        </button>
+        <button className="px-1.5 text-sm hover:text-red-600" title="移除该片及所挂子片" aria-label={'删除'+u.id+'及子片'}
+          onClick={()=>patch({hingedUnits:units.filter(v=>v!==u)})}>×</button>
+      </div>)}
+    </div>}
+    <div className="rounded border border-amber-200 bg-amber-50/70 p-2 text-[10px] leading-relaxed text-amber-950">
+      <strong className="block text-[11px]">活动铆钉制作要点</strong>
+      不要把普通抽芯铆钉彻底拉死。建议用空心鸡眼铆钉、阶梯轴铆钉或子母螺钉，配尼龙薄垫片。连接孔已避开切缝，孔径比轴径大 0.2～0.3 mm 可作为试样起点。默认 Ø3.2 mm 孔配 Ø3 mm 轴。
+      预览只检查孔心对齐，先试切两片确认孔轴方向、间隙和板间干涉。
+    </div>
+  </div>;
+}
+
+function KerfBendControls(props:KerfControlProps) {
+  const {state,output,onPatchState,kerfTools} = props;
   const { kerfBend, material } = state;
   const slider = slidersFor(kerfBend, update => onPatchState({ kerfBend: update }));
   const activePreset = KERF_PATTERN_PRESETS.find(p => p.id === kerfBend.pattern) ?? KERF_PATTERN_PRESETS[0];
@@ -651,10 +734,27 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
   const fileInputRef = useRef<HTMLInputElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [importError, setImportError] = useState<string | null>(null);
-  const [dragState, setDragState] = useState<{ idx: number; mode: 'move' | 'rotate' } | null>(null);
+  const [pinMode,setPinMode] = useState(false);
+  const [dragState, setDragState] = useState<{ idx: number; mode: 'move' | 'rotate' | 'pin' } | null>(null);
+  if (kerfBend.assemblyMode === 'hinge') return <KerfAssemblyControls {...props}/>;
 
   const sheet = resolveKerfSheetOutline(kerfBend);
   const resolvedZones = resolveKerfZones(kerfBend, sheet);
+  const pins = resolveKerfConnectionPoints2D(kerfBend,sheet);
+  const normalized = pins.map(p=>({...p,x:p.x/sheet.width,y:p.y/sheet.height}));
+  function setPin(pt:Point2D,idx:number) {
+    if (idx>=8) return;
+    const next = [...normalized];
+    let n=1;
+    while (next.some(p=>p.id==='J'+n)) n++;
+    const pin = {...(next[idx] ?? {id:'J'+n}),x:pt.x/sheet.width,y:pt.y/sheet.height};
+    // Resolve the dragged site last so its neighbours always stay fixed.
+    const fixed = next.filter((_,i)=>i!==idx);
+    const moved = resolveKerfConnectionPoints2D({...kerfBend,connectionPoints:[...fixed,pin]},sheet).find(p=>p.id===pin.id);
+    if (!moved) return;
+    next[idx] = {...moved,x:moved.x/sheet.width,y:moved.y/sheet.height};
+    kerfTools.update({connectionPoints:next});
+  }
   const hasOverflow = output.nestedLayout.overflowParts.length > 0;
 
   function patchZone(idx: number, update: Partial<KerfBendZone>) {
@@ -757,6 +857,7 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
     const pt = clientToBoard(e.clientX, e.clientY);
     if (!pt) return;
     const { idx, mode } = dragState;
+    if (mode === 'pin') return setPin(pt,idx);
     if (mode === 'move') {
       const cx = Math.max(0.05, Math.min(0.95, pt.x / Math.max(1, sheet.width)));
       const cy = Math.max(0.05, Math.min(0.95, pt.y / Math.max(1, sheet.height)));
@@ -784,6 +885,7 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
   }
 
   return <>
+    <div className="mb-2"><KerfStage hinge={false} tools={kerfTools}/></div>
     {/* 1. Flat Sheet Outline & SVG/DXF Vector Import */}
     <fieldset className="mb-2">
       <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">平面板材轮廓 / 导入矢量</legend>
@@ -881,6 +983,11 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
         ))}
       </div>
 
+      <div className="mb-1.5 grid grid-cols-2 gap-1">
+        <button className={pill+(!pinMode?selected:idle)} aria-pressed={!pinMode} onClick={()=>setPinMode(false)}>编辑切缝区</button>
+        <button className={pill+(pinMode?'border-emerald-500 bg-emerald-50 text-emerald-800':idle)}
+          aria-pressed={pinMode} onClick={()=>setPinMode(true)}>放置连接点 ({pins.length})</button>
+      </div>
       {/* Interactive 2D SVG Pad */}
       <svg
         ref={svgRef}
@@ -888,6 +995,15 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
         aria-label="切缝位置与方向交互预览板"
         viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
         className="mb-1.5 block h-36 w-full touch-none select-none rounded border border-swiss-line/80 bg-[#FAFAF8]"
+        style={{cursor:pinMode?'crosshair':'default'}}
+        onPointerDown={e=>{
+          if (!pinMode || pins.length>=8) return;
+          const pt = clientToBoard(e.clientX,e.clientY);
+          if (!pt || !pointInSheet(pt,sheet.outerLoop,sheet.holes)) return;
+          setPin(pt,pins.length);
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setDragState({idx:pins.length,mode:'pin'});
+        }}
         onPointerMove={handlePadPointerMove}
         onPointerUp={handlePadPointerUp}
         onPointerCancel={handlePadPointerUp}
@@ -970,7 +1086,7 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
           </g>
 
           {/* Draggable handles for every zone */}
-          {resolvedZones.map((rz, idx) => {
+          {!pinMode && resolvedZones.map((rz, idx) => {
             const isAct = idx === safeIdx;
             const rotX = rz.center.x + rz.v.x * handleLen;
             const rotY = rz.center.y + rz.v.y * handleLen;
@@ -1031,10 +1147,45 @@ function KerfBendControls({ state, output, onPatchState }: Pick<LeftControlRackP
             );
           })}
         </g>
+        {pins.map((p,idx)=>{
+          const right = p.x>sheet.width*.5;
+          return <g key={p.id} transform={`translate(${p.x} ${sheet.height-p.y})`}
+            style={{cursor:'grab',pointerEvents:pinMode?'auto':'none'}}
+            onPointerDown={e=>{
+              e.stopPropagation();
+              svgRef.current?.setPointerCapture(e.pointerId);
+              setDragState({idx,mode:'pin'});
+            }}>
+            <circle r={dotR*1.35} fill="transparent"/>
+            <circle r={dotR*.83} fill="white" stroke="#059669" strokeWidth={dotR*.32}/>
+            <circle r={dotR*.23} fill="#059669"/>
+            <text x={(right?-1:1)*dotR*1.2} y={dotR*.5} textAnchor={right?'end':'start'}
+              fontSize={dotR*1.75} fontWeight="bold" fill="#047857" stroke="white" strokeWidth={dotR*.36} paintOrder="stroke">{p.id}</text>
+          </g>;
+        })}
       </svg>
       <p className="mb-1.5 text-[9.5px] leading-snug text-swiss-muted">
-        拖动<span className="font-semibold text-swiss-cobalt">蓝点</span>调切缝位置，拖动<span className="font-semibold text-orange-600">橙点</span>旋转切缝方向；弯折方向始终垂直于切缝。
+        {pinMode ? '点板内放置，拖绿环移动。最多 8 孔，自动避让边界和内孔。' : '拖蓝点移动切缝区，拖橙点调整方向。弯折方向垂直于切缝。'}
       </p>
+      <div className="mb-2 space-y-1.5 rounded border border-emerald-200 bg-emerald-50/50 p-1.5">
+        <strong className="text-[11px] text-emerald-800">连接点设置 · 铆钉铰接</strong>
+        <div className="flex flex-wrap gap-1">
+          {([['corners4','四角铰接'],['ends2','左右对点'],['tri3','三角三点']] as const).map(([type,name])=>
+            <button key={type} className={pill+'!px-1 '+idle} onClick={()=>{
+              setPinMode(true);
+              kerfTools.update({connectionPoints:defaultKerfConnectionPoints(type,sheet,kerfBend.edgeMarginMm,kerfBend.rivetHoleMm)});
+            }}>{name}</button>)}
+          <button className={pill+'!px-1 '+idle} onClick={()=>kerfTools.update({connectionPoints:[]})}>清空</button>
+        </div>
+        {!!pins.length && <div className="flex flex-wrap gap-1">{pins.map((p,i)=><button key={p.id} aria-label={'删除连接点'+p.id}
+          className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
+          onClick={()=>kerfTools.update({connectionPoints:normalized.filter((_,j)=>i!==j)})}>{p.id} ×</button>)}</div>}
+        {output.kerfAssembly?.warning && <p className="text-[10px] text-amber-800">{output.kerfAssembly.warning}</p>}
+        <Slider label="连接孔径" value={kerfBend.rivetHoleMm ?? 3.2} min={1.8} max={6} step={.1} unit=" mm"
+          change={rivetHoleMm=>kerfTools.update({rivetHoleMm})}/>
+        <button className="w-full rounded bg-swiss-cobalt py-1.5 text-[11px] font-semibold text-white"
+          onClick={()=>kerfTools.stage(true)}>进入 ② 铰接成型与自由转动 →</button>
+      </div>
 
       {/* Sliders for active zone */}
       <Slider label="弯曲程度" value={Math.round(kerfBend.bendProgress * 100)} min={0} max={100} step={1} unit="%"
@@ -1167,7 +1318,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
       {module === 'origami' && <OrigamiControls {...props} />}
       {module === 'pullCut' && <PullCutControls state={state} onPatchState={onPatchState}/>}
-      {module === 'kerfBend' && <KerfBendControls state={state} output={props.output} onPatchState={onPatchState}/>}
+      {module === 'kerfBend' && <KerfBendControls {...props}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}
         <div className="mb-2 grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1" role="group" aria-label="自锁工作阶段">

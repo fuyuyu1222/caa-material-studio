@@ -7,6 +7,7 @@ import {
 } from './ai/deepseek';
 import { BlueprintModal } from './components/BlueprintModal';
 import { DeepSeekModal } from './components/DeepSeekModal';
+import { useKerfTools } from './components/KerfStage';
 import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
 import { TopInstrumentBar } from './components/TopInstrumentBar';
@@ -155,7 +156,22 @@ export default function App() {
     setViewport((v) => (v.assemblyStep > maxStep ? { ...v, assemblyStep: 0 } : v));
   }, [output.assemblySteps.length]);
 
+  const animateKerf = useCallback((pivotMotionDeg:number) => {
+    setDesignState(prev => prev.module === 'kerfBend' && prev.kerfBend.assemblyMode === 'hinge'
+      && prev.kerfBend.pivotMotionDeg !== pivotMotionDeg ? {...prev,kerfBend:{...prev.kerfBend,pivotMotionDeg}} : prev);
+  },[]);
+  const kerfTools = useKerfTools(designState.kerfBend,output.kerfAssembly,
+    kerfBend=>handlePatchState({kerfBend}),animateKerf);
+  const {setPlaying} = kerfTools;
+  useEffect(()=>{
+    if (activePhase !== 'phase1' || output.kerfAssembly?.mode !== 'hinge' || blueprintOpen) setPlaying(false);
+  },[activePhase,output.kerfAssembly?.mode,blueprintOpen,setPlaying]);
+
   const handlePatchState = useCallback((patch: DeepPartial<DesignState>) => {
+    if (patch.kerfBend?.pivotMotionDeg !== undefined || patch.kerfBend?.assemblyMode || patch.module) setPlaying(false);
+    if (patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout) {
+      setViewport(v=>({...v,assemblyStep:0,explodedFactor:0}));
+    }
     setDesignState((prev) => {
       const next = applyDesignPatch(prev, patch);
       if (
@@ -167,7 +183,7 @@ export default function App() {
           patch.origami?.pattern !== undefined ||
           patch.origami?.sourceMode !== undefined ||
           (patch.origami && 'customPattern' in patch.origami) ||
-          patch.kerfBend?.pattern !== undefined ||
+          patch.kerfBend !== undefined ||
           patch.pullCut?.pattern !== undefined || patch.pullCut?.sourceMode !== undefined ||
           patch.pullCut?.customPattern !== undefined ||
           patch.material?.id !== undefined ||
@@ -197,6 +213,12 @@ export default function App() {
         }
         if (next.module === 'pullCut') return { ...next, title: matName+' · '+pullCutName(next.pullCut) };
         if (next.module === 'kerfBend') {
+          const k = next.kerfBend;
+          if (k.assemblyMode === 'hinge') {
+            const count = k.hingeLayout==='customSnap' ? 1+(k.hingedUnits?.length ?? 0)
+              : k.hingeLayout==='chain' || k.hingeLayout==='ring' ? k.chainCount ?? 5 : (k.gridRows ?? 2)*(k.gridCols ?? 3);
+            return {...next,title:matName+' · 铰接弯板 ('+count+'片)'};
+          }
           const kPattern = KERF_PATTERN_PRESETS.find(p => p.id === next.kerfBend.pattern);
           return { ...next, title: `${matName} · ${kPattern?.nameZh ?? next.kerfBend.pattern}弯板` };
         }
@@ -238,6 +260,7 @@ export default function App() {
 
   const handleSelectRecipe = useCallback(
     (recipe: DesignState) => {
+      setPlaying(false);
       setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(recipe))));
       setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
       showToast(`已载入案例：${recipe.title}`);
@@ -353,6 +376,7 @@ export default function App() {
 
   const handleRestoreSnapshot = useCallback(
     (snapshot: DesignSnapshot) => {
+      setPlaying(false);
       setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(snapshot.state))));
       setViewport((v) => ({ ...v, assemblyStep: 0 }));
       showToast(`已恢复快照：${snapshot.name}`);
@@ -446,6 +470,7 @@ export default function App() {
       {activePhase === 'phase1' ? (
         <main className="flex min-h-0 flex-1 overflow-hidden">
           <LeftControlRack
+            kerfTools={kerfTools}
             origamiSnapOptions={origamiSnapOptions}
             onChangeOrigamiSnapOptions={setOrigamiSnapOptions}
             state={designState}
@@ -460,6 +485,7 @@ export default function App() {
 
           <section className="relative flex min-w-0 flex-1 overflow-hidden bg-[#F7F7F5]">
             <Viewport3D
+              kerfTools={kerfTools}
               origamiSnapOptions={origamiSnapOptions}
               onChangeOrigamiSnapOptions={setOrigamiSnapOptions}
               state={designState}

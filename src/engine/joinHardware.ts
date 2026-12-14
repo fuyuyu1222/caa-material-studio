@@ -1,4 +1,5 @@
-import { BoxGeometry, CylinderGeometry, Matrix4, Quaternion, Vector3 } from 'three';
+import type { KerfPivotPin3D, Part3DMeshData } from '../types/design';
+import { BufferGeometry, BufferAttribute, BoxGeometry, CylinderGeometry, Matrix4, Quaternion, Vector3 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { fastenerMaterials } from '../data/hardwareMaterial';
 import { meshPart } from './geometry';
@@ -70,4 +71,38 @@ export function seamHardware(id: string, step: number, mode: Fastener, a: SeamAn
     return part('-' + k, [block(clipW, jaw, 2*half+2*jaw, rim, 0),
       block(clipW, depth, jaw, rim-depth/2, half+jaw/2), block(clipW, depth, jaw, rim-depth/2, -half-jaw/2)]);
   });
+}
+
+// Transform a single indexed cylinder template into a batched set of axles
+// and flanges. No per-pin materials, draw calls or intermediate geometries.
+const cylinder = new CylinderGeometry(1,1,1,16);
+export function pivotHardware(pins: KerfPivotPin3D[], lengths:number[], diameter:number, step:number): Part3DMeshData {
+  const {position,normal} = cylinder.attributes;
+  const indices = cylinder.index!;
+  const xyz = new Float32Array(pins.length*9*position.count), normals = new Float32Array(xyz.length);
+  const index = new Uint16Array(pins.length*3*indices.count);
+  const up = new Vector3(0,1,0), v = new Vector3(), center = new Vector3();
+  let piece = 0;
+  pins.forEach((pin,i)=>{
+    const axis = new Vector3(...pin.axis), q = new Quaternion().setFromUnitVectors(up,axis);
+    const cap = Math.max(.55,diameter*.24);
+    function rod(radius:number,height:number,distance:number) {
+      center.fromArray(pin.position).addScaledVector(axis,distance);
+      const start = piece*position.count;
+      for (let k=0;k<position.count;k++) {
+        v.set(position.getX(k)*radius,position.getY(k)*height,position.getZ(k)*radius)
+          .applyQuaternion(q).add(center).toArray(xyz,(start+k)*3);
+        v.fromBufferAttribute(normal,k).applyQuaternion(q).toArray(normals,(start+k)*3);
+      }
+      for (let k=0;k<indices.count;k++) index[piece*indices.count+k] = start+indices.getX(k);
+      piece++;
+    }
+    rod((diameter-.2)/2,lengths[i],0);
+    for (const sign of [-1,1]) rod(diameter*.94,cap,sign*(lengths[i]+cap)/2);
+  });
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position',new BufferAttribute(xyz,3));
+  geometry.setAttribute('normal',new BufferAttribute(normals,3));
+  geometry.setIndex(new BufferAttribute(index,1));
+  return {...meshPart('KB-RIVETS','RIVET',step,geometry),hardwareKind:'metal',accentTint:'#A4B2C2'};
 }

@@ -1,9 +1,11 @@
 /// <reference types="vite/client" />
+import { resolveKerfSheetOutline } from '../engine/kerfBend';
+import { defaultKerfConnectionPoints, effectiveKerfPoints, validKerfTree } from '../engine/kerfHinge';
 import { buildOrigamiAssembly } from '../engine/origami';
 import { findNextSnapAttachment } from '../engine/origamiModular';
 import { normalizeOrigamiPattern } from '../engine/origamiImport';
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS, pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
   ImportedPullCut2D, PullCutConfig, ImportedOrigami2D, ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
@@ -60,6 +62,9 @@ const rules: Record<string, Rule> = {
   'origami.hingeMode': ORIGAMI_HINGE_PRESETS.map(p => p.id),
   cols: [2, 48, true], rows: [1, 24, true], sheetWidth: [20, 3000], sheetHeight: [20, 3000],
   pleatAngle: [45, 135], curvature: [0, 1], fingerTeeth: [3, 7, true], 'origami.kerfTolerance': [-0.2, 0.5],
+  'kerfBend.assemblyMode': ['single','hinge'],
+  'kerfBend.hingeLayout': KERF_HINGE_LAYOUT_PRESETS.map(p=>p.id),
+  rivetHoleMm:[1.8,6], gridRows:[2,4,true], gridCols:[2,4,true], chainCount:[2,10,true], pivotMotionDeg:[-65,65],
   'kerfBend.pattern': KERF_PATTERN_PRESETS.map(p => p.id),
   'kerfBend.sheetShape': ['rect', 'rounded', 'arch', 'custom'],
   'kerfBend.sheetWidth': [100, 560],
@@ -205,7 +210,8 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
   const result: Record<string, unknown> = {};
   const mobius = surfaceType === 'mobius';
   const fields = section === 'origami' ? {...shape,assemblyMode:'single',connectorKind:'face',
-    surfaceCols:6,surfaceRows:3,surfaceUnitScale:1} : shape;
+    surfaceCols:6,surfaceRows:3,surfaceUnitScale:1} : section === 'kerfBend' ? {...shape,assemblyMode:'single',hingeLayout:'staggeredGrid',
+      rivetHoleMm:3.2,gridRows:2,gridCols:3,chainCount:5,pivotMotionDeg:24} : shape;
   for (const [key, example] of Object.entries(fields)) {
     const value = data[key];
     if (value == null) continue;
@@ -272,6 +278,25 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
     const pattern=cleanPullPattern(data.customPattern);
     if (pattern) result.customPattern=pattern;
   }
+  if (section === 'kerfBend') {
+    const ids = new Set<string>();
+    const pinId = (v:unknown): v is string => typeof v === 'string' && /^J[1-8]$/.test(v);
+    const unitId = (v:unknown): v is string => typeof v === 'string' && /^KB(?:[1-9]|1[0-6])$/.test(v);
+    if (Array.isArray(data.connectionPoints)) result.connectionPoints = data.connectionPoints.flatMap(item=>{
+      const {id,x,y,label} = record(item);
+      if (!pinId(id) || ids.has(id) || typeof x !== 'number' || typeof y !== 'number' ||
+          !Number.isFinite(x) || !Number.isFinite(y)) return [];
+      ids.add(id);
+      return [{id,x:Math.max(.04,Math.min(.96,x)),y:Math.max(.04,Math.min(.96,y)),
+        ...(typeof label==='string' && {label:label.slice(0,32)})}];
+    });
+    if (Array.isArray(data.hingedUnits)) result.hingedUnits = data.hingedUnits.flatMap(item=>{
+      const {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip} = record(item);
+      if (!unitId(id) || !unitId(parentId) || !pinId(parentPointId) || !pinId(childPointId)) return [];
+      return [{id,parentId,parentPointId,childPointId,pivotAngleDeg:typeof pivotAngleDeg==='number' && Number.isFinite(pivotAngleDeg)
+        ? Math.max(-180,Math.min(180,pivotAngleDeg)) : 0, ...(typeof flip==='boolean' && {flip})}];
+    }).slice(0,15);
+  }
   if (section === 'kerfBend' && data.customVector != null) {
     const vec = cleanImportedVector(data.customVector);
     if (vec) result.customVector = vec;
@@ -329,6 +354,12 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
   if (valid.origami.sourceMode === 'custom' && patch.origami?.pattern && !patch.origami.sourceMode && !patch.origami.customPattern)
     next.origami.sourceMode = 'preset';
   if (patch.pullCut?.pattern && !patch.pullCut.sourceMode) next.pullCut.sourceMode='preset';
+  const k = next.kerfBend;
+  if (k.assemblyMode === 'hinge') {
+    k.connectionPoints = effectiveKerfPoints(k,resolveKerfSheetOutline(k));
+    if (k.hingeLayout === 'ring') k.chainCount = Math.max(3,k.chainCount ?? 5);
+  }
+  if (k.hingedUnits) k.hingedUnits = validKerfTree(k.hingedUnits,k.connectionPoints ?? []);
   next.origami.fingerTeeth |= 1;
   next.selfLock.joinMode = resolveSelfLockJoinMode(next.selfLock.pattern, next.selfLock.joinMode);
   return next;
@@ -347,7 +378,7 @@ const materialWords: [RegExp, MaterialId][] = [
 ];
 const baffleWords = /错位|叠鳞|人字插接|鳞片|鱼鳞|瓦片|斜插|shingle|scale|staggered|baffle/i;
 const waveTenonWords = /波浪穿插|波浪编织|编织穿榫|龙骨穿榫|wave[\s-]*weave|波浪|穿榫|榫卯|腰圆|wave[\s-]*tenon|mortise/i;
-const kerfModuleWords = /切缝弯板|切缝弯木|弯板|弯木|晶格铰链|活页铰链|活页木|kerf[\s-]*bend|lattice[\s-]*hinge|living[\s-]*hinge/i;
+const kerfModuleWords = /四角连接点|铰接网|铰接链|铰接折扇链|辐射环|铰接方案|逐个点选铰接|切缝弯板|切缝弯木|弯板|弯木|晶格铰链|活页铰链|活页木|kerf[\s-]*bend|lattice[\s-]*hinge|living[\s-]*hinge/i;
 const kerfExplicitPatternWords: [RegExp, KerfPattern][] = [
   [/直线切缝|直线晶格|straight[\s-]*lattice/i, 'straight'],
   [/波浪切缝|波浪晶格|wave[\s-]*lattice/i, 'wave'],
@@ -519,11 +550,11 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const kind = /连接面|面连接/.test(prompt) ? 'face' : /连接点|点连接/.test(prompt) ? 'point' : undefined;
   const wantsSurface = Boolean(type || /曲面|自动生成形态/.test(prompt));
   const modular = snap || single || Boolean(kind) || wantsSurface && /折纸/.test(prompt) && !origami;
-  const module = modular || fold ? 'origami'
+  const module = explicitKerfModule || (state.module==='kerfBend' && kind && !/折纸/.test(prompt)) ? 'kerfBend'
+    : modular || fold ? 'origami'
     : origami ? 'selfLock'
       : hingeMode ? 'origami'
-        : explicitKerfModule ? 'kerfBend'
-          : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
+        : moduleWords.find(([re]) => re.test(structurePrompt))?.[1];
   if (module) { patch.module = module; edits.push(moduleNames[module]); }
   if (module === 'origami') {
     const preset = ORIGAMI_PATTERN_PRESETS.find(p => p.id === fold);
@@ -594,6 +625,25 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     } else if (/矩形板|方板/i.test(prompt)) {
       patch.kerfBend = { ...patch.kerfBend, sheetShape: 'rect' };
       edits.push('矩形板');
+    }
+
+    const k = {...state.kerfBend,...patch.kerfBend,zones:state.kerfBend.zones};
+    if (/四角连接点|加连接点/.test(prompt)) {
+      patch.kerfBend = {...patch.kerfBend,assemblyMode:'single',
+        connectionPoints:defaultKerfConnectionPoints('corners4',resolveKerfSheetOutline(k),k.edgeMarginMm,k.rivetHoleMm)};
+      edits.push('四角连接点');
+    }
+    const layout = /辐射环/.test(prompt) ? 'ring' : /铰接(折扇)?链/.test(prompt) ? 'chain'
+      : /逐个点选铰接/.test(prompt) ? 'customSnap' : /铰接网|铰接弯板/.test(prompt) ? 'staggeredGrid' : undefined;
+    if (layout) {
+      patch.kerfBend = {...patch.kerfBend,assemblyMode:'hinge',hingeLayout:layout};
+      edits.push(KERF_HINGE_LAYOUT_PRESETS.find(p=>p.id===layout)!.nameZh);
+    }
+    if (/转大一点|反向转动/.test(prompt)) {
+      const current = k.pivotMotionDeg ?? 24;
+      const pivotMotionDeg = /反向/.test(prompt) ? -(current || 24) : Math.sign(current || 1)*Math.min(65,Math.abs(current)+10);
+      patch.kerfBend = {...patch.kerfBend,assemblyMode:'hinge',pivotMotionDeg};
+      edits.push('自由转动 '+pivotMotionDeg+'°');
     }
 
     let zones: KerfBendZone[] | undefined;
@@ -747,6 +797,11 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     craftAdvice.push('切缝弯板支持导入 SVG / DXF 平面轮廓，拖动左侧蓝点调位置、橙点调切缝方向；木纹尽量与切缝平行。');
   } else if (reinforce) craftAdvice.push('改动后再看看底部支撑是否稳定，也可以直接在 3D 画面里拖圆点调形。');
   else if (stability.craftWarnings[0]) craftAdvice.push(stability.craftWarnings[0]);
+  if (active === 'kerfBend' && comparison.test(prompt) && /铰接|转动|铆钉/.test(prompt)) {
+    return {reply:'选择一种铰接方式，拖动自由转动角观察开合。',craftAdvice,engineSource:'local',
+      variants:KERF_HINGE_LAYOUT_PRESETS.slice(0,3).map(p=>({name:p.nameZh,tagline:p.noteZh,
+        patch:{...safe,module:'kerfBend',kerfBend:{...safe.kerfBend,assemblyMode:'hinge',hingeLayout:p.id}}}))};
+  }
   if (active === 'origami' && comparison.test(prompt) && !snap) {
     const names = {mobius:'莫比乌斯折纸环',torus:'拱门折纸亭',saddle:'双曲马鞍折纸壳'};
     const taglines = {mobius:'沿扭转带排列，绕一圈后连接对侧边缘。',torus:'沿拱轴逐排拼接，围合拱门截面。',saddle:'沿两个方向铺排，形成双曲折纸壳。'};
@@ -764,7 +819,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     reply: active === 'origami'
       ? `当前使用${summary || '折纸成型'}。可拖动「折叠进度」查看展开和折叠效果。`
       : active === 'kerfBend'
-        ? `当前使用${summary || '切缝弯板'}。可在左侧导入 SVG / DXF 图形，手动拖动切缝位置与方向，并拖动「弯曲程度」查看自动弯折效果。`
+        ? `当前使用${summary || '切缝弯板'}。在单板上放置连接点，进入铰接成型后可拖动「自由转动角」或播放演示。`
         : edits.length
           ? `已切换为${summary}。你也可以在 3D 画面里直接拖圆点微调形状。`
           : `当前使用${moduleNames[active]}。${stability.verdictZh} 想换一种结构，还是直接拖圆点调形？`,
@@ -772,7 +827,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切缝弯板（kerfBend）是独立整板模式，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

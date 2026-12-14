@@ -1,4 +1,6 @@
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/design';
+import { KerfStage } from './KerfStage';
+import { KerfHingeOverlay } from './KerfHingeOverlay';
 import { OrigamiAssemblyOverlay } from './OrigamiAssemblyOverlay';
 import { OrigamiModeSwitch } from './OrigamiModeSwitch';
 import { hardwareMaterial } from '../data/hardwareMaterial';
@@ -8,7 +10,7 @@ import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitContro
 import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
 import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
-import { pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS } from '../data/presets';
+import { pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS } from '../data/presets';
 import type {
   OrigamiCrease3D,
   KerfCutSegment3D,
@@ -221,7 +223,8 @@ function StudioPart({
 
   return <group ref={group}>
     {creases && creases.length > 0 && <CreaseOverlay creases={creases}/>}
-    {kerfCuts && kerfCuts.length > 0 && <KerfCutOverlay segments={kerfCuts} material={material} opacity={future || isDimmedByTier ? 0.18 : 0.92} />}
+    {kerfCuts && kerfCuts.length > 0 && <group matrixAutoUpdate={false} matrix={part.kerfPose?.matrix}>
+      <KerfCutOverlay segments={kerfCuts} material={material} opacity={future || isDimmedByTier ? 0.18 : 0.92} /></group>}
     <mesh geometry={part.geometry}>
       <meshStandardMaterial color={tint} metalness={metalness}
         roughness={roughness} side={DoubleSide} opacity={alpha}
@@ -772,6 +775,7 @@ export function Viewport3D({
   onChangeViewport,
   onUpdateControlPoint,
   onResetControlPoints,
+  kerfTools,
 }: Viewport3DProps) {
   const [preset, setPreset] = useState<{ name: CameraPreset; seq: number }>({ name: 'ISO', seq: 0 });
   const [expanded, setExpanded] = useState(false);
@@ -792,6 +796,27 @@ export function Viewport3D({
   const isPullCut = state.module === 'pullCut';
   const pc = state.pullCut;
   const isKerfBend = state.module === 'kerfBend';
+  const kerf = output.kerfAssembly, hinged = kerf?.mode === 'hinge';
+  const {playing,animate} = kerfTools;
+  const angleRef = useRef(24);
+  angleRef.current = kerf?.pivotMotionDeg ?? 24;
+  useEffect(()=>{
+    if (!playing || !hinged) return;
+    const grid = kerf?.layout === 'staggeredGrid';
+    const mid = grid ? 25 : 0, amplitude = grid ? 27 : 55;
+    const phase = Math.asin(MathUtils.clamp((angleRef.current-mid)/amplitude,-1,1));
+    const start = performance.now();
+    let frame = 0, last = -Infinity;
+    function tick(now:number) {
+      if (now-last >= 32) {
+        last = now;
+        animate(Math.round(mid+amplitude*Math.sin(phase+(now-start)*.001)));
+      }
+      frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+    return ()=>cancelAnimationFrame(frame);
+  },[playing,hinged,kerf?.layout,animate]);
   const isOrigamiSurface = isOrigami && state.origami.assemblyMode === 'surface';
   const isOrigamiSnap = isOrigami && state.origami.assemblyMode === 'snap';
   const isOrigamiSingle = isOrigami && !isOrigamiSurface && !isOrigamiSnap;
@@ -848,7 +873,7 @@ export function Viewport3D({
     ? `origami:${isOrigamiSurface ? `surface:${state.surface.type}` : isOrigamiSnap ? 'snap' : 'single'}:${importedPattern?.name ?? state.origami.pattern}`
     : isPullCut ? `pullCut:${pc.sourceMode}:${pc.pattern}:${pc.customPattern?.name ?? ''}`
     : isKerfBend
-      ? `kerfBend:${state.kerfBend.sheetShape}:${state.kerfBend.customVector?.name ?? ''}`
+      ? `kerfBend:${kerf?.mode}:${kerf?.layout}:${kerf?.unitCount}:${state.kerfBend.sheetShape}:${state.kerfBend.customVector?.name ?? ''}`
       : `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
 
   const rail = [
@@ -890,7 +915,7 @@ export function Viewport3D({
           part={part}
           creases={creasesByPart.size ? creasesByPart.get(part.id)
             : isOrigamiSingle && activeHinge === 'scoreCrease' ? output.origamiCreases3D : undefined}
-          kerfCuts={isKerfBend ? output.kerfCuts3D?.[part.id] : undefined}
+          kerfCuts={part.kerfPose?.segments}
           index={idx}
           step={isPullCut || (isOrigamiSingle && activeHinge === 'scoreCrease') ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
           material={MATERIAL_PRESETS[state.material.id]}
@@ -898,6 +923,8 @@ export function Viewport3D({
           activeTier={activeTier}
         />
       ))}
+      {kerf && !viewport.explodedFactor && !step &&
+        <KerfHingeOverlay assembly={kerf} tools={kerfTools} extent={Math.max(bbW,bbH,bbD)}/>}
       {isOrigami && assembly && <OrigamiAssemblyOverlay key={assembly.mode + assembly.connectorKind} assembly={assembly} config={state.origami}
         radius={Math.max(2.2, Math.min(5.5, Math.max(...stability.boundingBoxMm) * 0.018))}
         thickness={state.material.thickness} origamiSnapOptions={origamiSnapOptions} onPatchState={onPatchState} />}
@@ -920,6 +947,9 @@ export function Viewport3D({
 
     {isOrigami && <div className={panel + ' absolute left-3 top-3 p-1 shadow-sm'}>
       <OrigamiModeSwitch variant="toolbar" mode={state.origami.assemblyMode} change={assemblyMode => onPatchState({ origami: { assemblyMode } })} />
+    </div>}
+    {isKerfBend && <div className="absolute left-3 top-3">
+      <KerfStage hinge={hinged} tools={kerfTools}/>
     </div>}
     {/* Top-left quick stage switcher when in Self-Lock mode */}
     {isSelfLock && (
@@ -945,7 +975,7 @@ export function Viewport3D({
       </button>)}
     </div>
 
-    <div className={'absolute right-3 flex ' + (isOrigami ? 'top-14 flex-col items-end gap-1 min-[1340px]:top-3' : 'top-3 items-center gap-2')}>
+    <div className={'absolute right-3 flex ' + (isOrigami || isKerfBend ? 'top-14 flex-col items-end gap-1 min-[1340px]:top-3' : 'top-3 items-center gap-2')}>
       {(isOrigamiSingle || isOrigamiSnap) && assembly && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
         {isOrigamiSnap ? `点击高亮空端口吸附新模块（${assembly.unitCount}/24）`
           : `点击 3D ${assembly.connectorKind === 'point' ? '顶点' : '面片'}设置连接${kindLabel}`}
@@ -1029,6 +1059,16 @@ export function Viewport3D({
               {isPullCut ? Math.round(pc.pullProgress*100)+'%' : isOrigami ? Math.round(state.origami.foldProgress * 100) + '%' : isKerfBend ? Math.round(state.kerfBend.bendProgress * 100) + '%' : Math.round(state.surface.scale) + ' mm'}
             </span>
           </label>
+          {hinged && <>
+            <label className="flex shrink-0 items-center gap-1.5 border-l border-swiss-line pl-2 font-semibold">
+              转动
+              <input type="range" className="swiss-slider !w-20" aria-label="转动" min={-65} max={65}
+                value={kerf.pivotMotionDeg} onChange={e=>kerfTools.update({pivotMotionDeg:e.currentTarget.valueAsNumber})}/>
+              <span className="w-7 text-right font-mono text-swiss-cobalt">{kerf.pivotMotionDeg}°</span>
+            </label>
+            <button className="rounded bg-swiss-cobalt px-2 py-1 font-semibold text-white" aria-pressed={playing}
+              onClick={()=>kerfTools.setPlaying(!playing)}>{playing?'⏸ 暂停':'▶ 演示'}</button>
+          </>}
           {(isSelfLock || isOrigami || isKerfBend || isPullCut) && (
             <label className="flex shrink-0 items-center gap-1.5 border-l border-swiss-line pl-2">
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
@@ -1091,8 +1131,14 @@ export function Viewport3D({
                   : pc.customPattern?.ringEstimate && <span>约 {pc.customPattern.ringEstimate} 圈</span>}
                 <span>{output.parts2D[0]?.cutPaths?.length ?? 0} 条缝 · 提拉 {(pc.pullProgress*pc.pullHeight).toFixed(1)} mm</span>
               </>}
-              {isKerfBend && <><strong>{KERF_PATTERN_PRESETS.find(p => p.id === state.kerfBend.pattern)?.nameZh}</strong>
+              {hinged && <>
+                <strong>{KERF_HINGE_LAYOUT_PRESETS.find(p=>p.id===kerf.layout)?.nameZh}</strong>
+                <span>{kerf.unitCount} 片 · {kerf.pinCount} 个铆钉铰点 · 转角 {kerf.pivotMotionDeg}°</span>
+                <span className="font-mono">最大孔心偏差 {kerf.maxGapMm.toFixed(3)} mm</span>
+              </>}
+              {isKerfBend && !hinged && <><strong>{KERF_PATTERN_PRESETS.find(p => p.id === state.kerfBend.pattern)?.nameZh}</strong>
                 <span>{Math.max(1, state.kerfBend.zones.length)} 处切缝</span>
+                {!!kerf?.anchors.length && <span>{kerf.anchors.length} 个连接点</span>}
                 {output.kerfPhysics && <span className="font-mono text-swiss-muted">R≥{Math.round(output.kerfPhysics.achievableRadiusMm)}mm</span>}</>}
               <strong>{stability.verdictZh}</strong>
               <span className="font-mono">约 {stability.estimatedWeightGrams.toFixed(1)} g</span>

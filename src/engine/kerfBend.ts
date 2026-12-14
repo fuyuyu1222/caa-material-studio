@@ -6,11 +6,10 @@ import type {
   KerfCutSegment3D,
   KerfPattern,
   KerfPhysicsMetrics,
-  LaserPart2D,
-  Part3DMeshData,
   Point2D,
 } from '../types/design';
 import { bounded, meshPart, newLaserPart, normalizePart, signedArea, thickenSheet } from './geometry';
+import { assembleKerf, distToLoops, holeDiameter, pointInSheet, pointToSegmentDist, resolveKerfConnectionPoints2D } from './kerfHinge';
 import { pointInPolygon } from './vectorImport';
 
 export interface ResolvedKerfSheet {
@@ -500,35 +499,6 @@ function computeKerfPhysics(
 // 2D Geometry Clipping Helpers (strictly inside arbitrary vector outline + holes)
 // ============================================================================
 
-function pointToSegmentDist(p: Point2D, a: Point2D, b: Point2D): number {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq < 1e-12) return Math.hypot(p.x - a.x, p.y - a.y);
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
-  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
-}
-
-function pointInSheet(p: Point2D, outerLoop: Point2D[], holes: Point2D[][]): boolean {
-  if (!pointInPolygon(p, outerLoop)) return false;
-  for (const h of holes) {
-    if (pointInPolygon(p, h)) return false;
-  }
-  return true;
-}
-
-function distToLoops(p: Point2D, loops: Point2D[][]): number {
-  let minD = Infinity;
-  for (const loop of loops) {
-    const n = loop.length;
-    for (let i = 0; i < n; i++) {
-      const d = pointToSegmentDist(p, loop[i], loop[(i + 1) % n]);
-      if (d < minD) minD = d;
-    }
-  }
-  return minD;
-}
-
 function segmentIntersectT(a: Point2D, b: Point2D, c: Point2D, d: Point2D): number | null {
   const rX = b.x - a.x;
   const rY = b.y - a.y;
@@ -564,6 +534,8 @@ function clipPolylineToSheet(
   outerLoop: Point2D[],
   holes: Point2D[][],
   edgeMarginMm: number,
+  pins: Point2D[],
+  keepOut: number,
 ): Point2D[][] {
   const allBoundaries = [outerLoop, ...holes];
   const result: Point2D[][] = [];
@@ -588,20 +560,25 @@ function clipPolylineToSheet(
 
     // Sample segment at fine intervals for exact inward clearance against arbitrary concave edges
     const steps = Math.max(2, Math.ceil(segLen / 1.6));
-    let segOpen = false;
+
     for (let k = 0; k <= steps; k++) {
       const t = k / steps;
       const pt: Point2D = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
-      const ok = pointInSheet(pt, outerLoop, holes) && distToLoops(pt, allBoundaries) >= edgeMarginMm;
+      const ok = pointInSheet(pt, outerLoop, holes) && distToLoops(pt, allBoundaries) >= edgeMarginMm
+        && pins.every(p => Math.hypot(pt.x-p.x,pt.y-p.y) >= keepOut);
       if (ok) {
-        const prev = currentRun[currentRun.length - 1];
+        let prev = currentRun[currentRun.length - 1];
+        // Check the actual laser chord too, including grazing passes between samples.
+        if (prev && pins.some(p => pointToSegmentDist(p,prev,pt) < keepOut)) {
+          flush();
+          currentRun.push(pt);
+          continue;
+        }
         if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 0.2) {
           currentRun.push(pt);
         }
-        segOpen = true;
       } else {
-        if (segOpen) flush();
-        segOpen = false;
+        flush();
       }
     }
   }
@@ -629,47 +606,34 @@ function canonicalLineIntersect(a: Point2D, b: Point2D, da: number, db: number):
   };
 }
 
-function sliceTrianglesByLine(tris: Tri2D[], origin: Point2D, normal: Point2D, offset: number): Tri2D[] {
+// Keep the uncut remainder convex through the whole sweep. Triangulating it
+// after every slice re-cuts artificial diagonals, especially around pin holes.
+function sliceZone(tris: Tri2D[], zone: ResolvedKerfZone, slices: number) {
   const out: Tri2D[] = [];
-  const eps = 1e-4;
-  const evalD = (p: Point2D) => (p.x - origin.x) * normal.x + (p.y - origin.y) * normal.y - offset;
-
+  const coord = (p: Point2D) => (p.x-zone.center.x)*zone.u.x+(p.y-zone.center.y)*zone.u.y;
+  function emit(poly:Point2D[]) {
+    for (let i=2;i<poly.length;i++) out.push([poly[0],poly[i-1],poly[i]]);
+  }
   for (const tri of tris) {
-    const d = [evalD(tri[0]), evalD(tri[1]), evalD(tri[2])];
-    const pos: number[] = [];
-    const neg: number[] = [];
-    const zero: number[] = [];
-    for (let k = 0; k < 3; k++) {
-      if (d[k] > eps) pos.push(k);
-      else if (d[k] < -eps) neg.push(k);
-      else zero.push(k);
+    let rest: Point2D[] = tri;
+    for (let j=0;j<=slices && rest.length>=3;j++) {
+      const s = zone.halfWidthMm*(2*j/slices-1);
+      const below:Point2D[] = [], above:Point2D[] = [];
+      for (let i=0;i<rest.length;i++) {
+        const a = rest[i], b = rest[(i+1)%rest.length];
+        const da = coord(a)-s, db = coord(b)-s;
+        if (da <= 1e-6) below.push(a);
+        if (da >= -1e-6) above.push(a);
+        if ((da < -1e-6 && db > 1e-6) || (da > 1e-6 && db < -1e-6)) {
+          const point = canonicalLineIntersect(a,b,da,db);
+          below.push(point);
+          above.push(point);
+        }
+      }
+      emit(below);
+      rest = above;
     }
-
-    if (pos.length === 0 || neg.length === 0) {
-      out.push(tri);
-      continue;
-    }
-
-    if (zero.length === 1) {
-      // Line passes through 1 vertex and cuts the opposite edge into 2 triangles
-      const iz = zero[0];
-      const ia = (iz + 1) % 3;
-      const ib = (iz + 2) % 3;
-      const mid = canonicalLineIntersect(tri[ia], tri[ib], d[ia], d[ib]);
-      out.push([tri[iz], tri[ia], mid]);
-      out.push([tri[iz], mid, tri[ib]]);
-      continue;
-    }
-
-    // 1 vertex strictly on one side, 2 vertices strictly on the other side -> 3 triangles
-    const lone = pos.length === 1 ? pos[0] : neg[0];
-    const ia = (lone + 1) % 3;
-    const ib = (lone + 2) % 3;
-    const mA = canonicalLineIntersect(tri[lone], tri[ia], d[lone], d[ia]);
-    const mB = canonicalLineIntersect(tri[lone], tri[ib], d[lone], d[ib]);
-    out.push([tri[lone], mA, mB]);
-    out.push([mA, tri[ia], tri[ib]]);
-    out.push([mA, tri[ib], mB]);
+    emit(rest);
   }
   return out;
 }
@@ -698,12 +662,7 @@ function triangulateAndSliceSheet(
 
   // Slice triangles finely along every active kerf zone so cylindrical bending is silky smooth
   const slicesPerZone = zones.length === 1 ? 20 : 14;
-  for (const z of zones) {
-    for (let j = 0; j <= slicesPerZone; j++) {
-      const s = -z.halfWidthMm + (2 * z.halfWidthMm * j) / slicesPerZone;
-      tris = sliceTrianglesByLine(tris, z.center, z.u, s);
-    }
-  }
+  for (const z of zones) tris = sliceZone(tris,z,slicesPerZone);
 
   // Weld shared vertices cleanly (1e-3 mm grid) so thickenSheet builds watertight manifold sidewalls
   const vertMap = new Map<string, number>();
@@ -858,12 +817,16 @@ function createBendEvaluator(zones: ResolvedKerfZone[], sheet: ResolvedKerfSheet
 // Main Entrypoint: Standalone Whole-Sheet Kerf Bend Generator
 // ============================================================================
 
-export function generateKerfBend(state: DesignState): {
-  parts2D: LaserPart2D[];
-  parts3D: Part3DMeshData[];
-  kerfCuts3D: Record<string, KerfCutSegment3D[]>;
-  kerfPhysics: KerfPhysicsMetrics;
-} {
+let cached: {key:string; base:ReturnType<typeof buildBaseSheet>} | undefined;
+
+export function generateKerfBend(state: DesignState) {
+  const { pivotMotionDeg, hingedUnits, gridRows, gridCols, chainCount, ...sheetConfig } = state.kerfBend;
+  const key = JSON.stringify([sheetConfig,state.material.id,state.material.thickness]);
+  if (cached?.key !== key) cached = {key,base:buildBaseSheet(state)};
+  return {...assembleKerf(state.kerfBend,cached.base),kerfPhysics:cached.base.kerfPhysics};
+}
+
+function buildBaseSheet(state: DesignState) {
   const cfg = state.kerfBend;
   const pattern: KerfPattern = cfg.pattern || 'straight';
   const kerfRows = Math.round(bounded(cfg.kerfRows, 8, 48, 22));
@@ -877,7 +840,12 @@ export function generateKerfBend(state: DesignState): {
   const mapPoint = createBendEvaluator(zones, sheet);
 
   // 1. Triangulate exact 2D vector outline + holes, sliced along every zone's bend lines
-  const { points2D, triangles } = triangulateAndSliceSheet(sheet, zones);
+  const pins = resolveKerfConnectionPoints2D(cfg,sheet);
+  const radius = holeDiameter(cfg)/2, keepOut = radius+2.5;
+  const circles = pins.map(p=>Array.from({length:16},(_,i)=>({
+    x:p.x+radius*Math.cos(i*Math.PI/8), y:p.y-radius*Math.sin(i*Math.PI/8),
+  })));
+  const { points2D, triangles } = triangulateAndSliceSheet({...sheet,holes:[...sheet.holes,...circles]}, zones);
   const posedVerts = points2D.map((p) => mapPoint(p).pos);
   const skinOffsets: Vector3[] = [];
   const geom = thickenSheet(posedVerts, triangles, thickness, false, skinOffsets);
@@ -892,6 +860,11 @@ export function generateKerfBend(state: DesignState): {
     part.cutHoles.push(holeCopy);
   }
   part.cutPaths = [];
+  for (const p of pins) {
+    part.cutCircles.push({cx:p.x,cy:p.y,r:radius});
+    const dx = p.x < sheet.width/2 ? radius+1 : -radius-5;
+    part.engraveTexts.push({x:p.x+dx,y:p.y-.8,text:p.id,size:2.4});
+  }
 
   const primitives = buildKerfPatternUV(pattern, kerfRows, kerfCols, slitRatio);
   const segs3D: KerfCutSegment3D[] = [];
@@ -912,7 +885,7 @@ export function generateKerfBend(state: DesignState): {
     // Open cut paths -> clip strictly inside sheet with edgeMarginMm clearance
     for (const uvPath of primitives.paths) {
       const sheetPoly = uvPath.map(uvToSheet);
-      const clippedRuns = clipPolylineToSheet(sheetPoly, sheet.outerLoop, sheet.holes, edgeMarginMm);
+      const clippedRuns = clipPolylineToSheet(sheetPoly, sheet.outerLoop, sheet.holes, edgeMarginMm,pins,keepOut);
       for (const run of clippedRuns) {
         part.cutPaths.push(run);
         const mapped3D = run.map((p) => {
@@ -937,6 +910,7 @@ export function generateKerfBend(state: DesignState): {
       const hole2D = uvHole.map(uvToSheet);
       if (hole2D.length < 3 || Math.abs(signedArea(hole2D)) <= 0.12) continue;
 
+      if (pins.some(p => pointInPolygon(p,hole2D) || distToLoops(p,[hole2D]) < keepOut)) continue;
       let valid = true;
       for (const v of hole2D) {
         if (!pointInSheet(v, sheet.outerLoop, sheet.holes) || distToLoops(v, allBoundaries) < edgeMarginMm) {
@@ -985,7 +959,8 @@ export function generateKerfBend(state: DesignState): {
     { x: sheet.width * 0.5, y: sheet.height * 0.5 },
   ];
   const labelPos =
-    labelCandidates.find((p) => pointInSheet(p, sheet.outerLoop, sheet.holes)) ?? labelCandidates[2];
+    labelCandidates.find((p) => pointInSheet(p, sheet.outerLoop, sheet.holes) &&
+      pins.every(pin=>pointToSegmentDist(pin,p,{x:p.x+28,y:p.y}) > keepOut+4)) ?? labelCandidates[2];
   part.engraveTexts.push({
     x: labelPos.x,
     y: labelPos.y,
@@ -998,9 +973,7 @@ export function generateKerfBend(state: DesignState): {
   const kerfPhysics = computeKerfPhysics(state, zones);
 
   return {
-    parts2D: [part],
-    parts3D: [part3D],
-    kerfCuts3D: { KB1: segs3D },
-    kerfPhysics,
+    part, mesh:part3D, cuts:segs3D, thickness, kerfPhysics,
+    sites:pins.map(p=>({id:p.id,label:p.label ?? p.id,...mapPoint(p)})),
   };
 }

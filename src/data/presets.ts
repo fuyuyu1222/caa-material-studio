@@ -4,6 +4,7 @@ import type {
   InterlockingPattern,
   PullCutConfig, PullCutPattern, PullCutProfile,
   KerfBendConfig,
+  KerfHingeLayout,
   KerfBendZone,
   KerfPattern,
   KerfSheetShape,
@@ -224,6 +225,13 @@ export const ORIGAMI_HINGE_PRESETS = [
   { id: 'fingerJoint', nameZh: '齿形拼插', nameEn: 'Finger Joint' },
 ] as const;
 
+export const KERF_HINGE_LAYOUT_PRESETS: {id:KerfHingeLayout; nameZh:string; noteZh:string}[] = [
+  {id:'staggeredGrid',nameZh:'交错铰接网',noteZh:'视频同款 · 四角动网'},
+  {id:'chain',nameZh:'铰接折扇链',noteZh:'首尾连动'},
+  {id:'ring',nameZh:'星形辐射环',noteZh:'环形开合'},
+  {id:'customSnap',nameZh:'逐个点选铰接',noteZh:'点选 3D 端口自由搭'},
+];
+
 export const KERF_SHEET_SHAPE_PRESETS: Array<{ id: Exclude<KerfSheetShape, 'custom'>; nameZh: string; nameEn: string }> = [
   { id: 'rect', nameZh: '矩形板', nameEn: 'Rectangle' },
   { id: 'rounded', nameZh: '圆角板', nameEn: 'Rounded' },
@@ -305,6 +313,7 @@ function recipe(
     pullCut?: Partial<PullCutConfig>;
     thickness?: number;
     origamiPattern?: OrigamiPattern;
+    kerf?: Partial<KerfBendConfig>;
     kerfPattern?: KerfPattern;
     kerfSheetShape?: Exclude<KerfSheetShape, 'custom'>;
     kerfWidth?: number;
@@ -385,6 +394,7 @@ function recipe(
       bendProgress: 1,
       edgeMarginMm: 4,
       ...KERF_PATTERN_PRESETS.find(p => p.id === overrides?.kerfPattern)?.defaults,
+      ...overrides?.kerf,
     },
     material: {
       id,
@@ -400,6 +410,12 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('同心圆拉花 · 牛皮卡纸', 'torus', 'pullCut', 'cardboard', { thickness: .7 }),
   recipe('螺旋拉花 · 聚丙烯灯罩', 'torus', 'pullCut', 'polypropylene', {
     thickness: .8, pullCut: { pattern: 'spiralCut', sheetDiameter: 220, pullHeight: 150, profileShape: 'lantern' },
+  }),
+  recipe('铰接弯板 · 可动金属壳', 'torus', 'kerfBend', 'aluminum', {
+    thickness: 1, kerfPattern:'cross', kerfSheetShape:'rounded', kerfWidth:160, kerfHeight:110,
+    kerfZones:[{id:'Z1',centerX:.5,centerY:.5,angleDeg:0,zoneWidth:.56,bendAngleDeg:135}],
+    kerf:{assemblyMode:'hinge',hingeLayout:'staggeredGrid',gridRows:2,gridCols:3,pivotMotionDeg:24,rivetHoleMm:3.2,
+      connectionPoints:[{id:'J1',x:.09,y:.09},{id:'J2',x:.91,y:.09},{id:'J3',x:.91,y:.91},{id:'J4',x:.09,y:.91}]},
   }),
   recipe('切缝弯板 · 整板桦木拱', 'torus', 'kerfBend', 'birch', {
     kerfPattern: 'cross',

@@ -350,7 +350,72 @@ export interface ImportedVector2D {
   origHeight: number;
 }
 
+export type KerfAssemblyMode = 'single' | 'hinge';
+export type KerfHingeLayout = 'staggeredGrid' | 'chain' | 'ring' | 'customSnap';
+
+export interface KerfConnectionPoint {
+  id: string;
+  /** Normalized coordinates on the flat sheet, bottom left origin. */
+  x: number;
+  y: number;
+  label?: string;
+}
+
+export interface KerfHingedUnit {
+  id: string;
+  parentId: string;
+  parentPointId: string;
+  childPointId: string;
+  pivotAngleDeg: number;
+  flip?: boolean;
+}
+
+export interface KerfPivotPin3D {
+  id: string;
+  unitA: string;
+  pointA: string;
+  unitB: string;
+  pointB: string;
+  position: [number, number, number];
+  axis: [number, number, number];
+  angleDeg: number;
+  /** Perpendicular misalignment, excluding intentional axial lap. */
+  gapMm: number;
+  childUnitId?: string;
+}
+
+export interface KerfPinAnchor3D {
+  unitId: string;
+  pointId: string;
+  label: string;
+  position: [number, number, number];
+  normal: [number, number, number];
+  occupied: boolean;
+}
+
+export interface KerfHingeAssemblyInfo {
+  mode: KerfAssemblyMode;
+  layout: KerfHingeLayout;
+  unitCount: number;
+  pinCount: number;
+  rivetHoleMm: number;
+  pivotMotionDeg: number;
+  anchors: KerfPinAnchor3D[];
+  pins: KerfPivotPin3D[];
+  maxGapMm: number;
+  warning?: string;
+}
+
 export interface KerfBendConfig {
+  assemblyMode?: KerfAssemblyMode;
+  connectionPoints?: KerfConnectionPoint[];
+  rivetHoleMm?: number;
+  hingeLayout?: KerfHingeLayout;
+  gridRows?: number;
+  gridCols?: number;
+  chainCount?: number;
+  pivotMotionDeg?: number;
+  hingedUnits?: KerfHingedUnit[];
   /** Lattice hinge kerf pattern (6 patterns from Curved Laser Bent Wood) */
   pattern: KerfPattern;
   /** Built-in flat sheet shape or imported 2D vector outline */
@@ -493,6 +558,8 @@ export interface Part3DMeshData {
   geometry: THREE.BufferGeometry;
   centroid: [number, number, number];
   explodeDir: [number, number, number];
+  /** Shared local cut lines and per-unit pose for GPU rendering. */
+  kerfPose?: { matrix: THREE.Matrix4; segments: KerfCutSegment3D[] };
   hardwareKind?: 'metal' | 'cord';
   accentTint?: string;
   sizeTier?: string;
@@ -548,6 +615,7 @@ export interface PipelineOutput {
   origamiCreases3D?: OrigamiCrease3D[];
   origamiSheetWidth?: number;
   kerfCuts3D?: Record<string, KerfCutSegment3D[]>;
+  kerfAssembly?: KerfHingeAssemblyInfo;
   kerfPhysics?: KerfPhysicsMetrics;
   interlockingGrid?: { xRows: number; zRows: number };
   selfLockJointFit?: SelfLockJointFit;

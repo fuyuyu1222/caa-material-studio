@@ -108,13 +108,16 @@ function craftWarnings(
       warnings.unshift(`${preset.nameZh}厚度超过 1.5 mm，窄桥拉展时可能折断。建议换薄片或减小拉伸高度。`);
     }
   } else if (module === 'kerfBend') {
+    if (state.kerfBend.assemblyMode === 'hinge' || state.kerfBend.connectionPoints?.length) {
+      warnings.push('核对孔边距及切缝间距，用活动鸡眼铆钉或子母螺钉配尼龙薄垫片。先试装两片，检查孔轴、转动余量及板间干涉。');
+    }
     const kPreset = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern);
     if (kerfPhysics) {
       warnings.unshift(
         `切缝弯板（${kPreset?.nameZh ?? state.kerfBend.pattern} · 桥长 ${kerfPhysics.avgSpringLengthMm} mm / 缝距 ${kerfPhysics.avgSpringWidthMm} mm）：${kerfPhysics.summaryZh}。`,
       );
     }
-    warnings.push('切缝弯板靠细木桥扭转弯曲：切割时木纹尽量与切缝平行，先切一小条试弯，注意吹气防熏黑。');
+    if (preset.category === 'wood') warnings.push('切缝弯板靠细木桥扭转弯曲：切割时木纹尽量与切缝平行，先切一小条试弯，注意吹气防熏黑。');
   } else if (module === 'interlocking') {
     const slot = (material.thickness + interlocking.kerfTolerance).toFixed(2);
     warnings.push(`当前槽宽 ${slot} mm。先切一对十字试槽，检查槽根到外缘及减重孔之间的窄颈，必要时加深肋板或取消邻近减重孔。`);

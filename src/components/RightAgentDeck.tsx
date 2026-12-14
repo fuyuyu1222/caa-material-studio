@@ -9,6 +9,8 @@ const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-w
 const outline = 'rounded-md border border-swiss-line bg-white px-2 py-1.5 text-xs hover:border-swiss-lineStrong hover:bg-swiss-subtle';
 const origamiPrompts = ['用折纸铺满莫比乌斯环', '按连接点生成马鞍面', '再吸附 3 个模块', '对比折纸三大曲面方案']
   .map(prompt => ({ label: prompt, prompt }));
+const kerfPrompts = ['弯板加连接点','四角连接点','铰接网','铰接链','辐射环','转大一点','反向转动','对比3种铰接方案']
+  .map(prompt => ({ label: prompt, prompt }));
 const pullCutPrompts = ['拉高一点','加扭转','六边形拉花','花瓣拉花','螺旋拉花','对比3种拉花方案']
   .map(prompt => ({ label: prompt, prompt }));
 const moduleNames = { pullCut: '拉花成型', kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
@@ -99,7 +101,7 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
         </div>
         <footer className="max-h-[52%] shrink-0 space-y-2 overflow-y-auto border-t border-swiss-line p-3">
           <div aria-label="快捷提示词" className="flex flex-wrap gap-1">
-            {(props.state.module === 'pullCut' ? pullCutPrompts : props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
+            {(props.state.module === 'kerfBend' ? kerfPrompts : props.state.module === 'pullCut' ? pullCutPrompts : props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
               className="rounded-full border border-swiss-line bg-white px-2 py-1 text-[11px] hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-50">{chip.label}</button>)}
           </div>
           {warnings.length > 0 && <details className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">

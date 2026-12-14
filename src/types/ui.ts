@@ -1,3 +1,4 @@
+import type { KerfTools } from '../components/KerfStage';
 import type { StudioPhase } from '../xr/types';
 import type {
   AgentMessage,
@@ -32,6 +33,7 @@ export interface OrigamiSnapOptionsProps {
 }
 
 export interface LeftControlRackProps extends OrigamiSnapOptionsProps {
+  kerfTools: KerfTools;
   state: DesignState;
   output: PipelineOutput;
   viewport: ViewportOptions;
@@ -43,6 +45,7 @@ export interface LeftControlRackProps extends OrigamiSnapOptionsProps {
 }
 
 export interface Viewport3DProps extends OrigamiSnapOptionsProps {
+  kerfTools: KerfTools;
   state: DesignState;
   output: PipelineOutput;
   viewport: ViewportOptions;

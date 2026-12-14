@@ -315,12 +315,20 @@ try {
 
   // 4. Test curated kerfBend recipes
   const kerfRecipes = recipes.filter(r => r.module === 'kerfBend');
-  assert.equal(kerfRecipes.length, 2, 'expected 2 kerfBend curated recipes');
+  assert.equal(kerfRecipes.filter(r=>r.kerfBend.assemblyMode!=='hinge').length, 2);
+  assert.equal(kerfRecipes.filter(r=>r.kerfBend.assemblyMode==='hinge').length, 1);
   for (const recipe of kerfRecipes) {
     const state = applyDesignPatch(base, recipe);
     const out = runDesignPipeline(state);
     try {
-      checkKerfOutput(out, recipe.title, exportLayoutToDXF, exportLayoutToSVG);
+      if (recipe.kerfBend.assemblyMode === 'hinge') {
+        assert.equal(out.kerfAssembly.unitCount, 6);
+        assert.equal(out.kerfAssembly.pinCount, 7);
+        assert(out.kerfAssembly.maxGapMm < 1e-6);
+        assert.equal(out.parts3D.filter(p=>p.group==='RIVET').length, 1);
+        assert(out.parts2D.every(part=>part.cutCircles.length===4));
+        checkLayout(out.nestedLayout, out.parts2D, exportLayoutToDXF, exportLayoutToSVG);
+      } else checkKerfOutput(out, recipe.title, exportLayoutToDXF, exportLayoutToSVG);
     } finally {
       out.parts3D.forEach(p => p.geometry.dispose());
       out.baseSurfaceGeometry.dispose();

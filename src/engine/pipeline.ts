@@ -84,7 +84,7 @@ function buildGenericSizeTiers(parts2D: LaserPart2D[], parts3D: Part3DMeshData[]
   return summaries;
 }
 
-function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): AssemblyStepInfo[] {
+function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?: PipelineOutput["kerfAssembly"]): AssemblyStepInfo[] {
   if (state.module === 'origami' && state.origami.assemblyMode === 'surface') {
     const {cols,rows} = surfaceGrid(state.origami);
     return Array.from({length:rows},(_,j) => ({
@@ -125,6 +125,20 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[]): Asse
   if (state.module === 'kerfBend') {
     const kName = KERF_PATTERN_PRESETS.find((p) => p.id === state.kerfBend.pattern)?.nameZh ?? state.kerfBend.pattern;
     const zoneCount = Math.max(1, state.kerfBend.zones.length);
+    if (kerf?.mode === 'hinge') {
+      const sheets = parts3D.filter(p=>p.group !== 'RIVET');
+      return sheets.map(({id},i)=>{
+        const connections = kerf.pins.filter(p=>p.unitB===id && p.unitA!==sheets[sheets.length-1].id);
+        if (i && i===sheets.length-1 && kerf.layout==='ring') connections.push(kerf.pins[kerf.pins.length-1]);
+        return {
+          step:i+1,partIds:[id,...(i && i===sheets.length-1 ? ['KB-RIVETS'] : [])],
+          title:i ? '挂接 '+id : '激光切板与切缝预弯',
+          description:i ? '对齐 '+connections.map(p=>p.unitA+' '+p.pointA+' ↔ '+p.unitB+' '+p.pointB).join('、')+
+            '，穿入活动铆钉或子母钉，留 0.2 mm 转动间隙。' :
+            '按编号切出 '+sheets.length+' 片板、连接孔和切缝，清理毛刺后沿切缝区逐片预弯。',
+        };
+      });
+    }
     const id = parts3D[0]?.id ?? 'KB1';
     return [
       {
@@ -284,7 +298,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfPhysics' | 'interlockingGrid'>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfAssembly' | 'kerfPhysics' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
@@ -311,12 +325,11 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   // Guarantee grounded minY === 0 across all 3D parts (especially after thickness/pleats)
   const floorShift = groundParts(generated.parts3D);
-  if (floorShift !== 0 && generated.kerfCuts3D) {
-    for (const segs of Object.values(generated.kerfCuts3D)) {
-      for (const seg of segs) {
-        seg.p1[1] -= floorShift;
-        seg.p2[1] -= floorShift;
-      }
+  const kerf = generated.kerfAssembly;
+  if (floorShift && kerf) {
+    for (const p of [...kerf.anchors,...kerf.pins]) p.position[1] -= floorShift;
+    for (const part of generated.parts3D) {
+      if (part.kerfPose) part.kerfPose.matrix.elements[13] -= floorShift;
     }
   }
 
@@ -331,8 +344,9 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     generated.parts2D[0]?.scoreLines.length > 0 && resolveOrigamiHingeMode(state.origami.hingeMode,state.material.thickness) === 'fingerJoint';
   const fabricationState: DesignState = compactSheets ? {...state,origami:{...state.origami,hingeMode:'scoreCrease'}} : state;
   const stability = evaluateStability(generated.parts3D, fabricationState, selfLockJointFit, generated.kerfPhysics);
+  if (kerf?.warning) stability.craftWarnings.unshift(kerf.warning);
   if (compactSheets) stability.craftWarnings.unshift('此阵列的齿榫折板超过 240 件，已按每个单元一张压痕展开图排版。请先用适合刻痕折叠的材料试切一个单元。');
-  const assemblySteps = buildAssemblySteps(state, generated.parts3D);
+  const assemblySteps = buildAssemblySteps(state, generated.parts3D, kerf);
   const pattern = state.module === 'origami' && state.origami.sourceMode === 'custom' && state.origami.customPattern;
   if (pattern) {
     for (const step of assemblySteps) {
@@ -361,6 +375,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     ...(assembly && {origamiAssembly:assembly}),
     ...(generated.origamiSheetWidth !== undefined && { origamiSheetWidth:generated.origamiSheetWidth }),
     ...(generated.origamiCreases3D && { origamiCreases3D: generated.origamiCreases3D }),
+    ...(kerf && {kerfAssembly:kerf}),
     ...(generated.kerfCuts3D && { kerfCuts3D: generated.kerfCuts3D }),
     ...(generated.kerfPhysics && { kerfPhysics: generated.kerfPhysics }),
     ...(generated.interlockingGrid && { interlockingGrid: generated.interlockingGrid }),
