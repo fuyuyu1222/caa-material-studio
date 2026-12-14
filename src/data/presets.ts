@@ -1,5 +1,6 @@
 import { isOrigamiPattern, resolveSelfLockJoinMode } from '../types/design';
 import type {
+  UnitModelConfig, UnitModelPreset, UnitModelConnectLayout,
   DesignState, OrigamiConfig, OrigamiPattern,
   InterlockingPattern,
   PullCutConfig, PullCutPattern, PullCutProfile,
@@ -304,12 +305,33 @@ export function pullCutName(c: PullCutConfig) {
     : PULLCUT_PATTERN_PRESETS.find(p => p.id === c.pattern)!.nameZh;
 }
 
+export const UNIT_MODEL_PRESETS: { id: UnitModelPreset; nameZh: string; nameEn: string }[] = [
+  { id: 'archedShell', nameZh: '拱形瓦片', nameEn: 'Arched Shell' },
+  { id: 'octaPod', nameZh: '切角八面体', nameEn: 'Truncated Octahedron' },
+  { id: 'tetArch', nameZh: '四面折壳', nameEn: 'Folded Pavilion' },
+  { id: 'starBlock', nameZh: '星形联块', nameEn: 'Star Block' },
+];
+
+export const UNIT_MODEL_CONNECT_LAYOUTS: {
+  id: UnitModelConnectLayout; nameZh: string; nameEn: string; noteZh: string; noteEn: string;
+}[] = [
+  { id: 'staggeredGrid', nameZh: '交错动网', nameEn: 'Staggered Grid',
+    noteZh: '四角以销轴相连，相邻单元交替转动。', noteEn: 'Neighboring units counter-rotate on four corner pivots.' },
+  { id: 'chain', nameZh: '连动折链', nameEn: 'Kinetic Chain',
+    noteZh: '首尾依次连接，关节交替转动。', noteEn: 'Link units end to end with alternating joint angles.' },
+  { id: 'ring', nameZh: '星形辐射环', nameEn: 'Radial Ring',
+    noteZh: '等长弦首尾闭合，调节开口或翻转角。', noteEn: 'Close equal chords into a ring and adjust aperture or roll.' },
+  { id: 'snap', nameZh: '逐个点选搭接', nameEn: 'Snap Assembly',
+    noteZh: '选择空闲端口逐件搭接，最多 24 件。', noteEn: 'Attach up to 24 units at available ports.' },
+];
+
 function recipe(
   title: string,
   type: SurfaceType,
   module: ModuleType,
   id: MaterialId,
   overrides?: {
+    unitModel?: Partial<UnitModelConfig>;
     pullCut?: Partial<PullCutConfig>;
     thickness?: number;
     origamiPattern?: OrigamiPattern;
@@ -376,6 +398,13 @@ function recipe(
       kerfTolerance: 0.12,
       apertureRatio: 0,
     },
+    unitModel: {
+      sourceMode: 'preset', preset: 'archedShell', targetSizeMm: 90, orientation: 'orig',
+      assemblyMode: 'single', connectLayout: 'staggeredGrid', connectorKind: 'face',
+      connectionPorts: [], surfaceCols: 8, surfaceRows: 3, surfaceUnitScale: 1,
+      gridRows: 2, gridCols: 3, chainCount: 6, pivotMotionDeg: 22, snappedUnits: [], showPins: true,
+      ...overrides?.unitModel,
+    },
     pullCut: {
       sourceMode: 'preset', pattern: 'concentricCircle', polygonSides: 6, sheetDiameter: 200,
       ringCount: 10, bridgesPerRing: 8, bridgeRatio: .08, innerHoleRatio: .1,
@@ -407,6 +436,13 @@ function recipe(
 
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪拼片 · 桦木单件', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
+  recipe('单元构成 · 莫比乌斯拱壳', 'mobius', 'unitModel', 'aluminum', {
+    unitModel: { preset: 'archedShell', assemblyMode: 'surface', connectorKind: 'face', surfaceCols: 8, surfaceRows: 3 },
+  }),
+  recipe('单元构成 · 可动星环', 'torus', 'unitModel', 'brass', {
+    unitModel: { preset: 'octaPod', assemblyMode: 'connect', connectLayout: 'staggeredGrid', connectorKind: 'point',
+      gridRows: 2, gridCols: 3, pivotMotionDeg: 22 },
+  }),
   recipe('同心圆拉花 · 牛皮卡纸', 'torus', 'pullCut', 'cardboard', { thickness: .7 }),
   recipe('螺旋拉花 · 聚丙烯灯罩', 'torus', 'pullCut', 'polypropylene', {
     thickness: .8, pullCut: { pattern: 'spiralCut', sheetDiameter: 220, pullHeight: 150, profileShape: 'lantern' },

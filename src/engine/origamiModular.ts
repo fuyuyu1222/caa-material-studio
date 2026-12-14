@@ -143,7 +143,7 @@ export function resolveOrigamiPorts(cfg: OrigamiConfig, candidates: Anchor[]): A
   });
 }
 
-function basis(normal: Vector3, tangent: Vector3) {
+export function portBasis(normal: Vector3, tangent: Vector3) {
   const u = perpendicular(tangent,normal);
   return new Matrix4().makeBasis(u, normal.clone().cross(u), normal);
 }
@@ -153,7 +153,7 @@ export function computeDockingMatrix(parent: Anchor, child: Anchor, rollDeg = 0,
   const n = vec(parent.normal).negate();
   const t = vec(parent.tangent).applyAxisAngle(n,rollDeg*Math.PI/180);
   if (kind === 'point') n.applyAxisAngle(t,tiltDeg*Math.PI/180);
-  const m = basis(n,t).multiply(basis(vec(child.normal),vec(child.tangent)).transpose());
+  const m = portBasis(n,t).multiply(portBasis(vec(child.normal),vec(child.tangent)).transpose());
   const contact = vec(parent.position).addScaledVector(vec(parent.normal),kind === 'face' ? thickness/2 : 0);
   return m.setPosition(contact.sub(vec(child.position).applyMatrix4(m)));
 }
@@ -201,7 +201,7 @@ export function findNextSnapAttachment(ports: Anchor[], activePorts: OrigamiConn
   }
 }
 
-function transformAnchor(p: Anchor, matrix: Matrix4, unitId: string): Anchor {
+export function transformAnchor(p: Anchor, matrix: Matrix4, unitId: string): Anchor {
   return {...p, unitId, position:vec(p.position).applyMatrix4(matrix).toArray(),
     tangent:vec(p.tangent).transformDirection(matrix).toArray(), normal:vec(p.normal).transformDirection(matrix).toArray(),
     ...(p.faceOutline && {faceOutline:p.faceOutline.map(v => vec(v).applyMatrix4(matrix).toArray())})};
@@ -300,7 +300,7 @@ function surfaceFrame(unit: Unit) {
   const extent = (axis: Vector3) => Math.abs(axis.x)*size.x+Math.abs(axis.y)*size.y+Math.abs(axis.z)*size.z;
   const spanU = Math.max(1e-6,ports.length > 1 ? Math.max(primarySpan,.45*size.x) : extent(u));
   const spanV = Math.max(1e-6,across || extent(n.clone().cross(u)));
-  return {center,spanU,spanV,inverse:basis(n,u).transpose()};
+  return {center,spanU,spanV,inverse:portBasis(n,u).transpose()};
 }
 
 export function buildSurfaceOrigami(state: DesignState, evaluator: SurfaceEvaluator, unit: Unit) {
@@ -317,7 +317,7 @@ export function buildSurfaceOrigami(state: DesignState, evaluator: SurfaceEvalua
     const duLen = sample.pos.distanceTo(evaluator.pointAt(nextU,v));
     const dvLen = rows > 1 ? sample.pos.distanceTo(evaluator.pointAt(u,nextV)) : sample.dv.length();
     const s = Math.min(fit,bounded(Math.min(duLen/frame.spanU,dvLen/frame.spanV)*factor,.12,2.5,1));
-    const matrix = basis(sample.normal,sample.du).multiply(frame.inverse).scale(new Vector3(s,s,s));
+    const matrix = portBasis(sample.normal,sample.du).multiply(frame.inverse).scale(new Vector3(s,s,s));
     matrix.setPosition(sample.pos.clone().sub(frame.center.clone().applyMatrix4(matrix)));
     const id = 'S'+String(placements.length+1).padStart(2,'0');
     placements.push({id,matrix,scale:s});
@@ -336,6 +336,11 @@ export function buildSurfaceOrigami(state: DesignState, evaluator: SurfaceEvalua
     }
     info.joints.push(joint(from.position,to.position));
   };
+  surfaceNeighbors(state,cols,rows,connect);
+  return instantiate(unit,placements,info);
+}
+
+export function surfaceNeighbors(state: DesignState, cols: number, rows: number, connect: (a: number,b: number) => void) {
   for (let j=0;j<rows;j++) for (let i=0;i<cols;i++) {
     const a = j*cols+i;
     if (i+1<cols) connect(a,a+1);
@@ -344,5 +349,4 @@ export function buildSurfaceOrigami(state: DesignState, evaluator: SurfaceEvalua
     if (j+1<rows) connect(a,a+cols);
     else if (state.surface.type === 'torus') connect(a,i);
   }
-  return instantiate(unit,placements,info);
 }

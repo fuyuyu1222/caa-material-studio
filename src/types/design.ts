@@ -2,7 +2,117 @@ import type * as THREE from 'three';
 
 export type SurfaceType = 'mobius' | 'torus' | 'saddle';
 
-export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami' | 'kerfBend' | 'pullCut';
+export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami' | 'kerfBend' | 'pullCut' | 'unitModel';
+
+export type UnitModelSourceMode = 'preset' | 'custom';
+export type UnitModelPreset = 'archedShell' | 'octaPod' | 'tetArch' | 'starBlock';
+export type UnitModelAssemblyMode = 'single' | 'surface' | 'connect';
+export type UnitModelConnectLayout = 'staggeredGrid' | 'chain' | 'ring' | 'snap';
+export type UnitModelConnectorKind = 'face' | 'point';
+export type UnitModelOrientation = 'orig' | 'zToY' | 'xToY';
+
+export interface ImportedUnitMesh3D {
+  name: string;
+  format: 'stl' | 'step';
+  /** Flat XYZ coordinates in mm, centered on the original bounding box. */
+  positions: number[];
+  indices?: number[];
+  /** Inclusive triangle ranges, in file order. */
+  brepFaces?: { first: number; last: number }[];
+  origSizeMm: [number, number, number];
+  triangleCount: number;
+}
+
+export interface UnitModelPortDef {
+  id: string;
+  kind: UnitModelConnectorKind;
+  /** Index within this kind of candidate, or -1 for a custom anchor. */
+  targetIndex: number;
+  label?: string;
+  /** Oriented, bottom-centered local XYZ divided by targetSizeMm. */
+  customPosition?: [number, number, number];
+  customNormal?: [number, number, number];
+  customTangent?: [number, number, number];
+}
+
+export interface UnitModelSnappedUnit {
+  id: string;
+  parentId: string;
+  parentPortId: string;
+  childPortId: string;
+  rollDeg: number;
+  tiltDeg?: number;
+  flip?: boolean;
+}
+
+export interface UnitModelPortAnchor3D {
+  unitId: string;
+  portId: string;
+  kind: UnitModelConnectorKind;
+  targetIndex: number;
+  label: string;
+  position: [number, number, number];
+  normal: [number, number, number];
+  tangent: [number, number, number];
+  faceOutline?: [number, number, number][];
+  /** Shared triangulation in the port frame for curved or concave highlights. */
+  localFaceTriangles?: Float32Array;
+  occupied?: boolean;
+  selected?: boolean;
+  isCustom?: boolean;
+}
+
+export interface UnitModelJoint3D {
+  id: string;
+  unitA: string;
+  portA: string;
+  unitB: string;
+  portB: string;
+  from: [number, number, number];
+  to: [number, number, number];
+  axis: [number, number, number];
+  angleDeg: number;
+  gapMm: number;
+  childUnitId?: string;
+}
+
+export interface UnitModelAssemblyInfo {
+  mode: UnitModelAssemblyMode;
+  connectLayout: UnitModelConnectLayout;
+  connectorKind: UnitModelConnectorKind;
+  unitCount: number;
+  jointCount: number;
+  pivotMotionDeg: number;
+  candidates: UnitModelPortAnchor3D[];
+  ports: UnitModelPortAnchor3D[];
+  joints: UnitModelJoint3D[];
+  maxGapMm: number;
+  unitSizeMm: [number, number, number];
+  triangleCount: number;
+  sourceLabel: string;
+  warning?: string;
+}
+
+export interface UnitModelConfig {
+  sourceMode: UnitModelSourceMode;
+  preset: UnitModelPreset;
+  customMesh?: ImportedUnitMesh3D;
+  targetSizeMm: number;
+  orientation: UnitModelOrientation;
+  assemblyMode: UnitModelAssemblyMode;
+  connectLayout: UnitModelConnectLayout;
+  connectorKind: UnitModelConnectorKind;
+  connectionPorts: UnitModelPortDef[];
+  surfaceCols: number;
+  surfaceRows: number;
+  surfaceUnitScale: number;
+  gridRows: number;
+  gridCols: number;
+  chainCount: number;
+  pivotMotionDeg: number;
+  snappedUnits: UnitModelSnappedUnit[];
+  showPins?: boolean;
+}
 
 export type PullCutSourceMode = 'preset' | 'custom';
 export type PullCutPattern = 'concentricCircle' | 'polygonRing' | 'spiralCut' | 'petalWave' | 'linearGrid';
@@ -467,6 +577,7 @@ export interface DesignState {
   selfLock: SelfLockConfig;
   kerfBend: KerfBendConfig;
   pullCut: PullCutConfig;
+  unitModel: UnitModelConfig;
   material: MaterialConfig;
 }
 
@@ -611,6 +722,7 @@ export interface ModuleTierSummary {
 }
 
 export interface PipelineOutput {
+  unitModelAssembly?: UnitModelAssemblyInfo;
   origamiAssembly?: OrigamiAssemblyInfo;
   origamiCreases3D?: OrigamiCrease3D[];
   origamiSheetWidth?: number;

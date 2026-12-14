@@ -16,12 +16,12 @@ function cross(a: Point2D, b: Point2D, p: Point2D) {
   return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
-function convexHull(points: Point2D[]): Point2D[] {
+export function convexHull<T extends Point2D>(points: T[]): T[] {
   points.sort((a, b) => a.x - b.x || a.y - b.y);
   const unique = points.filter((p, i) => !i || p.x !== points[i - 1].x || p.y !== points[i - 1].y);
   if (unique.length <= 2) return unique;
-  const lower: Point2D[] = [], upper: Point2D[] = [];
-  function append(chain: Point2D[], p: Point2D) {
+  const lower: T[] = [], upper: T[] = [];
+  function append(chain: T[], p: T) {
     while (chain.length >= 2 && cross(chain[chain.length - 2], chain[chain.length - 1], p) <= 0) {
       chain.pop();
     }
@@ -62,6 +62,15 @@ function craftWarnings(
   const { material, module, interlocking, weaving, selfLock } = state;
   const preset = MATERIAL_PRESETS[material.id];
   const warnings: string[] = [];
+  if (module === 'unitModel') {
+    warnings.push('先用 3D 打印或 CNC 制作单元样件。二维轮廓仅供定位，重量按等厚壳体估算。');
+    warnings.push(state.unitModel.connectorKind === 'face'
+      ? '先检查连接面的贴合范围与间隙，再选胶接或磁吸。活动关节需另设转轴。'
+      : '活动铆钉或销轴仅作示意。用试孔校准配合公差，检查全行程干涉后再批量加工。');
+    warnings.push('可导出 GLB 核对空间关系，或用 XR 装配清单逐件定位。');
+    if (level !== 'stable') warnings.push('支撑范围偏小，建议增设底座并用样件复核重心。');
+    return warnings;
+  }
   switch (material.id) {
     case 'basswood':
     case 'birch':

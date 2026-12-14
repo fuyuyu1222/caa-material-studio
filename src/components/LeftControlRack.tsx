@@ -11,8 +11,11 @@ import {
   SELFLOCK_PATTERN_PRESETS,
   SELFLOCK_JOIN_PRESETS,
   KIRIGAMI_JOIN_PRESETS,
-  SURFACE_PRESETS,
+  SURFACE_PRESETS, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS,
 } from '../data/presets';
+import { UnitModelStage, unitModeName, unitSurfaceNames } from './UnitModelStage';
+import { parseUnitModelFile, suggestDefaultUnitPorts } from '../engine/unitModelImport';
+import type { UnitModelConfig } from '../types/design';
 import { KerfStage } from './KerfStage';
 import { defaultKerfConnectionPoints, pointInSheet, resolveKerfConnectionPoints2D } from '../engine/kerfHinge';
 import { createDefaultKerfZone, resolveKerfSheetOutline, resolveKerfZones } from '../engine/kerfBend';
@@ -38,6 +41,7 @@ const modules = [
   ['origami', '折纸成型', 'Origami'],
   ['kerfBend', '切缝弯板', 'Kerf Bend'],
   ['pullCut', '拉花成型', 'Pull-Cut'],
+  ['unitModel', '单元构成', 'STL · STEP'],
 ] as const;
 
 const shortNames: Record<SurfaceType, string> = {
@@ -47,6 +51,10 @@ const shortNames: Record<SurfaceType, string> = {
 };
 
 const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
+  unitModel: <>
+    <path d="M7 10 21 3h9l13 7v13l-18 8-18-8ZM7 10l18 8 18-8M25 18v13M21 3l4 15 5-15"/>
+    <g fill="currentColor"><circle cx="7" cy="10" r="1.8"/><circle cx="43" cy="10" r="1.8"/><circle cx="25" cy="18" r="2"/><circle cx="25" cy="31" r="1.8"/></g>
+  </>,
   origami: <><path d="M3 17 25 3 47 17 25 31ZM3 17l22 5 22-5M25 3v19"/><path strokeDasharray="2 2" d="m3 17 22-5 22 5M25 22v9"/></>,
   pullCut: <>
     <ellipse cx="25" cy="24" rx="21" ry="6"/>
@@ -1275,6 +1283,244 @@ function KerfBendControls(props:KerfControlProps) {
   </>;
 }
 
+type UnitControlProps = Pick<LeftControlRackProps, 'state' | 'output' | 'onPatchState' | 'unitTools'>;
+const unitBox = 'space-y-1.5 rounded-md border border-swiss-line bg-white p-2';
+const unitAction = 'flex w-full items-center justify-center gap-1.5 rounded bg-swiss-cobalt p-2 text-[11px] font-semibold text-white hover:bg-swiss-cobaltHover disabled:opacity-50';
+const portStyle = 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-600';
+
+function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
+  const u = state.unitModel, a = output.unitModelAssembly;
+  const file = useRef<HTMLInputElement>(null);
+  const importing = useRef<File | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [candidateId, setCandidateId] = useState('');
+  const custom = u.sourceMode === 'custom' ? u.customMesh : undefined;
+  const kind = u.connectorKind;
+  const available = (a?.candidates ?? []).filter(p => p.kind === kind && !p.selected);
+  const candidate = available.find(p => p.portId === candidateId) ?? available[0];
+  const full = t.ports.length >= 8;
+  useEffect(() => () => { importing.current = null; }, []);
+
+  function replaceSource(patch: Partial<UnitModelConfig>) {
+    setError('');
+    setCandidateId('');
+    t.setPickSurface(false);
+    t.setChildPort('');
+    t.select('');
+    t.update({ ...patch, connectionPorts: [], snappedUnits: [] });
+  }
+  async function load(source: File) {
+    importing.current = source;
+    setLoading(true);
+    setError('');
+    try {
+      const customMesh = await parseUnitModelFile(source.name, await source.arrayBuffer());
+      if (importing.current === source) replaceSource({ sourceMode: 'custom', customMesh, orientation: 'orig' });
+    } catch (reason) {
+      if (importing.current === source) setError(reason instanceof Error ? reason.message : '无法解析模型，请检查文件。');
+    } finally {
+      if (importing.current === source) setLoading(false);
+    }
+  }
+  function recommend(connectorKind: UnitModelConfig['connectorKind']) {
+    const connectionPorts = suggestDefaultUnitPorts(a?.candidates ?? [], connectorKind);
+    setCandidateId('');
+    t.setPickSurface(false);
+    t.setChildPort('');
+    t.select('');
+    t.update({ connectorKind, connectionPorts, snappedUnits: [] });
+  }
+
+  return <>
+    <fieldset className={unitBox} disabled={loading}>
+      <legend className="px-1 font-semibold">三维单元体来源</legend>
+      <input hidden type="file" ref={file} accept=".stl,.step,.stp" onChange={e => {
+        const source = e.currentTarget.files?.[0];
+        e.currentTarget.value = '';
+        if (source) void load(source);
+      }}/>
+      <button className={unitAction} onClick={() => file.current?.click()} aria-busy={loading}>
+        <Upload size={14}/><span aria-live="polite">{loading ? '正在解析三维模型...' : '导入 STL / STEP 单元模型'}</span>
+      </button>
+      {error && <p role="alert" className="break-words text-red-700">{error}</p>}
+      {custom && <div className="rounded border border-emerald-200 bg-emerald-50 p-2 text-emerald-900">
+        <strong className="block truncate" title={custom.name}>{custom.name}</strong>
+        <p className="text-[10px]">{custom.format.toUpperCase()} · {custom.triangleCount.toLocaleString('zh-CN')} 面 · 原始 {custom.origSizeMm.map(v => +v.toFixed(2)).join('×')} mm</p>
+        <button className="mt-1 font-semibold underline" onClick={() => replaceSource({ sourceMode: 'preset', orientation: 'orig' })}>切换回预设</button>
+      </div>}
+      <div className="grid grid-cols-2 gap-1">
+        {UNIT_MODEL_PRESETS.map(p => {
+          const active = u.sourceMode === 'preset' && u.preset === p.id;
+          return <button key={p.id} aria-pressed={active} title={p.nameEn} className={pill + (active ? selected : idle)}
+            onClick={() => !active && replaceSource({ sourceMode: 'preset', preset: p.id, orientation: 'orig' })}>{p.nameZh}</button>;
+        })}
+      </div>
+      <Slider label="单元尺寸" value={u.targetSizeMm} min={25} max={220} step={5} unit=" mm" change={targetSizeMm => t.update({ targetSizeMm })}/>
+      <p className="font-semibold text-swiss-muted">朝向修正</p>
+      <div className="grid grid-cols-3 gap-1">
+        {([['orig', '原始'], ['zToY', 'Z→Y 躺平'], ['xToY', 'X→Y 翻正']] as const).map(([orientation, label]) =>
+          <button key={orientation} aria-pressed={orientation === u.orientation} className={pill + (orientation === u.orientation ? selected : idle)}
+            onClick={() => orientation !== u.orientation && replaceSource({ orientation })}>{label}</button>)}
+      </div>
+      {t.ports.length + u.snappedUnits.length > 0 && <p className="text-[10px] text-swiss-muted">更换模型或修正朝向会重置连接位与搭接。</p>}
+      <details className="border-t border-swiss-line pt-1.5 text-[10px] leading-relaxed text-swiss-muted">
+        <summary className="cursor-pointer font-semibold text-swiss-ink">STL / STEP 导入与导出说明</summary>
+        <p className="mt-1">按 mm 读取，单元尺寸控制最长边。STEP（AP203 / AP214 / AP242）保留 B-Rep 真实面的分组，STL 自动聚类共面三角片。建议每件少于 3 万个三角面。</p>
+        <p>顶部 GLB 可用于 3D 打印前处理，XR JSON 用于 Phase 2 辅助组装。二维图纸仅表示单元占位尺寸。</p>
+      </details>
+      {a?.warning && <p className="text-amber-800">{a.warning}</p>}
+    </fieldset>
+    <fieldset className={unitBox} disabled={loading}>
+      <legend className="px-1 font-semibold">连接面 / 连接点设置</legend>
+      <div className="grid grid-cols-2 gap-1">
+        {(['face', 'point'] as const).map(k => <button key={k} aria-pressed={kind === k}
+          className={pill + (kind === k ? selected : idle)} onClick={() => kind !== k && recommend(k)}>
+          {k === 'face' ? '连接面 (Face)' : '连接点 (Point)'}
+        </button>)}
+      </div>
+      <div className="grid grid-cols-[1fr_1.4fr_.8fr] gap-1">
+        <button className={pill + idle} onClick={() => recommend(kind)}>自动推荐</button>
+        <button className={pill + (t.pickSurface ? portStyle : idle)} aria-pressed={t.pickSurface}
+          onClick={() => t.setPickSurface(!t.pickSurface)}>点击表面自选</button>
+        <button className={pill + idle} onClick={() => t.setPorts([], true)}>清空</button>
+      </div>
+      {!!t.ports.length && <div className="flex flex-wrap gap-1">
+        {t.ports.map(p => <button key={p.id} className={pill + portStyle} title="移除连接位及依赖它的搭接"
+          onClick={() => t.removePort(p.id)}>{p.id} · {p.label ?? (kind === 'face' ? '连接面 ' : '连接点 ') + (p.targetIndex + 1)} ×</button>)}
+      </div>}
+      <div className="flex gap-1">
+        <select className="min-w-0 flex-1 rounded border border-swiss-line bg-white px-2 py-1" aria-label="候选连接位"
+          value={candidate?.portId ?? ''} onChange={e => setCandidateId(e.target.value)} disabled={full || !candidate}>
+          {!candidate && <option value="">无剩余候选位</option>}
+          {available.map(p => <option key={p.portId} value={p.portId}>{p.label}</option>)}
+        </select>
+        <button className={pill + selected + ' disabled:opacity-40'} disabled={full || !candidate}
+          onClick={() => t.toggleCandidate(candidate)}>+ 添加</button>
+      </div>
+      <p className={'text-[10px] leading-relaxed ' + (t.pickSurface ? 'text-emerald-800' : 'text-swiss-muted')}>
+        {full ? '已设 8 个连接位，移除一个后可继续添加。' : t.pickSurface
+          ? '当前为表面自选模式：直接点击右侧 3D 模型任意位置即可放置自定义连接位。'
+          : '点击右侧 3D 模型上的候选面或点即可增删连接位（最多 8 个）。'}
+      </p>
+      {u.snappedUnits.length > 0 && <p className="text-[10px] text-amber-800">切换类型、自动推荐或清空会重置已有搭接。</p>}
+    </fieldset>
+    <button className={unitAction} disabled={loading} onClick={() => t.stage(true)}>进入 ② 构成与组合 →</button>
+  </>;
+}
+
+function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
+  const u = state.unitModel, units = u.snappedUnits;
+  const active = units.find(item => item.id === t.selectedId);
+  const slider = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    slider.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [active?.id]);
+  return <div className={unitBox}>
+    <p className="font-semibold">点击橙色端口挂接，点蓝环调角 · {output.unitModelAssembly?.unitCount}/24</p>
+    <div className="grid grid-cols-[1.35fr_1.25fr_1fr] gap-1">
+      <button className={pill + selected + ' disabled:opacity-40'} disabled={!t.canAttach} onClick={() => t.attach()}>+ 挂接一个</button>
+      <button className={pill + idle + ' disabled:opacity-40'} disabled={!units.length} onClick={() => t.setUnits(units.slice(0, -1))}>撤销上一个</button>
+      <button className={pill + idle} onClick={() => t.setUnits([])}>重置</button>
+    </div>
+    <label className="flex items-center justify-between">新件端口
+      <select className="rounded border border-swiss-line bg-white px-2 py-1" value={t.childPort} onChange={e => t.setChildPort(e.target.value)}>
+        {t.root.map(p => <option key={p.portId} value={p.portId}>{p.portId} · {p.label}</option>)}
+      </select>
+    </label>
+    <Slider label="新件默认转角" value={t.rollDeg} min={-180} max={180} step={1} unit="°" change={t.setRollDeg}/>
+    {u.connectorKind === 'point' && <Slider label="倾角" value={t.tiltDeg} min={-60} max={60} step={1} unit="°" change={t.setTiltDeg}/>}
+    <Toggle label="翻转朝向" value={t.flip} change={t.setFlip}/>
+    {active && <div ref={slider} className="rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft px-1.5 text-swiss-cobalt">
+      <Slider label={active.id + ' 独立转角'} value={active.rollDeg} min={-180} max={180} step={1} unit="°"
+        change={rollDeg => t.setUnits(units.map(item => item === active ? { ...item, rollDeg } : item))}/>
+    </div>}
+    {units.map(item => <div key={item.id} className="flex items-center gap-1">
+      <button className={pill + 'flex-1 text-left ' + (active === item ? selected : idle)} aria-pressed={active === item} onClick={() => t.select(item.id)}>
+        {item.id} → {item.parentId} ({item.parentPortId} ↔ {item.childPortId}) · {item.rollDeg}°
+      </button>
+      <button className="px-1.5 text-sm hover:text-red-600" title="删除该件及其子件" aria-label={'删除' + item.id + '及子件'}
+        onClick={() => t.removeUnit(item.id)}>×</button>
+    </div>)}
+  </div>;
+}
+
+function UnitModelControls(props: UnitControlProps) {
+  const { state, output, unitTools: t, onPatchState } = props;
+  const u = state.unitModel, a = output.unitModelAssembly;
+  const single = u.assemblyMode === 'single', surface = u.assemblyMode === 'surface';
+  const layout = u.connectLayout;
+  const face = u.connectorKind === 'face';
+  const source = a?.sourceLabel ?? unitModeName({ ...u, assemblyMode: 'single' }, state.surface.type);
+  return <div className="space-y-2.5 text-[11px]">
+    <UnitModelStage composed={!single} tools={t}/>
+    {single ? <UnitEditor {...props}/> : <>
+      <div className="flex items-center gap-1 rounded border border-swiss-line bg-white p-2">
+        <span className="min-w-0 truncate font-semibold" title={source}>{source}</span>
+        <span className="shrink-0 text-[10px] text-swiss-muted">· {t.root.length} 个连接{face ? '面' : '点'} · {u.targetSizeMm} mm</span>
+        <button className="ml-auto shrink-0 font-semibold text-swiss-cobalt" onClick={() => t.stage(false)}>修改单元</button>
+      </div>
+      {t.root.length > t.ports.length && <p className="text-[10px] text-swiss-muted">当前连接位不足，已采用自动推荐。可在「修改单元」中自选。</p>}
+      <fieldset>
+        <legend className="mb-1 font-semibold text-swiss-muted">构成方式</legend>
+        <div className="grid grid-cols-2 gap-1.5">
+          {(['surface', 'connect'] as const).map(mode => <button key={mode} aria-pressed={mode === u.assemblyMode}
+            className={card + (mode === u.assemblyMode ? selected : idle)} onClick={() => t.setCompose(mode)}>
+            <strong className="block text-xs">{mode === 'surface' ? '三大基本曲面' : '自由连接组合'}</strong>
+            <span className="text-[9px] opacity-80">{mode === 'surface' ? '莫比乌斯环 / 环形 / 马鞍面' : '动网 / 折链 / 辐射环 / 逐个搭接'}</span>
+          </button>)}
+        </div>
+      </fieldset>
+      {surface ? <div className={unitBox}>
+        <div className="grid grid-cols-3 gap-1">
+          {SURFACE_PRESETS.map(p => <button key={p.type} aria-pressed={state.surface.type === p.type}
+            className={pill + (state.surface.type === p.type ? selected : idle)}
+            onClick={() => state.surface.type !== p.type && onPatchState({ surface: p.config })}>
+            {unitSurfaceNames[p.type]}
+          </button>)}
+        </div>
+        <Slider label="U 向排数" value={u.surfaceCols} min={3} max={12} step={1} change={surfaceCols => t.update({ surfaceCols })}/>
+        <Slider label="V 向排数" value={u.surfaceRows} min={2} max={8} step={1} change={surfaceRows => t.update({ surfaceRows })}/>
+        <Slider label="单元尺度" value={u.surfaceUnitScale} min={.65} max={1.35} step={.01} change={surfaceUnitScale => t.update({ surfaceUnitScale })}/>
+        <p className="text-[10px] leading-relaxed text-swiss-muted">以 90 mm 单元适配曲面间距，尺寸与尺度共同控制疏密。可在下方步骤 2 调形，或在 3D 视口拖动蓝色控制点。</p>
+        {a?.warning && <p className="text-amber-800">{a.warning}</p>}
+      </div> : <>
+        <div className="grid grid-cols-2 gap-1.5">
+          {UNIT_MODEL_CONNECT_LAYOUTS.map(p => <button key={p.id} aria-pressed={layout === p.id}
+            className={pill + 'py-2 text-left ' + (layout === p.id ? selected : idle)}
+            onClick={() => t.update({ connectLayout: p.id })}>
+            <strong className="block text-[11px]">{p.nameZh}</strong>
+            <span className="opacity-75">{p.noteZh}</span>
+          </button>)}
+        </div>
+        <div className="space-y-1 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
+          <Slider label="自由转动角" value={u.pivotMotionDeg} min={-65} max={65} step={1} unit="°"
+            change={pivotMotionDeg => t.update({ pivotMotionDeg })}/>
+          <div className="grid grid-cols-4 gap-1">
+            {[-35, 0, 25, 45].map(deg => <button key={deg} className={pill + (u.pivotMotionDeg === deg ? selected : idle)}
+              onClick={() => t.update({ pivotMotionDeg: deg })}>{deg > 0 ? '+' : ''}{deg}°</button>)}
+          </div>
+          <button aria-pressed={t.playing} className={unitAction} onClick={() => t.setPlaying(!t.playing)}>
+            {t.playing ? '⏸ 暂停转动' : '▶ 自动转动演示'}
+          </button>
+          <Toggle label="显示连接销钉" value={u.showPins ?? true} change={showPins => t.update({ showPins })}/>
+          {a?.warning && <p className="text-amber-800">{a.warning}</p>}
+        </div>
+        {layout === 'snap' ? <UnitSnapControls {...props}/> : layout === 'staggeredGrid' ? <div>
+          <Slider label="排数" value={u.gridRows} min={2} max={4} step={1} change={gridRows => t.update({ gridRows })}/>
+          <Slider label="列数" value={u.gridCols} min={2} max={4} step={1} change={gridCols => t.update({ gridCols })}/>
+        </div> : <Slider label="单元数量" value={u.chainCount} min={layout === 'ring' ? 3 : 2} max={12} step={1}
+          change={chainCount => t.update({ chainCount })}/>}
+      </>}
+      <div className="space-y-1 rounded border border-amber-200 bg-amber-50/70 p-2 text-[10px] leading-relaxed text-amber-950">
+        <strong className="block text-[11px]">制造与导出</strong>
+        <p>在顶部导出 <b>GLB</b> 装配模型，用 Rhino 或 Blender 核对尺寸、实体闭合与间隙后再做 3D 打印。导出 <b>XR JSON</b> 可用于 Phase 2 AR 辅助组装。</p>
+        <p>{face ? '面连接可用磁铁、定位销或胶粘固定，先试装检查贴合范围。' : '点连接可用间隙配合的转轴销或铆钉，先试装两件检查转动间隙。'}</p>
+      </div>
+    </>}
+  </div>;
+}
+
 export function LeftControlRack(props: LeftControlRackProps) {
   const { state, viewport, onPatchState, onUpdateControlPoint, onResetControlPoints, onChangeViewport } = props;
   const { surface, module, kirigami, interlocking, weaving, selfLock, material } = state;
@@ -1293,7 +1539,8 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
   const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
-  const showSurfaceControls = module !== 'pullCut' && module !== 'kerfBend' && (module !== 'origami' || state.origami.assemblyMode === 'surface');
+  const showSurfaceControls = (module !== 'unitModel' || state.unitModel.assemblyMode === 'surface') &&
+    module !== 'pullCut' && module !== 'kerfBend' && (module !== 'origami' || state.origami.assemblyMode === 'surface');
   const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
   const allowedJoinModes = getAllowedSelfLockJoinModes(selfLock.pattern);
   const joinPresets = SELFLOCK_JOIN_PRESETS.filter(p => allowedJoinModes.includes(p.id));
@@ -1304,18 +1551,19 @@ export function LeftControlRack(props: LeftControlRackProps) {
   return <aside aria-label="设计参数" className="h-full min-h-0 w-[320px] max-w-full shrink-0 overflow-y-auto overscroll-contain border-r border-swiss-line bg-swiss-paper text-swiss-ink">
     {/* STEP 1: SHEET STRUCTURE MODULE FIRST */}
     <Section step="1" zh="结构方式" en="STRUCTURE">
-      <div className="mb-2.5 grid grid-cols-2 gap-1.5">
+      <div className="mb-2.5 grid grid-cols-4 gap-1">
         {modules.map(([type, zh, en]) => <button type="button" key={type} aria-pressed={module === type}
           onClick={() => onPatchState(type === 'selfLock' && module !== 'selfLock'
             ? { module: type, selfLock: { viewMode: 'unit' } }
             : { module: type })}
-          className={card + (type==='pullCut'?'col-span-2 flex items-center justify-center gap-3 [&>svg]:mx-0 ':'') + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
+          className={card + (module === type ? 'border-swiss-cobalt bg-swiss-cobalt text-white [--card-bg:#2546F0]' : idle + ' [--card-bg:white]')}>
           <Thumbnail kind={type}/>
           <span className="block text-xs font-semibold">{zh}</span>
-          <span className="text-[10px] opacity-80">{en}</span>
+          <span className="block whitespace-nowrap text-[9px] opacity-80">{en}</span>
         </button>)}
       </div>
 
+      {module === 'unitModel' && <UnitModelControls {...props}/>}
       {module === 'origami' && <OrigamiControls {...props} />}
       {module === 'pullCut' && <PullCutControls state={state} onPatchState={onPatchState}/>}
       {module === 'kerfBend' && <KerfBendControls {...props}/>}
@@ -1503,7 +1751,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
             })}
             className={card + (active ? selected + ' border-[1.5px]' : idle)}>
             <Thumbnail kind={preset.type}/>
-            <span className="block text-[11px] font-semibold">{module === 'origami' ? ORIGAMI_SURFACE_NAMES[preset.type] : preset.nameZh}</span>
+            <span className="block text-[11px] font-semibold">{module === 'unitModel' ? unitSurfaceNames[preset.type] : module === 'origami' ? ORIGAMI_SURFACE_NAMES[preset.type] : preset.nameZh}</span>
             <span className="block text-[9px] opacity-75">{shortNames[preset.type]}</span>
           </button>;
         })}
@@ -1594,7 +1842,8 @@ export function LeftControlRack(props: LeftControlRackProps) {
     </Section>
 
     {/* STEP 4: 2D BLUEPRINT */}
-    <Section step={showSurfaceControls ? '4' : '3'} zh="2D 切割图纸" en="2D CUT SHEET">
+    <Section step={showSurfaceControls ? '4' : '3'} zh={module === 'unitModel' ? '2D 单元占位图' : '2D 切割图纸'} en={module === 'unitModel' ? 'FOOTPRINTS' : '2D CUT SHEET'}>
+      {module === 'unitModel' && <p className="mb-2 text-[10px] text-swiss-muted">矩形标注各单元的占位尺寸，三维几何请导出 GLB。</p>}
       <Blueprint output={props.output} onOpenBlueprint={props.onOpenBlueprint}/>
     </Section>
   </aside>;

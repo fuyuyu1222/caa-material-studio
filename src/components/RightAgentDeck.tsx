@@ -1,19 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
 import { DEEPSEEK_PROMPT_CHIPS, isDeepSeekConfigured } from '../ai/deepseek';
+import { unitModeName } from './UnitModelStage';
 import { pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type { AgentMessage, DesignVariantProposal } from '../types/design';
 import type { RightAgentDeckProps } from '../types/ui';
 
 const primary = 'rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-swiss-cobaltHover';
 const outline = 'rounded-md border border-swiss-line bg-white px-2 py-1.5 text-xs hover:border-swiss-lineStrong hover:bg-swiss-subtle';
+const unitModelPrompts = ['单元铺莫比乌斯环', '单元铺马鞍面', '单元交错动网', '单元连动链', '单元辐射环', '单元逐个搭接', '对比3种单元构成方案']
+  .map(prompt => ({ label: prompt, prompt }));
 const origamiPrompts = ['用折纸铺满莫比乌斯环', '按连接点生成马鞍面', '再吸附 3 个模块', '对比折纸三大曲面方案']
   .map(prompt => ({ label: prompt, prompt }));
 const kerfPrompts = ['弯板加连接点','四角连接点','铰接网','铰接链','辐射环','转大一点','反向转动','对比3种铰接方案']
   .map(prompt => ({ label: prompt, prompt }));
 const pullCutPrompts = ['拉高一点','加扭转','六边形拉花','花瓣拉花','螺旋拉花','对比3种拉花方案']
   .map(prompt => ({ label: prompt, prompt }));
-const moduleNames = { pullCut: '拉花成型', kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
+const moduleNames = { unitModel: '单元构成', pullCut: '拉花成型', kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
 const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
 const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
 
@@ -101,7 +104,7 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
         </div>
         <footer className="max-h-[52%] shrink-0 space-y-2 overflow-y-auto border-t border-swiss-line p-3">
           <div aria-label="快捷提示词" className="flex flex-wrap gap-1">
-            {(props.state.module === 'kerfBend' ? kerfPrompts : props.state.module === 'pullCut' ? pullCutPrompts : props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
+            {(props.state.module === 'unitModel' ? unitModelPrompts : props.state.module === 'kerfBend' ? kerfPrompts : props.state.module === 'pullCut' ? pullCutPrompts : props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
               className="rounded-full border border-swiss-line bg-white px-2 py-1 text-[11px] hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-50">{chip.label}</button>)}
           </div>
           {warnings.length > 0 && <details className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
@@ -132,6 +135,7 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
               </div>
               <div className="flex flex-wrap gap-1 text-[11px]">
                 {[
+                  s.state.module === 'unitModel' ? unitModeName(s.state.unitModel, s.state.surface.type) :
                   s.state.module === 'pullCut' ? pullCutName(s.state.pullCut) : s.state.module === 'origami'
                     ? (s.state.origami.sourceMode === 'custom' ? s.state.origami.customPattern?.name : undefined) ?? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh
                     : s.state.module === 'kerfBend'

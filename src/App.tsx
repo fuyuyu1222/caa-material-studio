@@ -7,6 +7,7 @@ import {
 } from './ai/deepseek';
 import { BlueprintModal } from './components/BlueprintModal';
 import { DeepSeekModal } from './components/DeepSeekModal';
+import { unitModeName, useUnitModelTools } from './components/UnitModelStage';
 import { useKerfTools } from './components/KerfStage';
 import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
@@ -93,7 +94,7 @@ const WELCOME_MESSAGE: AgentMessage = {
 export default function App() {
   const initialUrl = useMemo(() => parseInitialStudioUrl(), []);
   const [activePhase, setActivePhase] = useState<StudioPhase>(() => initialUrl.phase ?? 'phase1');
-  const [designState, setDesignState] = useState<DesignState>(() => {
+  const [parameters, setDesignState] = useState<DesignState>(() => {
     const base: DesignState = {
       ...DEFAULT_DESIGN_STATE,
       surface: {
@@ -136,7 +137,15 @@ export default function App() {
 
   // Run full parametric + fabrication + stability pipeline
   const prevOutputRef = useRef<PipelineOutput | null>(null);
-  const output = useMemo<PipelineOutput>(() => runDesignPipeline(designState), [designState]);
+  const output = useMemo<PipelineOutput>(() => runDesignPipeline(parameters), [parameters]);
+  // Use the actual count after mesh-budget limits and invalid attachments are accounted for.
+  const designState = useMemo(() => {
+    const model = output.unitModelAssembly;
+    if (!model) return parameters;
+    const material = MATERIAL_PRESETS[parameters.material.id].nameZh;
+    const name = unitModeName(parameters.unitModel, parameters.surface.type);
+    return { ...parameters, title: `${material} · 单元构成 · ${name} (${model.unitCount}件)` };
+  }, [parameters, output.unitModelAssembly]);
 
   // Cleanly dispose superseded Three.js geometries after commit
   useEffect(() => {
@@ -167,13 +176,28 @@ export default function App() {
     if (activePhase !== 'phase1' || output.kerfAssembly?.mode !== 'hinge' || blueprintOpen) setPlaying(false);
   },[activePhase,output.kerfAssembly?.mode,blueprintOpen,setPlaying]);
 
+  const animateUnitModel = useCallback((pivotMotionDeg: number) => {
+    setDesignState(prev => prev.module === 'unitModel' && prev.unitModel.assemblyMode === 'connect'
+      && prev.unitModel.pivotMotionDeg !== pivotMotionDeg
+      ? { ...prev, unitModel: { ...prev.unitModel, pivotMotionDeg } } : prev);
+  }, []);
+  const unitTools = useUnitModelTools(designState.unitModel, output.unitModelAssembly,
+    unitModel => handlePatchState({ unitModel }), animateUnitModel);
+  const { setPlaying: setUnitPlaying } = unitTools;
+  useEffect(() => {
+    if (activePhase !== 'phase1' || blueprintOpen) setUnitPlaying(false);
+  }, [activePhase, blueprintOpen, setUnitPlaying]);
+
   const handlePatchState = useCallback((patch: DeepPartial<DesignState>) => {
     if (patch.kerfBend?.pivotMotionDeg !== undefined || patch.kerfBend?.assemblyMode || patch.module) setPlaying(false);
-    if (patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout) {
+    if (patch.unitModel?.pivotMotionDeg !== undefined || patch.unitModel?.assemblyMode || patch.module) setUnitPlaying(false);
+    if (patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout ||
+        patch.module === 'unitModel' || patch.unitModel?.assemblyMode || patch.unitModel?.connectLayout) {
       setViewport(v=>({...v,assemblyStep:0,explodedFactor:0}));
     }
     setDesignState((prev) => {
       const next = applyDesignPatch(prev, patch);
+      if (next.module === 'unitModel') return next;
       if (
         !patch.title &&
         ((patch.surface?.type !== undefined && (next.module !== 'origami' || next.origami.assemblyMode === 'surface')) ||
@@ -261,6 +285,7 @@ export default function App() {
   const handleSelectRecipe = useCallback(
     (recipe: DesignState) => {
       setPlaying(false);
+      setUnitPlaying(false);
       setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(recipe))));
       setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
       showToast(`已载入案例：${recipe.title}`);
@@ -377,6 +402,7 @@ export default function App() {
   const handleRestoreSnapshot = useCallback(
     (snapshot: DesignSnapshot) => {
       setPlaying(false);
+      setUnitPlaying(false);
       setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(snapshot.state))));
       setViewport((v) => ({ ...v, assemblyStep: 0 }));
       showToast(`已恢复快照：${snapshot.name}`);
@@ -470,6 +496,7 @@ export default function App() {
       {activePhase === 'phase1' ? (
         <main className="flex min-h-0 flex-1 overflow-hidden">
           <LeftControlRack
+            unitTools={unitTools}
             kerfTools={kerfTools}
             origamiSnapOptions={origamiSnapOptions}
             onChangeOrigamiSnapOptions={setOrigamiSnapOptions}
@@ -485,6 +512,7 @@ export default function App() {
 
           <section className="relative flex min-w-0 flex-1 overflow-hidden bg-[#F7F7F5]">
             <Viewport3D
+              unitTools={unitTools}
               kerfTools={kerfTools}
               origamiSnapOptions={origamiSnapOptions}
               onChangeOrigamiSnapOptions={setOrigamiSnapOptions}
