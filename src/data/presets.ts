@@ -224,6 +224,8 @@ export const ORIGAMI_HINGE_PRESETS = [
   { id: 'auto', nameZh: '自动选择', nameEn: 'Auto ≤1.5mm' },
   { id: 'scoreCrease', nameZh: '激光折痕', nameEn: 'Score Crease' },
   { id: 'fingerJoint', nameZh: '齿形拼插', nameEn: 'Finger Joint' },
+  { id: 'edgeLace', nameZh: '打孔穿线', nameEn: 'Edge Lacing' },
+  { id: 'metalFold', nameZh: '金属折叠', nameEn: 'Dot-Dash Fold' },
 ] as const;
 
 export const KERF_HINGE_LAYOUT_PRESETS: {id:KerfHingeLayout; nameZh:string; noteZh:string}[] = [
@@ -337,6 +339,7 @@ function recipe(
     pullCut?: Partial<PullCutConfig>;
     thickness?: number;
     origamiPattern?: OrigamiPattern;
+    origamiHinge?: OrigamiConfig['hingeMode'];
     kerf?: Partial<KerfBendConfig>;
     kerfPattern?: KerfPattern;
     kerfSheetShape?: Exclude<KerfSheetShape, 'custom'>;
@@ -366,8 +369,10 @@ function recipe(
     },
     module,
     origami: {
-      pattern: overrides?.origamiPattern ?? 'vFoldSpan', hingeMode: 'auto', knifeVariant: 'centerFan',
+      pattern: overrides?.origamiPattern ?? 'vFoldSpan', hingeMode: overrides?.origamiHinge ?? 'auto', knifeVariant: 'centerFan',
       fingerTeeth: 5, kerfTolerance: 0.12, cols: 10, rows: 2, pleatAngle: 90,
+      laceHoleMm: 2.4, lacePitchMm: 10, laceInsetMm: 3.5, showLacing: true,
+      foldDotMm: 1, foldDashMm: 5, foldBridgeMm: 1.5,
       sheetWidth: 260, sheetHeight: 220, foldProgress: 0.78, curvature: 0.5,
       ...ORIGAMI_PATTERN_PRESETS.find(p => p.id === overrides?.origamiPattern)?.defaults,
     },
@@ -490,6 +495,8 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('折角星冠 · 卡纸单件', 'torus', 'selfLock', 'cardboard', { selfLockPattern: 'origamiCrown', selfLockViewMode: 'unit' }),
   recipe('X 折圆拱 · 卡纸折纸', 'torus', 'origami', 'cardboard', { origamiPattern: 'xFormSpan' }),
   recipe('环形折筒 · 桦木拼插', 'torus', 'origami', 'birch', { origamiPattern: 'cylindricalV' }),
+  recipe('V 折拱形 · 桦木打孔穿线', 'torus', 'origami', 'birch', { origamiPattern: 'vFoldSpan', origamiHinge: 'edgeLace' }),
+  recipe('V 折拱形 · 铝板点划折痕', 'torus', 'origami', 'aluminum', { origamiPattern: 'vFoldSpan', origamiHinge: 'metalFold' }),
 ];
 
 export const QUICK_RECIPES = WORKSHOP_RECIPES;

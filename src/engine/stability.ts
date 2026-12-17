@@ -105,9 +105,13 @@ function craftWarnings(
     const slit = (material.thickness + selfLock.kerfTolerance).toFixed(2);
     warnings.push(`自锁卡槽宽度 ${slit} mm。先切 3 片标准单元做手工咬合试装，测试拔插阻尼与拱曲回弹，再批量排版切割。`);
   } else if (module === 'origami') {
-    warnings.unshift(resolveOrigamiHingeMode(state.origami.hingeMode, material.thickness) === 'fingerJoint'
-      ? `共 ${sheetCount} 块折板（F01–F${String(sheetCount).padStart(2, '0')}）。按当前齿榫公差 ${state.origami.kerfTolerance.toFixed(2)} mm 试切并校正切缝补偿，按编号依次干装互补齿榫。核对二面角后，木板用木工胶、亚克力用适配胶少量点粘。`
-      : '先用同批边料测试激光功率。按 3D 橙色山折在正面浅刻，绿色谷折翻面定位后浅刻，也可用虚线减弱折线。');
+    const mode = resolveOrigamiHingeMode(state.origami.hingeMode, material.thickness);
+    warnings.unshift({
+      edgeLace: `共 ${sheetCount} 块折板。按编号对齐相邻边的两排孔，逐对穿线，调好折角再打结。蓝线仅示意穿线路径，未模拟线的张力。`,
+      metalFold: '红色 CUT 图层包含点划折痕的圆孔与短缝。孔缝间保留连接桥。参数仅供试样，预览未计算折弯补偿、回弹或断裂。',
+      fingerJoint: `共 ${sheetCount} 块折板（F01–F${String(sheetCount).padStart(2, '0')}）。按当前齿榫公差 ${state.origami.kerfTolerance.toFixed(2)} mm 试切并校正切缝补偿，按编号依次干装互补齿榫。核对二面角后，木板用木工胶、亚克力用适配胶少量点粘。`,
+      scoreCrease: '先用同批边料测试激光功率。按 3D 橙色山折在正面浅刻，绿色谷折翻面定位后浅刻，也可用虚线减弱折线。',
+    }[mode]);
   } else if (module === 'pullCut') {
     warnings.unshift('先用薄牛皮卡纸、PP 或薄木皮试样。预览不计算断裂与回弹，提拉后可能需要支架定形。');
     if (sheetCount>1) warnings.unshift('连接位与销钉仅作定位示意，图纸未增加安装孔。先试装两片，确认转动时不干涉，再确定固定方式。');
@@ -186,6 +190,9 @@ export function evaluateStability(
   }
   const size = bounds.getSize(new Vector3());
   const center = sheetArea ? moment.divideScalar(sheetArea) : moment;
+  if (state.module === 'origami' && sheets.every(p => Number.isFinite(p.geometry.userData.flatAreaMm2))) {
+    sheetArea = sheets.reduce((total,p) => total+p.geometry.userData.flatAreaMm2,0);
+  }
   const threshold = state.module === 'pullCut' ? .5 : Math.max(8, size.y * 0.05);
   const contacts: Point2D[] = [];
   for (const { geometry } of sheets) {

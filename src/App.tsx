@@ -17,7 +17,7 @@ import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, pullCutName, KERF_PAT
 import { runDesignPipeline } from './engine/pipeline';
 import { exportLayoutToDXF } from './exporters/dxf';
 import { exportLayoutToSVG } from './exporters/svg';
-import { buildXRManifest, exportSceneToGLB, triggerDownload } from './exporters/xrExport';
+import { buildXRManifest, exportAssemblyFile, exportSceneToGLB, triggerDownload } from './exporters/xrExport';
 import type {
   AgentMessage,
   DeepPartial,
@@ -29,8 +29,12 @@ import type {
   PipelineOutput,
   ViewportOptions,
 } from './types/design';
-import { parseInitialStudioUrl } from './xr/assetAdapter';
-import { Phase2Workspace } from './xr/Phase2Workspace';
+import { disposeXRAsset, parseInitialStudioUrl } from './xr/assetAdapter';
+import { ModelImportDialog } from './xr/ModelImportDialog';
+import type { ImportedModel } from './xr/liveSyncClient';
+import { Phase2Workspace, usePicoBridgeStatus } from './xr/Phase2Workspace';
+import { connectLiveRoomStream, generateClientId, pushLiveRoomState } from './xr/liveSyncClient';
+import type { XRLiveRoomModelState } from './xr/liveBridgeTypes';
 import type { StudioPhase } from './xr/types';
 
 const STORAGE_SETTINGS_KEY = 'caa_material_studio_deepseek_v1';
@@ -87,7 +91,7 @@ const WELCOME_MESSAGE: AgentMessage = {
   content:
     '欢迎来到中国美院「材料探索」AI 工作台。推荐按左侧步骤探索：① 先选结构方式「自锁拼片 / 开槽插接 / 切割折叠 / 条带编织 / 折纸成型 / 切缝弯板」；② 「切缝弯板」支持直接导入 SVG / DXF 平面图形，手动拖动设定切缝位置与方向并自动弯折成型；③ 其余曲面结构可在 3D 画面里直接拖动圆点调形，或打字告诉我你的想法。',
   craftAdvice: [
-    '激光切割提示：导出的 DXF / SVG 已按 1:1 毫米分好红（切穿）、蓝（折痕）、绿（编号刻字）三层。',
+    '激光图纸可按 1:1 毫米导出为 DXF、SVG 或 Illustrator（.ai）。红色用于切穿，蓝色用于折痕，绿色用于编号刻字。',
     '在「切缝弯板」中可上传自定义平面矢量文件，实时拖动蓝点调位置、橙点调切缝方向。',
   ],
 };
@@ -95,6 +99,10 @@ const WELCOME_MESSAGE: AgentMessage = {
 export default function App() {
   const initialUrl = useMemo(() => parseInitialStudioUrl(), []);
   const [activePhase, setActivePhase] = useState<StudioPhase>(() => initialUrl.phase ?? 'phase1');
+  const [importRequest, setImportRequest] = useState<File[] | null>(() =>
+    typeof window !== 'undefined' && window.location.protocol === 'file:' ? [] : null);
+  const [importedModel, setImportedModel] = useState<ImportedModel | null>(null);
+  useEffect(() => () => disposeXRAsset(importedModel?.asset ?? null), [importedModel]);
   const [parameters, setDesignState] = useState<DesignState>(() => {
     const base: DesignState = {
       ...DEFAULT_DESIGN_STATE,
@@ -152,6 +160,77 @@ export default function App() {
     const name = unitModeName(parameters.unitModel, parameters.surface.type);
     return { ...parameters, title: `${material} · 单元构成 · ${name} (${model.unitCount}件)` };
   }, [parameters, output.unitModelAssembly, output.pullCutAssembly]);
+
+  // The workspace unmounts in Phase 1. Keep one host identity, room and auto-sync
+  // preference across the handoff, with only one phase bidding for writes at a time.
+  const room = initialUrl.room ?? 'studio';
+  const role = initialUrl.role ?? 'host';
+  const [clientId] = useState(() => generateClientId(role));
+  const bridgeStatus = usePicoBridgeStatus(room, role);
+  const [autoSync, setAutoSync] = useState(true);
+  const [liveStarted, setLiveStarted] = useState(initialUrl.sync === 'live');
+  const lastRoomState = useRef<XRLiveRoomModelState | null>(null);
+  const remoteDesignRef = useRef<DesignState | null>(null);
+  const onSyncDesignStateFromLive = useCallback((state: DesignState) => {
+    const next = state.pullCut?.connectionPorts && state.pullCut.snappedUnits
+      ? state : { ...state, pullCut: { ...DEFAULT_DESIGN_STATE.pullCut, ...state.pullCut } };
+    remoteDesignRef.current = next;
+    setDesignState(next);
+  }, []);
+  const hasBridge = !!bridgeStatus?.bridgeAvailable;
+  useEffect(() => {
+    if (!hasBridge || role !== 'host') return;
+    if (activePhase === 'phase2') {
+      setLiveStarted(true);
+      return;
+    }
+    return connectLiveRoomStream({
+      room, role, clientId,
+      onPresence: presence => {
+        if (presence.headsetConnected) {
+          if (!lastRoomState.current) phaseOneEdit.current = true;
+          setLiveStarted(true);
+        }
+      },
+      onState: state => {
+        if (state.rev <= (lastRoomState.current?.rev ?? 0)) return;
+        lastRoomState.current = state;
+        if (state.source === 'headset' && state.clientId !== clientId && state.designState && !state.importedAsset) {
+          onSyncDesignStateFromLive(state.designState);
+        }
+      },
+    });
+  }, [activePhase, hasBridge, role, clientId, room, onSyncDesignStateFromLive]);
+
+  const previousDesign = useRef(designState);
+  const phaseOneEdit = useRef(false);
+  useEffect(() => {
+    if (previousDesign.current !== designState) {
+      previousDesign.current = designState;
+      phaseOneEdit.current = activePhase === 'phase1' && parameters !== remoteDesignRef.current;
+    }
+    if (activePhase !== 'phase1') {
+      phaseOneEdit.current = false;
+      return;
+    }
+    if (role !== 'host' || !hasBridge || !autoSync || !liveStarted || (!phaseOneEdit.current && lastRoomState.current)) return;
+    const timer = window.setTimeout(async () => {
+      // The bridge stores snapshots, not patches. Retain the student's placement
+      // while explicitly switching from an imported file to the edited design.
+      const last = lastRoomState.current;
+      const sent = await pushLiveRoomState(room, {
+        source: 'host', clientId, title: designState.title, designState, importedAsset: null, materialOverride: null,
+        anchor: last?.anchor, desk: last?.desk, enableDeskPhysics: last?.enableDeskPhysics,
+        overlayStyle: last?.overlayStyle, animateInsertion: last?.animateInsertion,
+        currentStep: Math.min(last?.currentStep ?? 1, output.assemblySteps.length),
+        explodedFactor: last?.explodedFactor, partTransforms: last?.importedAsset ? {} : last?.partTransforms,
+      });
+      if (sent && sent.rev > (lastRoomState.current?.rev ?? 0)) lastRoomState.current = sent;
+      if (sent && previousDesign.current === designState) phaseOneEdit.current = false;
+      if (!sent) showToast('模型同步失败，请检查本地 PICO 桥接服务');
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [activePhase, parameters, designState, role, hasBridge, autoSync, liveStarted, room, clientId, output, showToast]);
 
   // Cleanly dispose superseded Three.js geometries after commit
   useEffect(() => {
@@ -212,6 +291,8 @@ export default function App() {
     if (patch.unitModel?.pivotMotionDeg !== undefined || patch.unitModel?.assemblyMode || patch.module) setUnitPlaying(false);
     if (patch.pullCut?.pivotMotionDeg !== undefined || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout || patch.module) setPullPlaying(false);
     if (patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout ||
+        patch.module === 'origami' || (patch.origami?.assemblyMode && patch.origami.assemblyMode !== parameters.origami.assemblyMode) ||
+        (patch.origami?.hingeMode && patch.origami.hingeMode !== parameters.origami.hingeMode) ||
         patch.module === 'pullCut' || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout ||
         patch.module === 'unitModel' || patch.unitModel?.assemblyMode || patch.unitModel?.connectLayout) {
       setViewport(v=>({...v,assemblyStep:0,explodedFactor:0}));
@@ -224,6 +305,7 @@ export default function App() {
         ((patch.surface?.type !== undefined && (next.module !== 'origami' || next.origami.assemblyMode === 'surface')) ||
           patch.module !== undefined ||
           patch.origami?.assemblyMode !== undefined ||
+          patch.origami?.hingeMode !== undefined ||
           patch.origami?.snappedUnits !== undefined ||
           patch.origami?.pattern !== undefined ||
           patch.origami?.sourceMode !== undefined ||
@@ -251,7 +333,8 @@ export default function App() {
         if (next.module === 'origami') {
           const pattern = ORIGAMI_PATTERN_PRESETS.find(p => p.id === next.origami.pattern);
           const imported = next.origami.sourceMode === 'custom' ? next.origami.customPattern : undefined;
-          const name = `${matName} · ${imported?.name ?? pattern?.nameZh ?? next.origami.pattern}`;
+          const craft = next.origami.hingeMode === 'edgeLace' ? ' · 打孔穿线' : next.origami.hingeMode === 'metalFold' ? ' · 点划折痕' : '';
+          const name = `${matName} · ${imported?.name ?? pattern?.nameZh ?? next.origami.pattern}${craft}`;
           if (next.origami.assemblyMode === 'surface') return { ...next, title: `${name} · ${ORIGAMI_SURFACE_NAMES[next.surface.type]}` };
           if (next.origami.assemblyMode === 'snap') return { ...next, title: `${name} · ${1 + (next.origami.snappedUnits?.length ?? 0)} 模块` };
           return { ...next, title: name };
@@ -277,7 +360,7 @@ export default function App() {
       }
       return next;
     });
-  }, []);
+  }, [parameters.origami.hingeMode, parameters.origami.assemblyMode]);
 
   const handleChangeMaterial = useCallback((id: MaterialId) => {
     handlePatchState({ material: { id } });
@@ -469,10 +552,28 @@ export default function App() {
     [designState.title, output.nestedLayout, showToast],
   );
 
+  const handleExportAI = useCallback(async (sheetIndex = 0) => {
+    try {
+      const { exportLayoutToAI } = await import('./exporters/ai');
+      const name = `${safeSlug(designState.title)}_sheet${sheetIndex + 1}.ai`;
+      triggerDownload(exportLayoutToAI(output.nestedLayout, sheetIndex), name, 'application/postscript');
+      showToast(`已导出 Illustrator 图纸（${name}）`);
+    } catch (err) {
+      console.error(err);
+      showToast('Illustrator 图纸导出失败，请重试。');
+    }
+  }, [designState.title, output.nestedLayout, showToast]);
+
   const handleExportGLB = useCallback(async () => {
     if (isExportingGLB) return;
     setIsExportingGLB(true);
     try {
+      if (importedModel) {
+        const file = await exportAssemblyFile(importedModel.asset);
+        triggerDownload(file, file.name);
+        showToast('已按装配原位导出 GLB，保留独立零件');
+        return;
+      }
       const blob = await exportSceneToGLB(output.parts3D, designState.material);
       const name = `${safeSlug(designState.title)}_1to1_meters.glb`;
       triggerDownload(blob, name, 'model/gltf-binary');
@@ -483,7 +584,7 @@ export default function App() {
     } finally {
       setIsExportingGLB(false);
     }
-  }, [designState.material, designState.title, isExportingGLB, output.parts3D, showToast]);
+  }, [designState.material, designState.title, importedModel, isExportingGLB, output.parts3D, showToast]);
 
   const handleExportXRJson = useCallback(() => {
     const json = buildXRManifest(designState, output);
@@ -494,6 +595,7 @@ export default function App() {
 
   const handleChangePhase = useCallback(
     (phase: StudioPhase) => {
+      if (phase === 'phase1') setImportedModel(null);
       setActivePhase(phase);
       if (phase === 'phase2') {
         showToast('已切换至 Phase 2 · 象山 XR 虚实辅助搭建');
@@ -503,9 +605,25 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F6F6F4] text-[#111111]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#F6F6F4] text-[#111111]"
+      onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+      onDrop={e => {
+        if (e.defaultPrevented || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setImportRequest(Array.from(e.dataTransfer.files));
+      }}>
+      {importRequest && <ModelImportDialog initialFiles={importRequest} syncing={hasBridge && autoSync && role === 'host'}
+        onClose={() => setImportRequest(null)}
+        onImport={(model, summary) => {
+          setImportedModel(model);
+          setActivePhase('phase2');
+          setImportRequest(null);
+          showToast(summary);
+        }} />}
       <TopInstrumentBar
         activePhase={activePhase}
+        importedTitle={importedModel?.asset.title}
+        onImportModel={() => setImportRequest([])}
         onChangePhase={handleChangePhase}
         state={designState}
         output={output}
@@ -515,6 +633,7 @@ export default function App() {
         onOpenBlueprint={() => setBlueprintOpen(true)}
         onExportDXF={() => handleExportDXF(0)}
         onExportSVG={() => handleExportSVG(0)}
+        onExportAI={() => handleExportAI(0)}
         onExportGLB={handleExportGLB}
         onExportXRJson={handleExportXRJson}
         isExportingGLB={isExportingGLB}
@@ -571,9 +690,21 @@ export default function App() {
       ) : (
         <main className="flex min-h-0 flex-1 overflow-hidden">
           <Phase2Workspace
+            importedModel={importedModel}
+            onChangeImport={setImportedModel}
+            onOpenImport={() => setImportRequest([])}
             designState={designState}
             onPatchDesignState={handlePatchState}
             output={output}
+            initialLiveRoom={initialUrl.room}
+            initialLiveRole={initialUrl.role}
+            initialLiveSync={initialUrl.sync}
+            clientId={clientId}
+            bridgeStatus={bridgeStatus}
+            autoSync={autoSync}
+            onAutoSync={setAutoSync}
+            lastRoomState={lastRoomState}
+            onSyncDesignStateFromLive={onSyncDesignStateFromLive}
             initialViewMode={initialUrl.viewMode}
             initialRokidDisplayMode={initialUrl.rokidDisplayMode}
             onUpdateControlPoint={handleUpdateControlPoint}
@@ -596,6 +727,7 @@ export default function App() {
         onClose={() => setBlueprintOpen(false)}
         onExportDXF={handleExportDXF}
         onExportSVG={handleExportSVG}
+        onExportAI={handleExportAI}
       />
 
       <DeepSeekModal
@@ -606,7 +738,7 @@ export default function App() {
       />
 
       {toast && (
-        <div className="pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[#111111]/15 bg-[#111111] px-4 py-2 text-xs font-medium text-white shadow-lg">
+        <div role="status" className={`pointer-events-none fixed ${importedModel ? 'bottom-24 sm:bottom-20' : 'bottom-5'} left-1/2 z-50 w-max max-w-[85vw] -translate-x-1/2 rounded-full border border-[#111111]/15 bg-[#111111] px-4 py-2 text-xs font-medium text-white shadow-lg`}>
           {toast}
         </div>
       )}

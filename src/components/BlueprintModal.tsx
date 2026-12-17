@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize, Minus, Plus, TriangleAlert, X } from 'lucide-react';
-import { signedArea } from '../engine/geometry';
-import { placedLaserGeometry } from '../engine/nesting';
+import { netCutArea, placedLaserGeometry } from '../engine/nesting';
 import type { BlueprintModalProps } from '../types/ui';
 
 const colors = { CUT: '#DC2626', SCORE: '#2563EB', ENGRAVE: '#15803D' };
@@ -9,7 +8,7 @@ const layers = ['CUT', 'SCORE', 'ENGRAVE'] as const;
 const button = 'rounded border border-swiss-line bg-white px-3 py-1.5 hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-40';
 const iconButton = button + ' grid h-8 w-8 place-items-center !p-0';
 
-function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExportSVG }: BlueprintModalProps) {
+function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExportSVG, onExportAI }: BlueprintModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [selectedSheet, setSheet] = useState(0);
@@ -17,6 +16,8 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
   const [selectedPart, setPart] = useState('');
   const [visible, setVisible] = useState({ CUT: true, SCORE: true, ENGRAVE: true });
   const origami = state.module === 'origami';
+  const lace = origami && state.origami.hingeMode === 'edgeLace';
+  const metal = origami && state.origami.hingeMode === 'metalFold';
   const pullCut = state.module === 'pullCut';
   const sliderLabel = pullCut ? '板材尺寸' : origami ? '板幅宽' : '整体尺寸';
   const sliderValue = pullCut ? state.pullCut.sheetDiameter : origami ? state.origami.sheetWidth : state.surface.scale;
@@ -26,15 +27,10 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
   const sheet = Math.min(selectedSheet, Math.max(0, sheetCount - 1));
   const placements = useMemo(() => layout.placements.filter(p => p.sheetIndex === sheet)
     .map(p => ({ part: p.part, drawing: placedLaserGeometry(p) })), [layout.placements, sheet]);
-  const area = useMemo(() => placements.reduce((sum, { part }) => {
-    const envelope = part.width * part.height;
-    if (!part.cutPolygons.length) return sum + envelope;
-    const outer = part.cutPolygons.reduce((n, poly) => n + Math.abs(signedArea(poly)), 0);
-    const holes = part.cutHoles.reduce((n, poly) => n + Math.abs(signedArea(poly)), 0);
-    const circles = part.cutCircles.reduce((n, c) => n + Math.PI * c.r ** 2, 0);
-    return sum + Math.min(envelope, Math.max(0, outer - holes - circles));
-  }, 0), [placements]);
+  const area = useMemo(() => placements.reduce((sum, { part }) => sum+netCutArea(part),0), [placements]);
   const inspected = placements.find(({ part }) => part.id === selectedPart)?.part;
+  const holes = placements.reduce((n,p) => n+p.drawing.circles.length,0);
+  const slits = placements.reduce((n,p) => n+p.drawing.cutPaths.length,0);
   const validBed = bedWidth > 0 && bedHeight > 0;
   useEffect(() => {
     const element = dialog.current!;
@@ -65,7 +61,17 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
       {overflowParts.length > 0 && <div role="alert" className="flex max-h-20 gap-2 overflow-auto border-b border-amber-200 bg-amber-50 px-5 py-2 text-amber-900">
         <TriangleAlert size={15} className="shrink-0" /><span>有 {overflowParts.length} 个零件超出板幅，未排入图纸。{overflowParts.join('、')}</span>
       </div>}
-      {output.moduleTiers && output.moduleTiers.length > 0 && (
+      {output.origamiAssembly?.fabricationWarning && <p role="alert" className="bg-amber-50 px-5 py-2 text-amber-900">
+        {output.origamiAssembly.fabricationWarning}
+      </p>}
+      {lace || metal ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-swiss-line bg-swiss-paper px-5 py-2 text-[11px]">
+          <strong>{lace ? '打孔穿线' : '金属折叠 · 点划折痕'}　<span className="font-mono text-swiss-cut">
+            CUT · 本板 {holes} 孔{metal && ` · ${slits} 条短缝`}</span></strong>
+          <span>{lace ? '按绿色编号配对折板。红圈为穿线孔，蓝色绑线仅在三维预览中显示。'
+            : '红圈和短缝均切穿，空白处留桥。请勿把点划线连成整条切割线。'}</span>
+        </div>
+      ) : output.moduleTiers && output.moduleTiers.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-swiss-line bg-swiss-paper px-5 py-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-semibold text-swiss-ink">标准模块分级（{output.moduleTiers.length} 种尺寸）：</span>
@@ -79,7 +85,7 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
             ))}
           </div>
           <span className="text-[10px] text-[#15803D]">
-            {pullCut ? '红色 CUT 包含外框、内孔与单次切缝。BED 仅标示板幅。' : '绿色 ENGRAVE 图层编号（如 M1-01）随 DXF / SVG 导出，激光雕刻清晰可见'}
+            {pullCut ? '红色 CUT 包含外框、内孔与单次切缝。' : '绿色 ENGRAVE 图层包含随图纸导出的零件编号（如 M1-01）。'}
           </span>
         </div>
       )}
@@ -144,7 +150,9 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
           {!!placements.length && <label className="mt-1 flex flex-wrap items-center gap-1 text-swiss-muted">检查零件
             <select value={inspected?.id ?? ''} onChange={e => setPart(e.target.value)} className="bg-transparent">
               <option value="">选择编号</option>{placements.map(({ part }) => <option key={part.id} value={part.id}>{part.label}</option>)}
-            </select>{inspected && <span>{inspected.width.toFixed(1)} × {inspected.height.toFixed(1)} mm</span>}
+            </select>{inspected && <span>{inspected.width.toFixed(1)} × {inspected.height.toFixed(1)} mm
+              {(lace || metal) && inspected.cutCircles.length > 0 && ` · ${inspected.cutCircles.length} 孔 Ø${+(2*inspected.cutCircles[0].r).toFixed(2)} mm`}
+            </span>}
           </label>}
         </div>
         <div className="flex items-center gap-1 font-mono">
@@ -157,6 +165,8 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
           <button className="rounded border border-swiss-cobalt bg-swiss-cobalt px-3 py-2 text-white disabled:opacity-40"
             disabled={!placements.length} onClick={() => onExportDXF(sheet)}>导出当前板 DXF</button>
           <button className={button} disabled={!placements.length} onClick={() => onExportSVG(sheet)}>导出当前板 SVG</button>
+          <button className={button} disabled={!placements.length} onClick={() => onExportAI(sheet)}
+            title="Adobe Illustrator（.ai）">导出当前板 AI</button>
         </div>
       </footer>
     </div>

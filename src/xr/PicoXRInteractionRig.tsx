@@ -1,27 +1,29 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Euler, Group, MathUtils, Matrix4, Mesh, MeshBasicMaterial, Quaternion, Raycaster, Vector3, WebGLRenderer } from 'three';
+import type { XRLiveControllerPose, XRLiveTelemetry } from './liveBridgeTypes';
+import { pulseHaptic as pulse } from './physicsEngine';
 import { wrapDegrees } from './workbench';
 import {
-  ModelMotion, modelAnchor, modelGroup, homeRotation, partPivot, partPose, PointDrag, poseValue, type SpatialInputProps, type Target,
+  ModelMotion, modelAnchor, modelGroup, partPivot, partPose, PointDrag, releasePart, updatePartSnap, VelocityTracker, type SpatialInputProps, type Target,
 } from './spatialInput';
+
+export type LiveSample = Omit<XRLiveTelemetry, 'room' | 'clientId' | 'timestamp'>;
+export type TelemetryCollectorRef = React.MutableRefObject<((sample: LiveSample) => void) | null>;
 
 type RigProps = SpatialInputProps & {
   xrSession: XRSession;
+  telemetryCollectorRef?: TelemetryCollectorRef;
+  panelTab?: string;
+  lastAction?: string;
 };
 // A short virtual pointer lets both corners be sampled in world space without optional hit-test support.
 const DESK_POINTER_LENGTH = 0.06;
 type Grab =
   | { kind: 'panel'; relative: Matrix4 }
   | { kind: 'point'; id: string; drag: PointDrag }
-  | { kind: 'part'; id: string; pivot: Group; relative: Matrix4; pose: ReturnType<typeof partPose> }
+  | { kind: 'part'; id: string; interrupted: boolean; pivot: Group; relative: Matrix4; pose: ReturnType<typeof partPose> }
   | { kind: 'anchor'; motion: ControllerMotion };
-
-function pulse(gp: XRInputSource['gamepad'], strength: number, ms: number) {
-  try {
-    void gp?.hapticActuators?.[0]?.pulse?.(strength, ms)?.catch(() => {});
-  } catch { /* Haptics are optional on WebXR gamepads. */ }
-}
 
 function axis(value = 0) {
   return Math.abs(value) > 0.16 ? value : 0;
@@ -33,6 +35,7 @@ class Hand {
   private world = new Matrix4();
   private inverse = new Matrix4();
   private scratch = new Vector3();
+  private tracker = new VelocityTracker();
   private framingPress = false;
   private origin = new Vector3();
   private startDirection = new Vector3();
@@ -40,6 +43,8 @@ class Hand {
   private distance = 0;
   private depth = 0;
   private lastHover = '';
+  private rayLength = 0.75;
+  private orientation = new Quaternion();
   private pressed = 0;
   private trigger = false;
   private grip = false;
@@ -64,6 +69,19 @@ class Hand {
     this.ray.ray.origin.setFromMatrixPosition(this.matrix);
     this.ray.ray.direction.set(0, 0, -1).transformDirection(this.matrix);
     return true;
+  }
+
+  toTelemetryPose(hand: XRLiveControllerPose['hand']): XRLiveControllerPose {
+    return {
+      hand, connected: true,
+      origin: this.ray.ray.origin.toArray(),
+      direction: this.ray.ray.direction.toArray(),
+      quaternion: this.orientation.setFromRotationMatrix(this.matrix).toArray(),
+      rayLength: this.rayLength,
+      triggerPressed: this.trigger, gripPressed: this.grip,
+      hoveredLabel: this.lastHover || undefined,
+      grabbedPartId: this.grab?.kind === 'part' ? this.grab.id : null,
+    };
   }
 
   canPlace() {
@@ -93,7 +111,7 @@ class Hand {
       this.grab = { kind: 'panel', relative: this.matrix.clone().invert().multiply(input.panel.matrixWorld) };
     } else if (hit?.kind === 'button' && trigger && !hit.hit.object.userData.disabled) {
       pulse(gamepad, 0.32, 28);
-      props.onAction(hit.id, this.ray.ray.at(DESK_POINTER_LENGTH, this.scratch).y);
+      props.onAction(hit.id, this.ray.ray.at(DESK_POINTER_LENGTH, this.scratch).y, gamepad);
     } else if (hit?.kind === 'bar' || hit?.kind === 'button' || hit?.kind === 'panel') {
       return;
     } else if (options.toolMode === 'frame-desk') {
@@ -127,9 +145,11 @@ class Hand {
       motion.select(props, 'active');
       if (options.toolMode !== 'grab-part' || input.activePartGrabRef.has(hit.id)) return;
       const pivot = partPivot(hit);
-      pivot.updateWorldMatrix(true, false);
+      const interrupted = input.physics.hasPart(hit.id);
+      input.physics.cancelPart(hit.id);
+      this.tracker.reset(pivot.getWorldPosition(this.scratch));
       const pose = partPose(pivot);
-      this.grab = { kind: 'part', id: hit.id, pose, pivot,
+      this.grab = { kind: 'part', id: hit.id, pose, pivot, interrupted,
         relative: this.matrix.clone().invert().multiply(pivot.matrixWorld) };
       input.activePartGrabRef.set(hit.id, pose);
     }
@@ -165,16 +185,16 @@ class Hand {
       g.drag.update(input.anchor.worldToLocal(hit), props.onUpdateControlPoint, now, releasing);
       return;
     }
-    if (!this.moved || !g.pivot.parent || !input.activePartGrabRef.has(g.id)) return;
+    if (!this.moved || !g.pivot.parent || input.activePartGrabRef.get(g.id) !== g.pose) return;
     // The parent includes the anchor's yaw, scale and the part's home centroid.
     this.world.multiplyMatrices(this.matrix, g.relative);
     this.scratch.setFromMatrixPosition(this.world).addScaledVector(ray.direction, this.depth);
+    this.tracker.sample(this.scratch, now);
     this.world.setPosition(this.scratch);
     this.inverse.copy(g.pivot.parent.matrixWorld).invert();
     this.world.premultiply(this.inverse).decompose(g.pose.position, g.pose.quaternion, this.scratch);
     g.pose.quaternion.normalize();
-    g.pose.snap = this.moved && g.pose.position.length() < 0.018
-      && g.pose.quaternion.angleTo(homeRotation) < MathUtils.degToRad(18);
+    updatePartSnap(g.pose, input.anchor.scale.x, this.source.gamepad, props.snapRadius);
   }
 
   release(props: RigProps, cancelled = false) {
@@ -190,18 +210,11 @@ class Hand {
       g.motion.drop(this, props, cancelled);
     } else if (g?.kind === 'point') {
       if (props.input.livePoints.delete(g.id)) g.drag.flush(props.onUpdateControlPoint);
-    } else if (g?.kind === 'part' && props.input.activePartGrabRef.delete(g.id)) {
-      if (!this.moved) {
-        if (!cancelled) props.onSelectPart(props.options.focusedPartId === g.id ? null : g.id);
-      } else {
-        if (g.pose.snap) {
-          g.pose.position.set(0, 0, 0);
-          g.pose.quaternion.identity();
-          pulse(this.source.gamepad, 0.48, 42);
-        }
-        g.pivot.position.copy(g.pose.position);
-        g.pivot.quaternion.copy(g.pose.quaternion);
-        props.onUpdatePartTransform(g.id, poseValue(g.pose));
+    } else if (g?.kind === 'part' && props.input.activePartGrabRef.get(g.id) === g.pose) {
+      props.input.activePartGrabRef.delete(g.id);
+      if (!this.moved && !cancelled) props.onSelectPart(props.options.focusedPartId === g.id ? null : g.id);
+      if (this.moved || g.interrupted) {
+        releasePart(props, g.id, g.pivot, g.pose, this.tracker.velocity, cancelled, this.source.gamepad);
       }
     }
   }
@@ -241,7 +254,7 @@ class Hand {
     const g = this.grab;
     const depthTool = g?.kind === 'point' || g?.kind === 'part';
     if ((g?.kind === 'anchor' && !modelGroup(input, g.motion.id))
-        || (g?.kind === 'part' && (!input.activePartGrabRef.has(g.id) || !g.pivot.parent))
+        || (g?.kind === 'part' && (input.activePartGrabRef.get(g.id) !== g.pose || !g.pivot.parent))
         || (g?.kind === 'point' && (!input.livePoints.has(g.id) || !props.options.showControlPoints))) {
       this.release(props, true);
     } else if (g) {
@@ -266,6 +279,7 @@ class Hand {
     const color = framing ? 0x39edff : snap ? 0x34d399 : kind === 'point' ? 0xf472de : kind === 'part' ? 0xffb340 : 0x56eaff;
     if (framing && input.framingSource === this.source) props.onDeskPoint('preview', this.corner(props), this.source);
     const length = framing ? DESK_POINTER_LENGTH : hit?.hit.distance ?? (depthTool ? this.distance + this.depth : 0.75);
+    this.rayLength = length;
     beam.visible = true;
     beam.position.copy(this.ray.ray.origin);
     beam.quaternion.setFromRotationMatrix(this.matrix);
@@ -284,6 +298,7 @@ class Hand {
 // Bind each controller to a model until release, independently of panel selection.
 class ControllerMotion extends ModelMotion {
   private hands: Hand[] = [];
+  private tracker = new VelocityTracker();
   private relative = new Matrix4();
   private world = new Matrix4();
   private angles = new Euler();
@@ -299,6 +314,8 @@ class ControllerMotion extends ModelMotion {
   private stickYaw = 0;
 
   grab(hand: Hand, props: RigProps) {
+    this.takeOver(props);
+    this.tracker.reset(modelGroup(props.input, this.id)!.position);
     if (hand.source.handedness === 'left') this.hands.unshift(hand);
     else this.hands.push(hand);
     this.rebase(props);
@@ -332,6 +349,7 @@ class ControllerMotion extends ModelMotion {
     const [left, right] = this.hands;
     const a = this.anchor;
     const stick = this.stick.lengthSq() > 0 || this.stickYaw !== 0;
+    if (stick && !left) this.takeOver(props);
     if (right) {
       const l = left.ray.ray.origin, r = right.ray.ray.origin;
       const span = this.span.subVectors(r, l);
@@ -363,7 +381,10 @@ class ControllerMotion extends ModelMotion {
       this.stick.setScalar(0);
       this.stickYaw = 0;
     }
-    if (left || stick) this.update(props);
+    if (left) {
+      this.update(props, false, true);
+      this.tracker.sample(this.position.set(a.xMm, a.yMm, a.zMm).multiplyScalar(0.001));
+    } else if (stick) this.update(props);
     else this.flush(props);
     // Keep stick edits in the next controller-relative pose.
     if (left && stick) this.rebase(props);
@@ -375,7 +396,10 @@ class ControllerMotion extends ModelMotion {
     if (this.hands.length) {
       // Recompute the surviving wrist offset to avoid a jump at the hand-off.
       this.rebase(props);
-    } else if (!cancelled && this.release(props)) {
+    } else if (cancelled) {
+      this.update(props, true);
+    } else if (this.release(props, this.tracker.velocity, hand.source.gamepad)
+        && !props.input.physics.modelBodies.has(this.id)) {
       pulse(hand.source.gamepad, 0.5, 45);
     }
   }
@@ -432,6 +456,7 @@ class Navigation {
     }
     const model = this.model(props);
     if (!model) return;
+    model.takeOver(props);
     const p = offset(0, -0.15, -0.55);
     Object.assign(model.anchor, { xMm: p.x * 1000, yMm: p.y * 1000, zMm: p.z * 1000, yawDeg: this.yawDeg });
     model.update(props, true);
@@ -472,6 +497,10 @@ export function PicoXRInteractionRig(props: RigProps) {
   const hands = useMemo(() => new Map<XRInputSource, Hand>(), [xrSession]);
   const motion = useMemo(() => new Navigation(), [xrSession]);
   const aimed = useRef<Hand[]>([]);
+  const lastTelemetryAt = useRef(-Infinity);
+  const head = useMemo(() => new Vector3(), []);
+  const orientation = useMemo(() => new Quaternion(), []);
+  const angles = useMemo(() => new Euler(), []);
   const beams = useRef<(Group | null)[]>([]);
   function getHand(source: XRInputSource) {
     let hand = hands.get(source);
@@ -545,6 +574,45 @@ export function PicoXRInteractionRig(props: RigProps) {
     }
     motion.sync(props);
   }, -2);
+
+  // Registered after the part meshes, so this samples the actual visible pivots
+  // (including magnetic previews and gravity), not the last React commit.
+  useFrame((_, __, frame) => {
+    const collect = props.telemetryCollectorRef?.current;
+    const anchor = input.anchor;
+    if (!collect || !frame || !anchor) return;
+    const now = performance.now();
+    if (now - lastTelemetryAt.current < 66) return;
+    lastTelemetryAt.current = now;
+    const camera = gl.xr.getCamera();
+    const { options, desk, panelTab, lastAction } = props;
+    const { toolMode, currentStep, explodedFactor, overlayStyle } = options;
+    angles.setFromQuaternion(anchor.quaternion, 'YXZ');
+    const partTransforms: NonNullable<LiveSample['partTransforms']> = Object.create(null);
+    for (const [id, pivot] of input.partPivots) {
+      // Sparse map. An absent pivot is at home, including after a snap.
+      if (pivot.position.lengthSq() < 1e-14 && Math.abs(pivot.quaternion.w) > 1 - 1e-12) continue;
+      partTransforms[id] = { position: pivot.position.toArray(), quaternion: pivot.quaternion.toArray() };
+    }
+    const sample: LiveSample = {
+      immersive: true,
+      headPosition: camera.getWorldPosition(head).toArray(),
+      headQuaternion: camera.getWorldQuaternion(orientation).toArray(),
+      anchor: {
+        ...options.anchor,
+        xMm: anchor.position.x * 1000, yMm: anchor.position.y * 1000, zMm: anchor.position.z * 1000,
+        yawDeg: MathUtils.radToDeg(angles.y), pitchDeg: MathUtils.radToDeg(angles.x),
+        rollDeg: MathUtils.radToDeg(angles.z), scale: anchor.scale.x,
+      },
+      partTransforms, desk, toolMode, currentStep, explodedFactor, overlayStyle, panelTab, lastAction,
+    };
+    for (const hand of aimed.current) {
+      const side = hand.source.handedness;
+      if (side === 'left') sample.leftHand = hand.toTelemetryPose(side);
+      if (side === 'right') sample.rightHand = hand.toTelemetryPose(side);
+    }
+    collect(sample);
+  });
 
   return <>{[0, 1].map(i => <Laser key={i} register={beam => { beams.current[i] = beam; }} />)}</>;
 }

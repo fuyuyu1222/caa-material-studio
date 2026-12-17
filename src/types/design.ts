@@ -344,7 +344,7 @@ export interface ViewportOptions {
 export type OrigamiPattern = 'vFoldSpan' | 'xFormSpan' | 'cylindricalV' | 'knifePleat'
   | 'gatheredAccordion' | 'spiralPleat' | 'glideChevron' | 'waterbomb';
 export type OrigamiKnifeVariant = 'centerFan' | 'edgeSpiral' | 'bowtie' | 'edgeWave';
-export type OrigamiHingeMode = 'auto' | 'scoreCrease' | 'fingerJoint';
+export type OrigamiHingeMode = 'auto' | 'scoreCrease' | 'fingerJoint' | 'edgeLace' | 'metalFold';
 export type OrigamiCreaseKind = 'M' | 'V';
 export type OrigamiSourceMode = 'preset' | 'custom';
 
@@ -404,6 +404,8 @@ export interface OrigamiPortAnchor3D {
 }
 
 export interface OrigamiAssemblyInfo {
+  /** Unfabricated seams or short creases in the source unit. */
+  fabricationWarning?: string;
   mode: OrigamiAssemblyMode;
   connectorKind: OrigamiConnectorKind;
   unitCount: number;
@@ -428,6 +430,15 @@ export interface OrigamiConfig {
   /** Target dihedral angle for imported creases (30–165 degrees, default 115). */
   customFoldAngle?: number;
   hingeMode: OrigamiHingeMode;
+  /** Thread holes on either side of a panel seam, in drawing millimetres. */
+  laceHoleMm: number;
+  lacePitchMm: number;
+  laceInsetMm: number;
+  showLacing: boolean;
+  /** Dot diameter, slit length and intact bridge length in drawing millimetres. */
+  foldDotMm: number;
+  foldDashMm: number;
+  foldBridgeMm: number;
   /** 0 = flat sheet, 1 = fully folded. */
   foldProgress: number;
   sheetWidth: number;
@@ -446,6 +457,8 @@ export interface OrigamiConfig {
 }
 
 export interface OrigamiCrease3D {
+  /** Positions along the undeformed crease (0–1). An empty pattern has no cuts. */
+  perforation?: { dots: number[]; dashes: [number, number][]; radius: number };
   partId?: string;
   p1: [number, number, number];
   p2: [number, number, number];
@@ -455,7 +468,7 @@ export interface OrigamiCrease3D {
 }
 
 export function resolveOrigamiHingeMode(hingeMode: OrigamiHingeMode | undefined, thickness: number) {
-  if (hingeMode === 'scoreCrease' || hingeMode === 'fingerJoint') return hingeMode;
+  if (hingeMode === 'scoreCrease' || hingeMode === 'fingerJoint' || hingeMode === 'edgeLace' || hingeMode === 'metalFold') return hingeMode;
   return thickness > 1.5 ? 'fingerJoint' : 'scoreCrease';
 }
 

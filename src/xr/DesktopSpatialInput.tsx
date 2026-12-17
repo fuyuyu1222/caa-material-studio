@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
-import { Plane, Raycaster, Vector2, Vector3 } from 'three';
+import { Group, Plane, Raycaster, Vector2, Vector3 } from 'three';
 import type { OrbitControls } from 'three-stdlib';
 import { wrapDegrees } from './workbench';
-import { ModelMotion, modelAnchor, modelGroup, partPivot, partPose, PointDrag, poseValue, type SpatialInputProps, type Target } from './spatialInput';
+import { ModelMotion, modelAnchor, modelGroup, partPivot, partPose, PointDrag, releasePart, updatePartSnap, VelocityTracker, type SpatialInputProps, type Target } from './spatialInput';
 
 interface PointerDrag {
   pointerId: number;
@@ -15,6 +15,8 @@ interface PointerDrag {
   start: Vector3;
   point?: PointDrag;
   part?: ReturnType<typeof partPose>;
+  pivot?: Group;
+  interrupted?: boolean;
   origin?: Vector3;
   orbit?: OrbitControls;
   framing?: boolean;
@@ -31,6 +33,7 @@ export function DesktopSpatialInput(props: SpatialInputProps) {
   useEffect(() => {
     const dom = gl.domElement;
     const ray = new Raycaster(), ndc = new Vector2(), hit = new Vector3();
+    const world = new Vector3(), home = new Vector3(), tracker = new VelocityTracker();
     let drag: PointerDrag | null = null;
     function aim(event: PointerEvent) {
       const rect = dom.getBoundingClientRect();
@@ -57,15 +60,18 @@ export function DesktopSpatialInput(props: SpatialInputProps) {
         drag.panel = { ...input.panelOffset };
       } else if (!ui && options.toolMode === 'move-model') {
         const id = target?.kind === 'model' ? target.id : target ? 'active' : props.selectedModelId;
-        const initial = modelAnchor(props, id);
+        const anchor = modelAnchor(props, id);
         const group = modelGroup(input, id);
-        if (!initial || !group) { drag = null; return; }
+        if (!anchor || !group) { drag = null; return; }
         if (target) props.onSelectModel(id);
         const lift = event.altKey, rotate = event.shiftKey;
         if (lift || rotate) plane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(hit), group.position);
         else plane.setComponents(0, 1, 0, -(target?.hit.point.y ?? group.position.y));
         if (!ray.ray.intersectPlane(plane, drag.start)) { drag = null; return; }
-        drag.model = { motion: new ModelMotion(id, initial), initial, rotate, lift };
+        const motion = new ModelMotion(id, anchor);
+        drag.interrupted = motion.takeOver(props);
+        tracker.reset(group.position);
+        drag.model = { motion, initial: { ...motion.anchor }, rotate, lift };
       } else if (!target) return;
       else if (target.kind === 'model') {
         props.onSelectModel(target.id);
@@ -81,7 +87,11 @@ export function DesktopSpatialInput(props: SpatialInputProps) {
       } else if (target.kind === 'part') {
         props.onSelectModel('active');
         if (options.toolMode !== 'grab-part') { drag = null; return; }
-        drag.part = partPose(partPivot(target));
+        drag.pivot = partPivot(target);
+        drag.interrupted = input.physics.hasPart(target.id);
+        input.physics.cancelPart(target.id);
+        tracker.reset(drag.pivot.getWorldPosition(world));
+        drag.part = partPose(drag.pivot);
         drag.origin = drag.part.position.clone();
         input.activePartGrabRef.set(target.id, drag.part);
       }
@@ -133,33 +143,48 @@ export function DesktopSpatialInput(props: SpatialInputProps) {
           a.xMm = initial.xMm + 1000 * (hit.x - drag.start.x);
           a.zMm = initial.zMm + 1000 * (hit.z - drag.start.z);
         }
-        if (event.type !== 'pointerup') motion.update(latest.current);
+        motion.update(latest.current, false, true);
+        tracker.sample(world.set(a.xMm, a.yMm, a.zMm).multiplyScalar(0.001));
         return;
       }
       if (!drag.point && !(drag.part && drag.moved)) return;
       if (!input.anchor || !ray.ray.intersectPlane(drag.plane, hit)) return;
       input.anchor.worldToLocal(hit);
       if (drag.point) drag.point.update(hit, latest.current.onUpdateControlPoint, performance.now(), event.type === 'pointerup');
-      if (drag.part && drag.origin) drag.part.position.subVectors(hit, drag.start).add(drag.origin);
+      if (drag.part && drag.origin && drag.pivot?.parent && drag.target
+          && input.activePartGrabRef.get(drag.target.id) === drag.part) {
+        const parent = drag.pivot.parent;
+        parent.getWorldPosition(home);
+        drag.part.position.subVectors(hit, drag.start).add(drag.origin);
+        world.copy(drag.part.position).applyMatrix4(parent.matrixWorld);
+        tracker.sample(world);
+        // Pointer depth is ambiguous. Let a direct ray through the socket override the drag plane.
+        const radius = latest.current.snapRadius ?? 0.045;
+        // For off-center grabs, also accept the projected pivot over its home.
+        const along = world.sub(home).dot(ray.ray.direction);
+        if (ray.ray.distanceSqToPoint(home) < radius ** 2 ||
+          world.addScaledVector(ray.ray.direction, -along).lengthSq() < radius ** 2) drag.part.position.setScalar(0);
+        updatePartSnap(drag.part, input.anchor.scale.x, undefined, radius);
+      }
     }
     function finish(event?: PointerEvent) {
       if (!drag || (event && event.pointerId !== drag.pointerId)) return;
       const click = event?.type === 'pointerup';
       if (click) move(event);
-      const { target, moved, point, part, orbit, pointerId, framing, start, plane, model } = drag;
+      const { target, moved, point, part, orbit, pointerId, framing, start, plane, model, pivot, interrupted } = drag;
       drag = null;
       if (orbit) orbit.enabled = true;
       if (dom.hasPointerCapture(pointerId)) dom.releasePointerCapture(pointerId);
       dom.style.cursor = '';
       input.hovered.clear();
-      const { onAction, onUpdateControlPoint, onUpdatePartTransform, onSelectPart, options } = latest.current;
+      const { onAction, onUpdateControlPoint, onSelectPart, options } = latest.current;
       if (framing) {
         const commit = click && moved && options.toolMode === 'frame-desk' && ray.ray.intersectPlane(plane, hit);
         latest.current.onDeskPoint(commit ? 'release' : 'cancel', (commit ? hit : start).toArray());
         return;
       }
       if (model) {
-        if (moved && click) model.motion.release(latest.current);
+        if ((moved || interrupted) && click) model.motion.release(latest.current, tracker.velocity);
         else if (moved) model.motion.update(latest.current, true);
         return;
       }
@@ -167,9 +192,10 @@ export function DesktopSpatialInput(props: SpatialInputProps) {
         input.livePoints.delete(target.id);
         point.flush(onUpdateControlPoint);
       }
-      if (target && part) {
+      if (target && part && pivot) {
+        if (input.activePartGrabRef.get(target.id) !== part) return;
         input.activePartGrabRef.delete(target.id);
-        if (moved) onUpdatePartTransform(target.id, poseValue(part));
+        if (moved || interrupted) releasePart(latest.current, target.id, pivot, part, tracker.velocity, !click);
       }
       if (!click || moved) return;
       if (!target) onSelectPart(null);

@@ -6,6 +6,9 @@ import { buildSnappedOrigami, buildSurfaceOrigami, extractOrigamiPortCandidates,
 import type { SurfaceEvaluator } from './surfaces';
 import type { OrigamiAssemblyInfo } from '../types/design';
 import { buildCustomOrigamiFold } from './customOrigamiSolver';
+import { lacePanels } from './origamiLacing';
+import { perforateCreases } from './origamiPerforation';
+import { netCutArea } from './nesting';
 import { buildOrigamiFold, creaseEdges, type FoldMesh, type FoldEdge } from './origamiKinematics';
 
 function inCircle(loop: Vector2[]) {
@@ -116,13 +119,14 @@ export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEval
 } {
   const cfg = state.origami, thickness = state.material.thickness;
   const pattern = cfg.sourceMode === 'custom' ? cfg.customPattern : undefined;
-  const finger = resolveOrigamiHingeMode(cfg.hingeMode,thickness) === 'fingerJoint';
+  const hinge = resolveOrigamiHingeMode(cfg.hingeMode,thickness);
+  const finger = hinge === 'fingerJoint', lace = hinge === 'edgeLace', metal = hinge === 'metalFold';
   const { bedWidth, bedHeight } = state.material;
-  // A single scored sheet must fit in one of the bed's two orientations.
+  // A single scored or perforated sheet must fit in one of the bed's two orientations.
   const aspect = pattern ? pattern.origHeight/pattern.origWidth : 1;
   const fitWidth = Math.max(Math.min(bedWidth,bedHeight/aspect), Math.min(bedHeight,bedWidth/aspect));
-  const width = pattern && !finger && cfg.sheetWidth > fitWidth ? fitWidth*(1-1e-12) : cfg.sheetWidth;
-  if (!pattern && !finger && cfg.assemblyMode === 'snap') {
+  const width = pattern && !finger && !lace && cfg.sheetWidth > fitWidth ? fitWidth*(1-1e-12) : cfg.sheetWidth;
+  if (!pattern && !finger && !lace && cfg.assemblyMode === 'snap') {
     const ratio = Math.max(Math.min(bedWidth/cfg.sheetWidth,bedHeight/cfg.sheetHeight),
       Math.min(bedHeight/cfg.sheetWidth,bedWidth/cfg.sheetHeight));
     if (ratio < 1) {
@@ -140,9 +144,13 @@ export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEval
   const edges = custom?.edges ?? creaseEdges(mesh,cfg);
   const patternEdges = [...edges.filter(e => !e.auxiliary), ...(custom?.scoreOnly ?? [])];
   const skinOffsets: Vector3[] = [];
+  let fabricationWarning: string | undefined;
+  let perforations: ReturnType<typeof perforateCreases>['patterns'] | undefined;
   let panelLines: OrigamiCrease3D[] | undefined;
   let parts2D:LaserPart2D[], parts3D:Part3DMeshData[];
-  if (finger && custom) {
+  if (lace) {
+    ({parts2D,parts3D,creaseLines:panelLines,warning:fabricationWarning} = lacePanels(mesh,edges,custom?.scoreOnly ?? [],state));
+  } else if (finger && custom) {
     // The solver's triangles wind clockwise. Fabrication plates wind counterclockwise.
     const joints = custom.edges.map(e => ({ ...e, a:e.b, b:e.a,
       left:custom.plateOfTriangle[e.left], right:custom.plateOfTriangle[e.right] })).filter(e => e.left !== e.right);
@@ -165,10 +173,14 @@ export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEval
   } else {
     const W=width,H=custom ? width*aspect : cfg.sheetHeight,part=newLaserPart('O-SHEET','PANEL',1);
     part.cutPolygons=[custom?.outerLoop ?? [{x:0,y:0},{x:W,y:0},{x:W,y:H},{x:0,y:H}]];
-    part.scoreLines=patternEdges.map(({a,b})=>({x1:mesh.flat[a].x,y1:mesh.flat[a].y,x2:mesh.flat[b].x,y2:mesh.flat[b].y}));
-    if (custom && pattern) {
-      const label = pattern.name;
-      const disk = mesh.facets.map(f => inCircle([...f].reverse().map(i => mesh.flat[i]))).reduce((a,b) => a.radius>b.radius?a:b);
+    if (metal) {
+      ({ patterns:perforations, warning:fabricationWarning } = perforateCreases(part,patternEdges,mesh.flat,cfg));
+    } else {
+      part.scoreLines=patternEdges.map(({a,b})=>({x1:mesh.flat[a].x,y1:mesh.flat[a].y,x2:mesh.flat[b].x,y2:mesh.flat[b].y}));
+    }
+    if (metal || (custom && pattern)) {
+      const label = pattern?.name ?? 'FOLD '+ORIGAMI_PATTERN_PRESETS.find(p=>p.id===cfg.pattern)!.code;
+      const disk = mesh.facets.map(f => inCircle((custom ? [...f].reverse() : f).map(i => mesh.flat[i]))).reduce((a,b) => a.radius>b.radius?a:b);
       const size = Math.min(3,disk.radius/(label.length+1));
       part.label = label;
       part.engraveTexts = [{text:label,x:disk.center.x-size*label.length/2,y:disk.center.y,size}];
@@ -185,7 +197,7 @@ export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEval
     custom?.placeScoreVertices(skinOffsets);
     mesh.closedSeam?.forEach((first,last)=>{skinOffsets[last]=skinOffsets[first];});
   }
-  if (finger && cfg.assemblyMode === 'snap') {
+  if ((finger && cfg.assemblyMode === 'snap') || (lace && (custom || cfg.assemblyMode === 'snap'))) {
     const ratio = parts2D.reduce((scale,p) => Math.min(scale,Math.max(
       Math.min(bedWidth/p.width,bedHeight/p.height), Math.min(bedHeight/p.width,bedWidth/p.height))),1);
     if (ratio < 1) {
@@ -195,6 +207,10 @@ export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEval
     }
   }
   const bounds=new Box3();
+  if (lace || metal) {
+    // The drawing has exact circles even when the preview uses tessellated rims or point markers.
+    parts2D.forEach((p,i) => { parts3D[i].geometry.userData.flatAreaMm2 = netCutArea(p); });
+  }
   for(const p of parts3D) bounds.union(p.geometry.boundingBox!);
   const shift=bounds.getCenter(new Vector3()).negate(); shift.y=-bounds.min.y;
   for(const p of parts3D) {
@@ -204,10 +220,11 @@ export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEval
     p.explodeDir=center.setY(Math.max(10,center.y*.3)).normalize().toArray();
   }
   const origamiCreases3D:OrigamiCrease3D[]=panelLines?.map(line => ({ ...line,
-    p1:new Vector3(...line.p1).add(shift).toArray(), p2:new Vector3(...line.p2).add(shift).toArray() })) ?? (skinOffsets.length ? patternEdges : edges).map((edge): OrigamiCrease3D => {
+    p1:new Vector3(...line.p1).add(shift).toArray(), p2:new Vector3(...line.p2).add(shift).toArray() })) ?? (skinOffsets.length ? patternEdges : edges).map((edge,i): OrigamiCrease3D => {
     const {a,b,kind} = edge;
     return {
       ...(finger && cfg.assemblyMode && cfg.assemblyMode !== 'single' && 'left' in edge && {partId:parts3D[edge.left].id}),
+      ...(perforations && {perforation:perforations[i]}),
       ...(skinOffsets.length && { offsets: [skinOffsets[a].toArray(), skinOffsets[b].toArray()] }),
       p1:mesh.folded[a].clone().add(shift).toArray(), p2:mesh.folded[b].clone().add(shift).toArray(), kind,
     };
@@ -221,7 +238,7 @@ export function buildOrigamiAssembly(state: DesignState, evaluator?: SurfaceEval
     if (port) { candidate.portId = port.portId; candidate.label = port.label; }
   }
   const origamiAssembly: OrigamiAssemblyInfo = {mode:'single',connectorKind:cfg.connectorKind ?? 'face',
-    unitCount:1,candidates,ports,joints:[],meanGapMm:0};
+    unitCount:1,candidates,ports,joints:[],meanGapMm:0,fabricationWarning};
   const unit = {parts2D,parts3D,origamiCreases3D,origamiAssembly,...(custom && {origamiSheetWidth:width})};
   if (cfg.assemblyMode === 'snap') return buildSnappedOrigami(state,unit);
   if (cfg.assemblyMode === 'surface' && evaluator) return buildSurfaceOrigami(state,evaluator,unit);

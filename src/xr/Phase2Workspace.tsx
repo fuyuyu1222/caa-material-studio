@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -42,9 +42,18 @@ import {
   type XROverlayStyle,
   type XRPartTransform,
 } from './types';
+import type { ImportedModel } from './liveSyncClient';
+import { ImportedPartsPanel } from './ImportedPartsPanel';
 import { XRAssemblyViewport } from './XRAssemblyViewport';
 import { modules, surfaces, parameters, parameterPatch, parameterValue, rotationPatch, toolModes } from './workbench';
 import { XRShareModal } from './XRShareModal';
+import { PicoConnectToolbar, PicoLiveHudOverlay, type LiveHudSample } from './PicoLiveConnectPanel';
+import type { PicoBridgeStatus, XRLiveRole, XRLiveRoomModelState, XRLiveTelemetry, XRLiveViewMirrorMode } from './liveBridgeTypes';
+import {
+  connectLiveRoomStream, downloadLiveImportedAssetFiles, fetchLiveRoomState, fetchPicoBridgeStatus,
+  launchPicoUsbSession, pushLiveRoomState, pushLiveTelemetry, uploadLiveImportedAsset,
+} from './liveSyncClient';
+import type { TelemetryCollectorRef } from './PicoXRInteractionRig';
 
 function FineSlider({ label, value, unit, min, max, step = 1, onChange }: {
   label: string; value: number; unit: string; min: number; max: number; step?: number;
@@ -63,13 +72,381 @@ function FineSlider({ label, value, unit, min, max, step = 1, onChange }: {
 interface Phase2WorkspaceProps extends Required<XRDesignCallbacks> {
   designState: DesignState;
   output: PipelineOutput;
+  importedModel: ImportedModel | null;
+  onChangeImport: (model: ImportedModel | null) => void;
+  onOpenImport: () => void;
+  initialLiveRoom?: string;
+  initialLiveRole?: XRLiveRole;
+  initialLiveSync?: 'live';
+  clientId: string;
+  autoSync: boolean;
+  onAutoSync: (enabled: boolean) => void;
+  onSyncDesignStateFromLive: (state: DesignState) => void;
+  bridgeStatus: PicoBridgeStatus | null;
+  lastRoomState: React.MutableRefObject<XRLiveRoomModelState | null>;
   initialViewMode?: XRAssemblyOptions['viewMode'];
   initialRokidDisplayMode?: RokidConfig['displayMode'];
   onSyncImportedDesignState?: (state: DesignState) => void;
   onNotify: (text: string) => void;
 }
 
+// Shared by both phases. Stop after the first absent bridge (e.g. a static Worker).
+export function usePicoBridgeStatus(room: string, role: XRLiveRole) {
+  const [status, setStatus] = useState<PicoBridgeStatus | null>(null);
+  useEffect(() => {
+    if (role !== 'host' || window.location.protocol === 'file:') return;
+    let stopped = false;
+    let timer: number;
+    async function poll() {
+      const next = await fetchPicoBridgeStatus(room);
+      if (stopped) return;
+      setStatus(next);
+      if (next?.bridgeAvailable) timer = window.setTimeout(poll, 4000);
+    }
+    // Deferring the first check also avoids a duplicate probe in React StrictMode.
+    timer = window.setTimeout(poll, 0);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [room, role]);
+  return status;
+}
+
+function importOptions(asset: XRAssemblyAsset): Partial<XRAssemblyOptions> {
+  const direct = !!asset.modelImport;
+  return {
+    toolMode: 'grab-part', showControlPoints: false, currentStep: direct ? 0 : 1,
+    focusedPartId: null, checkedPartIds: [], explodedFactor: 0, animateInsertion: !direct,
+    showFootprintRuler: !direct, showInsertionGuides: !direct, showPartBadges: !direct,
+    enableDeskPhysics: !direct, colorByTier: false, showStabilityMarker: false,
+  };
+}
+type AssetMeta = NonNullable<XRLiveRoomModelState['importedAsset']>;
+type RoomState = Omit<XRLiveRoomModelState, 'rev' | 'updatedAt' | 'room'>;
+
+function equalValue(a: unknown, b: unknown) {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+function roomOptions(state: Partial<XRLiveRoomModelState>): Partial<XRAssemblyOptions> {
+  const { currentStep, overlayStyle, explodedFactor, animateInsertion, enableDeskPhysics, anchor, toolMode } = state;
+  return {
+    ...(currentStep !== undefined && { currentStep }),
+    ...(overlayStyle && { overlayStyle }),
+    ...(explodedFactor !== undefined && { explodedFactor }),
+    ...(animateInsertion !== undefined && { animateInsertion }),
+    ...(enableDeskPhysics !== undefined && { enableDeskPhysics }),
+    ...(anchor && { anchor }),
+    ...(toolMode && { toolMode, showControlPoints: toolMode === 'sculpt' }),
+  };
+}
+
+type LiveRoomProps = Pick<Phase2WorkspaceProps, 'autoSync' | 'bridgeStatus' | 'clientId' | 'designState' |
+  'lastRoomState' | 'onNotify' | 'onSyncDesignStateFromLive'> & {
+  room: string; role: XRLiveRole;
+  options: XRAssemblyOptions;
+  setOptions: React.Dispatch<React.SetStateAction<XRAssemblyOptions>>;
+  desk: XRDeskSurface;
+  setDesk: (desk: XRDeskSurface) => void;
+  partTransforms: Record<string, XRPartTransform>;
+  setPartTransforms: (parts: Record<string, XRPartTransform>) => void;
+  materialOverride: MaterialId | null;
+  setMaterialOverride: (material: MaterialId | null) => void;
+  importedModel: ImportedModel | null;
+  onChangeImport: Phase2WorkspaceProps['onChangeImport'];
+  setSelectedModelId: (id: string) => void;
+};
+
+function useLiveRoom({
+  room, role, clientId, autoSync, bridgeStatus, lastRoomState, onNotify, onSyncDesignStateFromLive,
+  designState, options, setOptions, desk, setDesk, partTransforms, setPartTransforms,
+  importedModel, onChangeImport, materialOverride, setMaterialOverride, setSelectedModelId,
+}: LiveRoomProps) {
+  const importedAsset = importedModel?.asset;
+  const host = role === 'host';
+  const ready = !host || !!bridgeStatus?.bridgeAvailable;
+  const [connected, setConnected] = useState(false);
+  const [peerPresent, setPeerPresent] = useState(false);
+  const [launchingPico, setLaunchingPico] = useState(false);
+  const [mirrorMode, setMirrorMode] = useState<XRLiveViewMirrorMode>('off');
+  const [hud, setHud] = useState<LiveHudSample | null>(null);
+  const manualView = useRef(false);
+  const remoteTelemetryRef = useRef<XRLiveTelemetry | null>(null);
+  const remoteMotionRef = useRef<XRLiveTelemetry | null>(null);
+  const telemetryCollectorRef: TelemetryCollectorRef = useRef(null);
+  const telemetryBusy = useRef(false);
+  const loading = useRef(false);
+  const [modelReady, setModelReady] = useState(host);
+  const importedAssetMeta = useRef<AssetMeta | null>(null);
+  const [applied, setApplied] = useState(0);
+  const applyingRemoteRef = useRef(false);
+  const { overlayStyle, currentStep, explodedFactor, animateInsertion, enableDeskPhysics, toolMode, anchor } = options;
+  const model = useMemo<RoomState>(() => ({
+    clientId, source: role, title: importedAsset?.title ?? designState.title,
+    designState: importedAsset ? undefined : designState, materialOverride, overlayStyle, currentStep,
+    explodedFactor, animateInsertion, enableDeskPhysics, toolMode, anchor, desk, partTransforms,
+  }), [clientId, role, importedAsset, designState, materialOverride, overlayStyle, currentStep,
+    explodedFactor, animateInsertion, enableDeskPhysics, toolMode, anchor, desk, partTransforms]);
+
+  // The same import may be requested by auto-sync and a USB launch concurrently.
+  // Upload once per File pair, and serialize replacements (the room has one asset slot).
+  const uploaded = useRef<{ model: ImportedModel; result: ReturnType<typeof uploadLiveImportedAsset> } | null>(null);
+  useEffect(() => {
+    if (uploaded.current?.model !== importedModel) uploaded.current = null;
+  }, [importedModel]);
+  const latestModel = useRef(model);
+  const localDirty = useRef(host && (!!importedModel || !equalValue(lastRoomState.current?.designState, designState)));
+  const publishing = useRef<Promise<boolean> | null>(null);
+  const generation = useRef(0);
+  const quietUntil = useRef(0);
+  const alive = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; generation.current++; };
+  }, []);
+
+  async function publish(manual = false): Promise<boolean> {
+    const version = generation.current;
+    const data = latestModel.current;
+    const current = () => alive.current && version === generation.current && !applyingRemoteRef.current;
+    const previous = publishing.current;
+    if (previous) {
+      await previous;
+      if (!current()) return false;
+      if (!localDirty.current) return true;
+    }
+    if (!current() || loading.current || (!manual && !localDirty.current)) return false;
+    async function write() {
+      if (!data.designState && host) {
+        if (!importedModel) return false;
+        if (uploaded.current?.model !== importedModel) {
+          uploaded.current = { model: importedModel, result: uploadLiveImportedAsset(room, importedModel) };
+        }
+        const meta = await uploaded.current.result;
+        if (!meta) uploaded.current = null;
+        if (!current()) return false;
+        if (!meta) {
+          onNotify('模型可在本机使用。同步失败，请检查桥接服务或将装配 GLB 与清单减至 45 MB 以内');
+          return false;
+        }
+        importedAssetMeta.current = meta;
+      }
+      const meta = data.designState ? null : importedAssetMeta.current;
+      if (!data.designState && !meta) return false;
+      const sent = await pushLiveRoomState(room, { ...data, importedAsset: meta });
+      if (sent && sent.rev > (lastRoomState.current?.rev ?? 0)) lastRoomState.current = sent;
+      if (!current()) return false;
+      if (!sent) {
+        onNotify('模型同步失败，请检查本地 PICO 桥接服务');
+        return false;
+      }
+      localDirty.current = false;
+      quietUntil.current = performance.now() + 250;
+      return true;
+    }
+    const task = write();
+    publishing.current = task;
+    try { return await task; }
+    finally { if (publishing.current === task) publishing.current = null; }
+  }
+
+  // Keep the guard through React's batched commit, including parent design changes.
+  // A remote event also invalidates any local debounce or unfinished upload.
+  function beginRemote() {
+    applyingRemoteRef.current = true;
+    localDirty.current = false;
+    generation.current++;
+    setApplied(v => v + 1);
+  }
+
+  useLayoutEffect(() => {
+    if (applyingRemoteRef.current) {
+      applyingRemoteRef.current = false;
+      latestModel.current = model;
+      return;
+    }
+    if (latestModel.current !== model) {
+      latestModel.current = model;
+      localDirty.current = true;
+      generation.current++;
+      remoteMotionRef.current = null;
+    }
+    if (!ready || !localDirty.current || (host ? !autoSync : !modelReady)) return;
+    const timer = window.setTimeout(() => void publish(), host ? 150 : 90);
+    return () => window.clearTimeout(timer);
+  }, [model, applied, ready, host, autoSync, modelReady]);
+
+  async function launch() {
+    if (launchingPico || !host) return;
+    setLaunchingPico(true);
+    try {
+      if (!await publish(true)) return;
+      const result = await launchPicoUsbSession(room);
+      onNotify(result.ok ? '模型已推送，请在 PICO 中点击「进入 PICO 沉浸体验」'
+        : result.error || '启动失败，请连接 USB 并在头显中允许调试');
+    } finally {
+      if (alive.current) setLaunchingPico(false);
+    }
+  }
+
+  useEffect(() => {
+    if (host || !connected || !modelReady) return;
+    telemetryCollectorRef.current = sample => {
+      if (telemetryBusy.current || loading.current) return;
+      telemetryBusy.current = true;
+      void pushLiveTelemetry(room, { ...sample, room, clientId, timestamp: Date.now() })
+        .finally(() => { telemetryBusy.current = false; });
+    };
+    return () => { telemetryCollectorRef.current = null; };
+  }, [host, connected, modelReady, room, clientId]);
+
+  // SSE stays open through edits. Callbacks read the latest committed model.
+  const receiveState = useRef<(state: XRLiveRoomModelState) => void>(() => {});
+  const receiveTelemetry = useRef<(sample: XRLiveTelemetry) => void>(() => {});
+  const newestRev = useRef(0);
+  const lastSceneAt = useRef(-Infinity);
+  const lastHudAt = useRef(-Infinity);
+  const autoViewed = useRef(false);
+  const download = useRef<{ id: string; result: Promise<File[]> } | null>(null);
+  useLayoutEffect(() => {
+    receiveState.current = async state => {
+      if (state.room !== room || state.clientId === clientId || state.source === role
+        || state.rev <= newestRev.current || (host && state.rev <= (lastRoomState.current?.rev ?? 0))) return;
+      newestRev.current = state.rev;
+      const current = () => alive.current && newestRev.current === state.rev;
+      const meta = state.importedAsset;
+      if (host && meta && meta.assetId !== importedAssetMeta.current?.assetId) return;
+      let replacement: XRAssemblyAsset | undefined;
+      if (!host && meta && meta.assetId !== importedAssetMeta.current?.assetId) {
+        loading.current = true;
+        setModelReady(false);
+        try {
+          if (download.current?.id !== meta.assetId) {
+            download.current = { id: meta.assetId, result: downloadLiveImportedAssetFiles(room, meta) };
+          }
+          const files = await download.current.result;
+          if (!current()) return;
+          replacement = (await importXRAssetFiles(files)).asset;
+          if (!current()) {
+            disposeXRAsset(replacement);
+            return;
+          }
+        } catch (err) {
+          if (current()) {
+            download.current = null;
+            loading.current = false;
+            onNotify(err instanceof Error ? err.message : '下载房间模型失败');
+          }
+          return;
+        }
+      }
+      loading.current = false;
+      beginRemote();
+      lastRoomState.current = state;
+      if (replacement || (!meta && state.designState && importedAsset)) {
+        onChangeImport(replacement ? { asset: replacement } : null);
+        setSelectedModelId('active');
+
+        download.current = null;
+      }
+      importedAssetMeta.current = meta ?? null;
+      if (!meta && state.designState && !equalValue(state.designState, designState)) {
+        onSyncDesignStateFromLive(state.designState);
+      }
+      if (state.materialOverride !== undefined) setMaterialOverride(state.materialOverride);
+      if (state.desk && !equalValue(state.desk, desk)) setDesk(state.desk);
+      if (state.partTransforms && !equalValue(state.partTransforms, partTransforms)) setPartTransforms(state.partTransforms);
+      const patch = roomOptions(state);
+      if (equalValue(patch.anchor, anchor)) delete patch.anchor;
+      setOptions(prev => ({ ...prev, ...(replacement && importOptions(replacement)), ...patch,
+        ...(state.currentStep !== undefined && state.currentStep !== prev.currentStep && { focusedPartId: null }),
+      }));
+      setModelReady(true);
+    };
+
+    receiveTelemetry.current = sample => {
+      if (sample.room !== room || sample.clientId === clientId) return;
+      remoteTelemetryRef.current = sample;
+      const now = performance.now();
+      if (sample.immersive && !autoViewed.current) {
+        autoViewed.current = true;
+        if (!manualView.current && mirrorMode === 'off') {
+          setMirrorMode('third-person');
+          onNotify('已连接 PICO 头显，正在实时显示操作画面');
+        }
+      }
+      if (now - lastHudAt.current >= 250) {
+        lastHudAt.current = now;
+        const { timestamp, toolMode, lastAction, immersive, currentStep } = sample;
+        setHud({ timestamp, toolMode, lastAction, immersive, currentStep });
+      }
+      // Never let a late preview packet overwrite a pending teacher adjustment.
+      if (localDirty.current || now < quietUntil.current) return;
+      remoteMotionRef.current = sample.immersive ? sample : null;
+      if (now - lastSceneAt.current < 83) return;
+      lastSceneAt.current = now;
+      const patch: Partial<XRAssemblyOptions> = {};
+      if (sample.currentStep !== undefined && sample.currentStep !== currentStep) patch.currentStep = sample.currentStep;
+      if (sample.explodedFactor !== undefined && sample.explodedFactor !== explodedFactor) patch.explodedFactor = sample.explodedFactor;
+      if (sample.overlayStyle && sample.overlayStyle !== overlayStyle) patch.overlayStyle = sample.overlayStyle;
+      const changedDesk = sample.desk && !equalValue(sample.desk, desk);
+      if (!changedDesk && !Object.keys(patch).length) return;
+      beginRemote();
+      if (changedDesk) setDesk(sample.desk!);
+      setOptions(prev => ({ ...prev, ...patch }));
+    };
+  });
+
+  useEffect(() => {
+    if (!ready) return;
+    let closed = false;
+    let timeout: number;
+    const clearMotion = () => {
+      remoteMotionRef.current = remoteTelemetryRef.current = null;
+    };
+    const receive = (state: XRLiveRoomModelState) => {
+      if (!closed) receiveState.current(state);
+    };
+    if (!host) void fetchLiveRoomState(room).then(state => { if (state) receive(state); });
+    const disconnect = connectLiveRoomStream({
+      room, role, clientId, onState: receive,
+      onConnectionChange: value => {
+        if (closed) return;
+        setConnected(value);
+        if (!value) { setPeerPresent(false); clearMotion(); }
+      },
+      onPresence: presence => {
+        setPeerPresent(host ? presence.headsetConnected : presence.hostConnected);
+        if (host && !presence.headsetConnected) clearMotion();
+      },
+      onTelemetry: host ? sample => {
+        receiveTelemetry.current(sample);
+        window.clearTimeout(timeout);
+        timeout = window.setTimeout(clearMotion, 3000);
+      } : undefined,
+    });
+    return () => {
+      closed = true;
+      disconnect();
+      window.clearTimeout(timeout);
+      clearMotion();
+    };
+  }, [ready, host, room, role, clientId]);
+
+  function chooseView(mode: XRLiveViewMirrorMode) {
+    manualView.current = true;
+    setMirrorMode(mode);
+  }
+  return {
+    mirrorMode, chooseView, launch, launchingPico, hud, remoteTelemetryRef, remoteMotionRef, telemetryCollectorRef,
+    liveConnected: connected && peerPresent && modelReady,
+    liveStatusLabel: !connected ? '正在连接本地桥接服务…' : !peerPresent
+      ? host ? '待连接头显' : '等待电脑工作台连接' : !modelReady ? '正在同步模型…' : undefined,
+  };
+}
+
 export function Phase2Workspace({
+  importedModel, onChangeImport, onOpenImport,
+  initialLiveRoom, initialLiveRole, initialLiveSync, clientId, autoSync, onAutoSync,
+  bridgeStatus, lastRoomState, onSyncDesignStateFromLive,
   designState,
   output,
   initialViewMode,
@@ -81,32 +458,44 @@ export function Phase2Workspace({
   onSyncImportedDesignState,
   onNotify,
 }: Phase2WorkspaceProps) {
+  const room = initialLiveRoom ?? 'studio';
+  const role = initialLiveRole ?? 'host';
+  const host = role === 'host';
+  const previous = lastRoomState.current;
+  const importedAsset = importedModel?.asset ?? null;
   const [options, setOptions] = useState<XRAssemblyOptions>(() => ({
     ...DEFAULT_XR_OPTIONS,
     overlayStyle: initialViewMode === 'rokid' ? 'hologram' : DEFAULT_XR_OPTIONS.overlayStyle,
-    viewMode: initialViewMode ?? DEFAULT_XR_OPTIONS.viewMode,
+    ...(previous && roomOptions(previous)),
+    ...(importedAsset && importOptions(importedAsset)),
+    viewMode: initialViewMode ?? (host ? DEFAULT_XR_OPTIONS.viewMode : 'pico'),
     rokid: {
       ...DEFAULT_XR_OPTIONS.rokid,
       displayMode: initialRokidDisplayMode ?? DEFAULT_XR_OPTIONS.rokid.displayMode,
     },
   }));
-  const [importedAsset, setImportedAsset] = useState<XRAssemblyAsset | null>(null);
   const [materialOverride, setMaterialOverride] = useState<MaterialId | null>(null);
-  const [desk, setDesk] = useState<XRDeskSurface>(DEFAULT_XR_DESK);
+  const [desk, setDesk] = useState<XRDeskSurface>(previous?.desk ?? DEFAULT_XR_DESK);
   const [placedModels, setPlacedModels] = useState<XRPlacedModel[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>('active');
   const nextModelId = useRef(1);
-  const [partTransforms, setPartTransforms] = useState<Record<string, XRPartTransform>>({});
+  const actionRef = useRef<(action: string) => void>(null);
+  const [partTransforms, setPartTransforms] = useState<Record<string, XRPartTransform>>(() =>
+    !importedAsset && !previous?.importedAsset && previous?.partTransforms || {});
   const [selectedHandleId, setSelectedHandleId] = useState<string | null>(null);
-  const [isImporting, setIsImporting] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
 
-  // Collapsible side panels: docked on wide desktop (>=1200px), overlay drawers on narrower/mobile screens
-  const [leftOpen, setLeftOpen] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1080));
-  const [rightOpen, setRightOpen] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1280));
+  const live = useLiveRoom({
+    room, role, clientId, autoSync, bridgeStatus, lastRoomState, onNotify, onSyncDesignStateFromLive,
+    designState, options, setOptions, desk, setDesk, partTransforms, setPartTransforms,
+    importedModel, onChangeImport, materialOverride, setMaterialOverride, setSelectedModelId,
+  });
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  // Collapsible side panels: docked on wide desktop (>=1200px), overlay drawers on narrower/mobile screens
+  const [leftOpen, setLeftOpen] = useState(() => host && (typeof window === 'undefined' ? true : window.innerWidth >= 1080));
+  const [rightOpen, setRightOpen] = useState(() => host && (typeof window === 'undefined' ? true : window.innerWidth >= 1280));
+
 
   const liveAsset = useMemo(() => buildLiveXRAsset(designState, output), [designState, output]);
   const activeAsset = importedAsset ?? liveAsset;
@@ -148,7 +537,6 @@ export function Phase2Workspace({
     });
   }, []);
 
-  const handleResetPartTransforms = useCallback(() => setPartTransforms({}), []);
 
   const handleChangeStyle = useCallback((overlayStyle: XROverlayStyle) => {
     if (selectedModelId === 'active') setOptions(prev => ({ ...prev, overlayStyle }));
@@ -167,12 +555,17 @@ export function Phase2Workspace({
     setOptions((prev) => ({ ...prev, overlayStyle: 'solid', colorByTier: false }));
   }, [importedAsset, designState.material.id, onChangeMaterial, selectedModelId]);
 
-  // Dispose an import once, after replacement or unmount. Material previews retain its geometry.
-  useEffect(() => {
-    return () => {
-      disposeXRAsset(importedAsset);
-    };
-  }, [importedAsset]);
+  // A replacement can reuse every part ID. Never let poses from a different
+  // assembly leak into it. Remote replacements already include the teacher's poses.
+  useLayoutEffect(() => {
+    if (!importedModel?.files) return;
+    setPartTransforms({});
+    setSelectedModelId('active');
+    setMaterialOverride(null);
+    setOptions(prev => ({ ...prev, ...importOptions(importedModel.asset),
+      overlayStyle: prev.viewMode === 'rokid' ? 'hologram' : 'solid' }));
+    if (window.innerWidth >= 1280) setLeftOpen(true);
+  }, [importedModel]);
 
   // Clamp currentStep and clear stale focused/checked part IDs when asset changes
   useEffect(() => {
@@ -305,60 +698,32 @@ export function Phase2Workspace({
   const handleQuickDeskPreset = useCallback((height?: number) => {
     const box = activeBounds.clone().applyMatrix4(applyAnchorTransformToMatrix(options.anchor));
     const center = box.getCenter(new Vector3());
-    setDesk({ ...DEFAULT_XR_DESK, enabled: true, center: [center.x, height ?? box.min.y, center.z], yawDeg: options.anchor.yawDeg });
+    const surface: XRDeskSurface = { ...DEFAULT_XR_DESK, enabled: true,
+      center: [center.x, height ?? box.min.y, center.z], yawDeg: options.anchor.yawDeg };
+    setDesk(surface);
     if (options.toolMode === 'frame-desk') handleChangeOptions({ toolMode: 'move-model' });
+    return surface;
   }, [activeBounds, options.anchor, options.toolMode, handleChangeOptions]);
 
   const handleChangeRokid = useCallback((patch: Partial<RokidConfig>) => {
     setOptions((prev) => ({ ...prev, rokid: { ...prev.rokid, ...patch } }));
   }, []);
 
-  const handleImportFiles = useCallback(
-    async (fileList: FileList | File[]) => {
-      const files = Array.from(fileList);
-      if (files.length === 0) return;
-      setIsImporting(true);
-      try {
-        const res = await importXRAssetFiles(files);
-        setSelectedModelId('active');
-        setMaterialOverride(null);
-        setImportedAsset(res.asset);
-        setOptions((prev) => ({
-          ...prev,
-          currentStep: res.asset.assemblySteps.length > 0 ? 1 : 0,
-          focusedPartId: null,
-          checkedPartIds: [],
-          explodedFactor: 0,
-        }));
-        onNotify(res.summary);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '资产导入失败';
-        onNotify(msg);
-      } finally {
-        setIsImporting(false);
-        if (fileInputRef.current) fileInputRef.current.value = '';
-      }
-    },
-    [onNotify],
-  );
-
   const handleReturnToLive = useCallback(() => {
+    setPartTransforms({});
     setSelectedModelId('active');
     setMaterialOverride(null);
-    setImportedAsset(null);
+    onChangeImport(null);
+    setOptions(prev => ({ ...prev, ...importOptions(liveAsset) }));
     onNotify('已切回实时同步 Phase 1 当前设计');
-  }, [onNotify]);
+  }, [liveAsset, onChangeImport, onNotify]);
 
-  const handleDrop = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      setIsDraggingFile(false);
-      if (e.dataTransfer.files?.length) {
-        void handleImportFiles(e.dataTransfer.files);
-      }
-    },
-    [handleImportFiles],
-  );
+  const handlePartSnapped = useCallback((partId: string) => {
+    // Both controllers can complete a snap in the same frame.
+    setOptions(prev => prev.currentStep === 0 || prev.checkedPartIds.includes(partId) ? prev
+      : { ...prev, checkedPartIds: [...prev.checkedPartIds, partId] });
+    onNotify(`✓ 零件 ${partId} 已磁吸拼接归位`);
+  }, [onNotify]);
 
   const togglePartChecked = useCallback((partId: string) => {
     setOptions((prev) => {
@@ -459,7 +824,7 @@ export function Phase2Workspace({
     <div className="relative flex min-h-0 flex-1 overflow-hidden bg-swiss-paper">
       {/* Left Panel: Asset Source + Assembly Steps + Interactive Part Checklist */}
       {leftOpen && !isCleanProjection && (
-        <aside className="absolute inset-y-0 left-0 z-30 flex w-[300px] max-w-[85vw] shrink-0 flex-col overflow-hidden border-r border-swiss-line bg-white/98 shadow-xl backdrop-blur xl:static xl:z-20 xl:w-[308px] xl:bg-white xl:shadow-none">
+        <aside className="absolute inset-y-0 left-0 z-[35] flex w-[300px] max-w-[85vw] shrink-0 flex-col overflow-y-auto border-r border-swiss-line bg-white shadow-xl min-[1080px]:static min-[1080px]:z-20 min-[1080px]:shadow-none xl:w-[308px]">
           {/* Source Switcher & File Import */}
           <div className="border-b border-swiss-line bg-swiss-paper p-3">
             <div className="flex items-center justify-between gap-2">
@@ -482,14 +847,14 @@ export function Phase2Workspace({
               </button>
             </div>
 
-            {/* Drag & Drop / Pick GLB + XR JSON */}
+            {/* File drops are handled by the shared import dialog in App. */}
             <div
               onDragOver={(e) => {
                 e.preventDefault();
                 setIsDraggingFile(true);
               }}
               onDragLeave={() => setIsDraggingFile(false)}
-              onDrop={handleDrop}
+              onDrop={() => setIsDraggingFile(false)}
               className={`mt-2.5 rounded border border-dashed px-2.5 py-2 text-[11px] transition ${
                 isDraggingFile
                   ? 'border-swiss-cobalt bg-swiss-cobaltSoft'
@@ -500,27 +865,21 @@ export function Phase2Workspace({
                 <span className="truncate font-medium text-swiss-muted">
                   数据源：<strong className="text-swiss-ink">{activeAsset.sourceLabel}</strong>
                 </span>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  accept=".glb,.gltf,.json"
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files?.length) void handleImportFiles(e.target.files);
-                  }}
-                />
                 <button
                   type="button"
-                  disabled={isImporting}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={onOpenImport}
                   className="inline-flex shrink-0 items-center gap-1 rounded border border-swiss-line bg-swiss-paper px-2 py-1 text-[11px] font-semibold text-swiss-ink hover:border-swiss-cobalt hover:text-swiss-cobalt"
                 >
                   <FileUp className="h-3 w-3" />
-                  {isImporting ? '载入中…' : '导入 GLB/JSON'}
+                  导入模型
                 </button>
               </div>
 
+              <p className="mt-1.5 text-[10px] text-swiss-muted">
+                {importedAsset?.modelImport
+                  ? `解析单位 ${importedAsset.modelImport.unit} · ${importedAsset.modelImport.up} 向上 · 拖入文件可替换`
+                  : '可拖入 STEP、GLB、OBJ、STL 或 XR JSON'}
+              </p>
               {importedAsset && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-swiss-line pt-1.5">
                   <button
@@ -549,7 +908,7 @@ export function Phase2Workspace({
             </div>
 
             {/* Overall Assembly Progress Bar */}
-            <div className="mt-2.5">
+            {!activeAsset.modelImport && <div className="mt-2.5">
               <div className="flex items-center justify-between text-[10px] font-semibold">
                 <span className="text-swiss-muted">物理搭建完成度</span>
                 <span className="font-mono text-swiss-ink">
@@ -562,9 +921,13 @@ export function Phase2Workspace({
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
-            </div>
+            </div>}
           </div>
 
+          {activeAsset.modelImport ? <ImportedPartsPanel key={activeAsset.parts[0].geometry.uuid}
+            asset={activeAsset} transforms={partTransforms} focused={options.focusedPartId}
+            onFocus={focusedPartId => handleChangeOptions({ focusedPartId, currentStep: 0, toolMode: 'grab-part', showControlPoints: false })}
+            onAction={action => actionRef.current?.(action)} /> : <>
           {/* Step Navigation Tabs */}
           <div className="border-b border-swiss-line px-3 py-2.5">
             <div className="mb-1.5 flex items-center justify-between">
@@ -733,6 +1096,7 @@ export function Phase2Workspace({
               })}
             </div>
           </div>
+          </>}
         </aside>
       )}
 
@@ -743,17 +1107,17 @@ export function Phase2Workspace({
             <button
               type="button"
               onClick={toggleLeftPanel}
-              className="absolute left-2 top-1/2 z-40 inline-flex -translate-y-1/2 items-center gap-1 rounded-md border border-swiss-line bg-white/95 px-2 py-1.5 text-[11px] font-semibold text-swiss-ink shadow-md backdrop-blur hover:border-swiss-cobalt hover:text-swiss-cobalt"
+              className={`absolute ${leftOpen ? 'left-[min(304px,86vw)] min-[1080px]:left-2' : 'left-2'} top-1/2 z-40 inline-flex -translate-y-1/2 items-center gap-1 rounded-md border border-swiss-line bg-white/95 px-2 py-1.5 text-[11px] font-semibold text-swiss-ink shadow-md backdrop-blur hover:border-swiss-cobalt hover:text-swiss-cobalt`}
               title={leftOpen ? '收起步骤栏（全屏 AR）' : '展开装配步骤与零件清单'}
             >
               {leftOpen ? <PanelLeftClose className="h-3.5 w-3.5" /> : <PanelLeftOpen className="h-3.5 w-3.5" />}
-              {!leftOpen && <span className="hidden sm:inline">步骤清单</span>}
+              {!leftOpen && <span className="hidden sm:inline">{activeAsset.modelImport ? '零件清单' : '步骤清单'}</span>}
             </button>
 
             <button
               type="button"
               onClick={toggleRightPanel}
-              className="absolute right-2 top-1/2 z-40 inline-flex -translate-y-1/2 items-center gap-1 rounded-md border border-swiss-line bg-white/95 px-2 py-1.5 text-[11px] font-semibold text-swiss-ink shadow-md backdrop-blur hover:border-swiss-cobalt hover:text-swiss-cobalt"
+              className={`absolute ${rightOpen ? 'right-[min(292px,86vw)] xl:right-2' : 'right-2'} top-1/2 z-40 inline-flex -translate-y-1/2 items-center gap-1 rounded-md border border-swiss-line bg-white/95 px-2 py-1.5 text-[11px] font-semibold text-swiss-ink shadow-md backdrop-blur hover:border-swiss-cobalt hover:text-swiss-cobalt`}
               title={rightOpen ? '收起校准面板（全屏 AR）' : '展开叠影与 1:1 校准'}
             >
               {!rightOpen && <span className="hidden sm:inline">叠影校准</span>}
@@ -762,7 +1126,22 @@ export function Phase2Workspace({
           </>
         )}
 
+        {host && !isCleanProjection && bridgeStatus?.bridgeAvailable && (
+          <PicoConnectToolbar bridgeStatus={bridgeStatus} headsetConnected={live.liveConnected}
+            launchingPico={live.launchingPico} onLaunchPicoUsb={live.launch} onNotify={onNotify}
+            autoSync={autoSync} onAutoSync={onAutoSync} mirrorMode={live.mirrorMode} onMirrorMode={live.chooseView} />
+        )}
+        {host && !isCleanProjection && (live.mirrorMode !== 'off' || live.liveConnected) && (
+          <PicoLiveHudOverlay sample={live.hud} mirrorMode={live.mirrorMode} onMirrorMode={live.chooseView} />
+        )}
         <XRAssemblyViewport
+          liveRole={role}
+          liveConnected={live.liveConnected}
+          liveStatusLabel={(!host || bridgeStatus || initialLiveSync) ? live.liveStatusLabel : undefined}
+          telemetryCollectorRef={host ? undefined : live.telemetryCollectorRef}
+          remoteTelemetryRef={live.remoteTelemetryRef}
+          remoteMotionRef={live.remoteMotionRef}
+          mirrorMode={live.mirrorMode}
           asset={activeAsset}
           boundsMeters={activeBounds}
           designState={designState}
@@ -770,6 +1149,8 @@ export function Phase2Workspace({
           desk={desk}
           onChangeDesk={setDesk}
           onPresetDesk={handleQuickDeskPreset}
+          actionRef={actionRef}
+          onPartSnapped={handlePartSnapped}
           onChangeStyle={handleChangeStyle}
           placedModels={placedModels}
           selectedModelId={selectedModelId}
@@ -788,7 +1169,7 @@ export function Phase2Workspace({
           surfaceScale={designState.surface.scale}
           partTransforms={partTransforms}
           onUpdatePartTransform={handleUpdatePartTransform}
-          onResetPartTransforms={handleResetPartTransforms}
+          onSetPartTransforms={setPartTransforms}
           onUpdateControlPoint={onUpdateControlPoint}
           onResetControlPoints={onResetControlPoints}
           onChangeMaterial={handleChangeMaterial}
@@ -803,7 +1184,7 @@ export function Phase2Workspace({
 
       {/* Right Panel: Hardware Calibration + Overlay Visuals + 1:1 Table Anchor */}
       {rightOpen && !isCleanProjection && (
-        <aside className="absolute inset-y-0 right-0 z-30 flex w-[288px] max-w-[85vw] shrink-0 flex-col overflow-y-auto border-l border-swiss-line bg-white/98 shadow-xl backdrop-blur xl:static xl:z-20 xl:w-[292px] xl:bg-white xl:shadow-none">
+        <aside className="absolute inset-y-0 right-0 z-[35] flex w-[288px] max-w-[85vw] shrink-0 flex-col overflow-y-auto border-l border-swiss-line bg-white shadow-xl xl:static xl:z-20 xl:w-[292px] xl:shadow-none">
           {/* Hardware-Specific Card: Rokid Max 2 (RA301) */}
           {options.viewMode === 'rokid' && (
             <div className="border-b border-sky-200 bg-sky-50/70 p-3.5 space-y-2.5">
@@ -929,10 +1310,10 @@ export function Phase2Workspace({
                   <strong className="text-swiss-cobalt">中指握柄</strong>：握住模型或空处，转腕旋转
                 </div>
                 <div className="rounded border border-swiss-line bg-white p-1.5">
-                  <strong className="text-swiss-cobalt">A / X</strong>：下一步 / 上一步
+                  <strong className="text-swiss-cobalt">A / X</strong> · {activeAsset.modelImport ? '下一件 / 上一件' : '下一步 / 上一步'}
                 </div>
                 <div className="rounded border border-swiss-line bg-white p-1.5">
-                  <strong className="text-swiss-cobalt">B / Y</strong>：插接动效 / 爆炸
+                  <strong className="text-swiss-cobalt">B / Y</strong> · {activeAsset.modelImport ? '取下或装回 / 全拆' : '插接动效 / 爆炸'}
                 </div>
                 <div className="rounded border border-swiss-line bg-white p-1.5">
                   <strong className="text-swiss-cobalt">扳机</strong>：移动旋转模式下抓取模型
@@ -953,9 +1334,14 @@ export function Phase2Workspace({
               ))}
             </div>
             <div className="space-y-1 rounded bg-swiss-cobaltSoft/60 p-2 leading-relaxed text-swiss-ink">
+              {activeAsset.modelImport && options.toolMode === 'grab-part' ? <>
+                <p><strong>桌面</strong> · 拖动零件，滚轮缩放。可用 ← / → 选择零件，在下方微调。</p>
+                <p><strong>PICO</strong> · 按住扳机抓取，转腕旋转，摇杆调远近。A / X 选件，B 取下或装回，Y 全部拆开。</p>
+              </> : <>
               <p><strong>PICO</strong> · 扳机选模型或点面板，拖标题栏移动面板。握柄抓模型，转腕旋转。双手同握转向，解锁实尺后可拉伸缩放。</p>
               <p>扳机抓零件或曲面控制点，摇杆调远近。框桌时面对桌边，用青色光标点两个对角，或按住扳机拖过 8 cm 后松开。</p>
               {options.viewMode === 'desktop' && <p className="text-swiss-cobalt">移动旋转模式下拖动平移，Shift 拖动旋转，Alt 拖动升降。点「空间面板」预览四个标签页。</p>}
+              </>}
             </div>
             {options.toolMode === 'sculpt' && selectedHandle && (
               <select aria-label="曲面控制点" value={selectedHandle.id}
@@ -988,7 +1374,7 @@ export function Phase2Workspace({
               </>
             )}
             <div className="flex gap-1">
-              <button type="button" disabled={!movedCount} onClick={handleResetPartTransforms}
+              <button type="button" onClick={() => actionRef.current?.('reset:parts')}
                 className={`${choiceClass(false)} flex-1`}>
                 复位所有零件 <span className="rounded bg-swiss-cobaltSoft px-1 font-mono text-swiss-cobalt">{movedCount}</span>
               </button>
@@ -1000,7 +1386,7 @@ export function Phase2Workspace({
             </div>
           </div>
 
-          <details open className="group shrink-0 border-b border-swiss-line p-3 text-[11px]">
+          <details open={!activeAsset.modelImport} className="group shrink-0 border-b border-swiss-line p-3 text-[11px]">
             <summary className="cursor-pointer text-xs font-bold text-swiss-ink">
               网页参数同步
               <span className="float-right text-[10px] font-semibold text-swiss-cobalt">Phase 1 · 实时</span>
@@ -1087,7 +1473,16 @@ export function Phase2Workspace({
               <button type="button" disabled={!desk.enabled} aria-pressed={desk.enabled && desk.showShadow}
                 className={choiceClass(desk.enabled && desk.showShadow)}
                 onClick={() => setDesk({ ...desk, showShadow: !desk.showShadow })}>阴影开关 · {desk.enabled && desk.showShadow ? '开' : '关'}</button>
+              <button type="button" aria-pressed={options.enableDeskPhysics} title="桌面重力掉落"
+                className={choiceClass(options.enableDeskPhysics)} onClick={() => actionRef.current?.('desk:physics')}>
+                桌面重力 · {options.enableDeskPhysics ? '开' : '关'}
+              </button>
+              <button type="button" disabled={activeAsset.parts.length < 2} className={choiceClass(false)}
+                onClick={() => actionRef.current?.('parts:scatter')}>散落零件到桌面</button>
             </div>
+            <p className="leading-relaxed text-swiss-muted">
+              在桌面上方松开模型或零件，它会自然落下并弹跳。抓起散落零件，靠近虚影后松手即可磁吸归位。PICO 手柄会在碰撞和拼接时震动。
+            </p>
             {desk.enabled && <>
               <FineSlider label="高度 Y" unit=" mm" min={-1500} max={2500} value={Math.round(desk.center[1] * 1000)}
                 onChange={y => setDesk({ ...desk, center: [desk.center[0], y / 1000, desk.center[2]] })} />
@@ -1371,18 +1766,18 @@ export function Phase2Workspace({
           <div className="p-3.5 space-y-2.5 text-[11px]">
             <div className="flex items-center gap-1.5 text-xs font-bold text-swiss-ink">
               <Ruler className="h-3.5 w-3.5 text-swiss-cobalt" />
-              实尺工艺参数核对
+              {activeAsset.modelImport ? '导入模型信息' : '实尺工艺参数核对'}
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div className="rounded border border-swiss-line bg-swiss-paper p-2">
-                <div className="text-[10px] text-swiss-muted">片材材质</div>
+                <div className="text-[10px] text-swiss-muted">{activeAsset.modelImport ? '显示材质' : '片材材质'}</div>
                 <div className="mt-0.5 font-semibold text-swiss-ink">{activeAsset.material.nameZh}</div>
               </div>
               <div className="rounded border border-swiss-line bg-swiss-paper p-2">
                 <div className="text-[10px] text-swiss-muted">板材厚度</div>
                 <div className="mt-0.5 font-mono font-semibold text-swiss-ink">
-                  {activeAsset.material.thicknessMm.toFixed(1)} mm
+                  {activeAsset.modelImport ? '—' : activeAsset.material.thicknessMm.toFixed(1) + ' mm'}
                 </div>
               </div>
               {activeAsset.stability && (
@@ -1432,9 +1827,14 @@ export function Phase2Workspace({
 
       <XRShareModal
         open={shareOpen}
+        bridgeStatus={bridgeStatus}
+        room={room}
+        onLaunchPicoUsb={host ? live.launch : undefined}
+        launchingPico={live.launchingPico}
         designState={activeAsset.designState ?? designState}
         title={activeAsset.title}
         isImportedAsset={Boolean(importedAsset)}
+        standalone={!!activeAsset.modelImport}
         onClose={() => setShareOpen(false)}
       />
     </div>

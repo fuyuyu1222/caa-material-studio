@@ -131,13 +131,15 @@ export interface XRStabilitySummary {
   centerOfMassMeters: [number, number, number];
   groundHull2D: [number, number][];
   estimatedWeightGrams: number;
-  stabilityLevel: StabilityMetrics['stabilityLevel'];
+  stabilityLevel?: StabilityMetrics['stabilityLevel'];
   verdictZh: string;
   craftWarnings: string[];
 }
 
 export interface XRAssemblyAsset {
-  source: 'live' | 'imported-glb-json' | 'imported-json' | 'imported-glb';
+  source: 'live' | 'imported-glb-json' | 'imported-json' | 'imported-glb' | 'imported-model';
+  /** Standalone models use actual part offsets for progress, with no fabrication checklist. */
+  modelImport?: { format: string; separation: string; unit: string; up: 'Y' | 'Z' };
   sourceLabel: string;
   title: string;
   /** Multiplier converting part geometry coordinates into meters (0.001 for live mm geometries, 1.0 for meter-baked GLB) */
@@ -156,6 +158,7 @@ export interface XRAssemblyOptions {
   overlayStyle: XROverlayStyle;
   toolMode: XRToolMode;
   showControlPoints: boolean;
+  enableDeskPhysics: boolean;
   /** Requested framebuffer scale for the next WebXR session (1.0..1.5). */
   xrResolutionScale: number;
   /** 0 = all steps overview; 1..N = active assembly step */
@@ -265,6 +268,7 @@ export const DEFAULT_XR_OPTIONS: XRAssemblyOptions = {
   overlayStyle: 'solid',
   toolMode: 'grab-part',
   showControlPoints: false,
+  enableDeskPhysics: true,
   xrResolutionScale: 1.4,
   currentStep: 1,
   focusedPartId: null,

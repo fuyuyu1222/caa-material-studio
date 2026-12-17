@@ -69,30 +69,41 @@ function weld(geometry: BufferGeometry, name: string) {
   return mesh;
 }
 
-export function parseStlBuffer(name: string, buffer: ArrayBuffer): ImportedUnitMesh3D {
+/** Retain the source coordinates for assemblies exported as multiple STL files. */
+export function readStlGeometry(buffer: ArrayBuffer, maxTriangles = 250000): BufferGeometry {
   if (buffer.byteLength < 84) throw new Error(stlError);
   const count = new DataView(buffer).getUint32(80, true);
   // Validate the binary count before STLLoader allocates typed arrays from the header.
   if (84 + count * 50 === buffer.byteLength) {
-    if (count > 250000) throw new Error(simplify);
+    if (count > maxTriangles) throw new Error(maxTriangles === 250000 ? simplify : 'STL 面数过多，请简化后导入。');
   } else {
     const header = new TextDecoder().decode(buffer.slice(0, 84));
     if (!/^\s*solid/.test(header) || header.indexOf('solid') >= 5 || header.includes('\0')) throw new Error(stlError);
   }
-  let geometry: BufferGeometry;
-  try { geometry = new STLLoader().parse(buffer); }
+  try { return new STLLoader().parse(buffer); }
   catch { throw new Error(stlError); }
+}
+
+export function parseStlBuffer(name: string, buffer: ArrayBuffer): ImportedUnitMesh3D {
+  const geometry = readStlGeometry(buffer);
   try { return weld(geometry, name); }
   finally { geometry.dispose(); }
 }
 
 interface OcctMesh {
-  attributes: { position: { array: number[] } };
+  name?: string;
+  color?: [number, number, number];
+  attributes: { position: { array: number[] }; normal?: { array: number[] } };
   index: { array: number[] };
   brep_faces?: ImportedUnitMesh3D['brepFaces'];
 }
+interface OcctNode {
+  name: string;
+  meshes: number[];
+  children: OcctNode[];
+}
 interface Occt {
-  ReadStepFile(bytes: Uint8Array, options: object): { success: boolean; meshes: OcctMesh[] };
+  ReadStepFile(bytes: Uint8Array, options: object): { success: boolean; meshes: OcctMesh[]; root: OcctNode };
 }
 type OcctFactory = (options?: { locateFile: (file: string) => string }) => Promise<Occt>;
 let occtPromise: Promise<Occt> | undefined;
@@ -115,7 +126,8 @@ async function loadOcct(): Promise<Occt> {
   return host.occtimportjs!({ locateFile });
 }
 
-export async function parseStepBuffer(name: string, buffer: ArrayBuffer): Promise<ImportedUnitMesh3D> {
+/** OCCT has already applied occurrence placements and converted the CAD units to mm. */
+export async function readStepAssembly(buffer: ArrayBuffer) {
   if (!buffer.byteLength) throw new Error(stepError);
   const occt = await (occtPromise ??= loadOcct().catch(() => {
     occtPromise = undefined;
@@ -129,6 +141,11 @@ export async function parseStepBuffer(name: string, buffer: ArrayBuffer): Promis
     });
   } catch { throw new Error(stepError); }
   if (!result.success || !result.meshes?.length) throw new Error(stepError);
+  return result;
+}
+
+export async function parseStepBuffer(name: string, buffer: ArrayBuffer): Promise<ImportedUnitMesh3D> {
+  const result = await readStepAssembly(buffer);
   const positions: number[] = [], indices: number[] = [];
   const faces: NonNullable<ImportedUnitMesh3D['brepFaces']> = [];
   for (const mesh of result.meshes) {

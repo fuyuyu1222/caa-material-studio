@@ -1,4 +1,4 @@
-import { Box3, Euler, MathUtils, Matrix4, Vector3 } from 'three';
+import { Box3, Euler, Group, MathUtils, Matrix4, Vector3 } from 'three';
 import {
   DEFAULT_XR_DESK, type XRAnchorTransform, type XRAssemblyAsset,
   type XRDeskPlacementReport, type XRDeskSurface,
@@ -24,6 +24,13 @@ export function anchorRotation(anchor: XRAnchorTransform, out = new Euler()): Eu
     MathUtils.degToRad(anchor.pitchDeg ?? 0), MathUtils.degToRad(anchor.yawDeg),
     MathUtils.degToRad(anchor.rollDeg ?? 0), 'YXZ',
   );
+}
+
+export function applyAnchor(group: Group, anchor: XRAnchorTransform) {
+  group.position.set(anchor.xMm, anchor.yMm, anchor.zMm).multiplyScalar(0.001);
+  anchorRotation(anchor, group.rotation);
+  group.scale.setScalar(anchor.lockRealScale ? 1 : anchor.scale);
+  group.updateMatrixWorld(true);
 }
 
 export function applyAnchorTransformToMatrix(anchor: XRAnchorTransform, outMatrix = new Matrix4()): Matrix4 {

@@ -7,7 +7,7 @@ interface Shelf {
   nextX: number;
 }
 
-function netCutArea(part: LaserPart2D) {
+export function netCutArea(part: LaserPart2D) {
   const envelope = part.width * part.height;
   if (!part.cutPolygons.length) return envelope;
   const area = (loops: Point2D[][]) => loops.reduce((sum, loop) => sum + Math.abs(signedArea(loop)), 0);
@@ -80,7 +80,7 @@ export function nestLaserParts(parts2D: LaserPart2D[], bedWidth: number, bedHeig
     utilization: capacity ? Math.min(1, usedArea / capacity) : 0 };
 }
 
-/** Materialize one placement in lower-left, Y-up bed coordinates for both laser exporters. */
+/** Materialize one placement in lower-left, Y-up bed coordinates for the preview and laser exporters. */
 export function placedLaserGeometry({ part, x, y, rotated }: NestedPartPlacement) {
   const point = (px: number, py: number): Point2D =>
     rotated ? { x: x + (part.height - py), y: y + px } : { x: x + px, y: y + py };

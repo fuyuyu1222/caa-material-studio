@@ -225,16 +225,20 @@ type Placement = { id:string; matrix:Matrix4; scale:number };
 function instantiate(unit: Unit, placements: Placement[], info: OrigamiAssemblyInfo, occupied?: Map<string,Set<string>>) {
   const out: Unit = {...unit,parts2D:[],parts3D:[],origamiCreases3D:[],origamiAssembly:info};
   for (const [index,{id,matrix,scale}] of placements.entries()) {
-    const partId = (local: string) => info.mode === 'surface' && unit.parts2D.length === 1 ? id : id+'-'+local;
+    const partId = (local: string) => info.mode === 'surface' && unit.parts2D.length === 1 && local === unit.parts2D[0].id ? id : id+'-'+local;
     for (const p of unit.parts2D) out.parts2D.push(scaledPart(p,partId(p.id),scale,index+1));
     for (const p of unit.parts3D) {
       const center = vec(p.centroid).applyMatrix4(matrix);
+      const geometry = p.geometry.clone().applyMatrix4(matrix);
+      const {flatAreaMm2} = p.geometry.userData;
+      if (flatAreaMm2 !== undefined) geometry.userData = {...p.geometry.userData,flatAreaMm2:flatAreaMm2*scale*scale};
       out.parts3D.push({...p,id:partId(p.id),label:partId(p.id),stepIndex:index+1,
-        geometry:p.geometry.clone().applyMatrix4(matrix),centroid:center.toArray(),
+        geometry,centroid:center.toArray(),
         explodeDir:center.setY(Math.max(10,center.y*.3)).normalize().toArray()});
     }
     const linear = new Matrix3().setFromMatrix4(matrix);
     for (const c of unit.origamiCreases3D) out.origamiCreases3D.push({...c,partId:partId(c.partId ?? unit.parts3D[0].id),
+      ...(c.perforation && {perforation:{ ...c.perforation,radius:c.perforation.radius*scale }}),
       p1:vec(c.p1).applyMatrix4(matrix).toArray(),p2:vec(c.p2).applyMatrix4(matrix).toArray(),
       ...(c.offsets && {offsets:[vec(c.offsets[0]).applyMatrix3(linear).toArray(),vec(c.offsets[1]).applyMatrix3(linear).toArray()]})});
     for (const field of ['ports','candidates'] as const) for (const p of unit.origamiAssembly[field]) {

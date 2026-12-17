@@ -4,6 +4,7 @@ import { UnitModelOverlay } from './UnitModelOverlay';
 import { KerfStage } from './KerfStage';
 import { KerfHingeOverlay } from './KerfHingeOverlay';
 import { OrigamiAssemblyOverlay } from './OrigamiAssemblyOverlay';
+import { MetalFoldOverlay } from './MetalFoldOverlay';
 import { OrigamiModeSwitch } from './OrigamiModeSwitch';
 import { hardwareMaterial } from '../data/hardwareMaterial';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -226,7 +227,8 @@ function StudioPart({
   const roughness = hardware ? hardware.roughness : colorBySize ? Math.max(material.roughness, 0.44) : material.roughness;
 
   return <group ref={group}>
-    {creases && creases.length > 0 && <CreaseOverlay creases={creases}/>}
+    {creases && creases.length > 0 && (creases[0].perforation
+      ? <MetalFoldOverlay creases={creases}/> : <CreaseOverlay creases={creases}/>)}
     {kerfCuts && kerfCuts.length > 0 && <group matrixAutoUpdate={false} matrix={part.kerfPose?.matrix}>
       <KerfCutOverlay segments={kerfCuts} material={material} opacity={future || isDimmedByTier ? 0.18 : 0.92} /></group>}
     <mesh geometry={part.geometry} onClick={pickUnit ? e => {
@@ -875,6 +877,7 @@ export function Viewport3D({
     return groups;
   }, [output.origamiCreases3D]);
   const activeHinge = resolveOrigamiHingeMode(state.origami.hingeMode, state.material.thickness);
+  const singleSheet = isOrigamiSingle && (activeHinge === 'scoreCrease' || activeHinge === 'metalFold');
   const activeTier = hoveredTier ?? pinnedTier;
 
   // Clear selected control point when switching surface or entering single-unit mode
@@ -954,16 +957,16 @@ export function Viewport3D({
       <Grid args={[stageSize, stageSize]} position-y={-1.5} cellSize={10} sectionSize={50}
         cellThickness={0.45} sectionThickness={0.65} cellColor="#dadbd6" sectionColor="#c5c7c1" fadeDistance={stageSize} />
       <ContactShadows position-y={-0.8} scale={isSelfLockUnit ? 600 : 3200} far={850} blur={1.6} opacity={0.32} resolution={1024} />
-      {parts3D.map((part, idx) => (
+      {parts3D.map((part, idx) => isOrigami && viewport.explodedFactor && part.hardwareKind === 'cord' ? null : (
         <StudioPart
           key={part.id}
           part={part}
           pickUnit={unitSingle && unitTools.pickSurface && part.id === unitInfo.rootId ? unitTools.addCustomPort : undefined}
           creases={creasesByPart.size ? creasesByPart.get(part.id)
-            : isOrigamiSingle && activeHinge === 'scoreCrease' ? output.origamiCreases3D : undefined}
+            : singleSheet ? output.origamiCreases3D : undefined}
           kerfCuts={part.kerfPose?.segments}
           index={idx}
-          step={(isPullCut && unitSingle) || (isOrigamiSingle && activeHinge === 'scoreCrease') ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
+          step={(isPullCut && unitSingle) || singleSheet ? step?.step ?? 1 : partSteps.get(part.id) ?? part.stepIndex}
           material={MATERIAL_PRESETS[state.material.id]}
           viewport={unitSingle && viewport.explodedFactor ? { ...viewport, explodedFactor: 0 } : viewport}
           activeTier={activeTier}
@@ -977,7 +980,7 @@ export function Viewport3D({
           assembly={unitInfo} targetSizeMm={targetSizeMm} tools={unitTools} extent={Math.max(bbW, bbH, bbD)}/>}
       {kerf && !viewport.explodedFactor && !step &&
         <KerfHingeOverlay assembly={kerf} tools={kerfTools} extent={Math.max(bbW,bbH,bbD)}/>}
-      {isOrigami && assembly && <OrigamiAssemblyOverlay key={assembly.mode + assembly.connectorKind} assembly={assembly} config={state.origami}
+      {isOrigami && assembly && !viewport.explodedFactor && <OrigamiAssemblyOverlay key={assembly.mode + assembly.connectorKind} assembly={assembly} config={state.origami}
         radius={Math.max(2.2, Math.min(5.5, Math.max(...stability.boundingBoxMm) * 0.018))}
         thickness={state.material.thickness} origamiSnapOptions={origamiSnapOptions} onPatchState={onPatchState} />}
       {showDimensions && <DimensionBox3D bounds={bounds} boundingBoxMm={stability.boundingBoxMm} />}
@@ -1212,7 +1215,9 @@ export function Viewport3D({
               {isOrigami && <><strong>{importedPattern?.name ?? ORIGAMI_PATTERN_PRESETS.find(p => p.id === state.origami.pattern)?.nameZh}</strong>
                 {isOrigamiSurface && assembly && <span>{ORIGAMI_SURFACE_NAMES[state.surface.type]} · {assembly.unitCount} 单元 · 均距 {assembly.meanGapMm.toFixed(1)}mm</span>}
                 {isOrigamiSnap && assembly && <span>已吸附 {assembly.unitCount} 模块 · 均距 {assembly.meanGapMm.toFixed(1)}mm</span>}
-                {isOrigamiSingle && <span>{activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整板' : `厚材齿形拼插 · ${output.parts2D.length} 块`}</span>}
+                {isOrigamiSingle && <span>{activeHinge === 'metalFold' ? '金属点划折痕 · 整板'
+                  : activeHinge === 'edgeLace' ? `打孔穿线 · ${output.parts2D.length} 块`
+                  : activeHinge === 'scoreCrease' ? '薄材激光折痕 · 整板' : `厚材齿形拼插 · ${output.parts2D.length} 块`}</span>}
                 {isOrigamiSingle && assembly && <span>已设 {assembly.ports.length} 个连接{kindLabel}</span>}</>}
               {isPullCut && <>
                 <strong className="max-w-44 truncate" title={pullCutName(pc)}>{pullCutName(pc)}</strong>

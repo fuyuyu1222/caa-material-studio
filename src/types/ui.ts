@@ -13,6 +13,8 @@ import type {
 } from './design';
 
 export interface TopInstrumentBarProps {
+  onImportModel: () => void;
+  importedTitle?: string;
   activePhase: StudioPhase;
   onChangePhase: (phase: StudioPhase) => void;
   state: DesignState;
@@ -23,6 +25,7 @@ export interface TopInstrumentBarProps {
   onOpenBlueprint: () => void;
   onExportDXF: () => void;
   onExportSVG: () => void;
+  onExportAI: () => void;
   onExportGLB: () => void;
   onExportXRJson: () => void;
   isExportingGLB: boolean;
@@ -81,6 +84,7 @@ export interface BlueprintModalProps {
   onClose: () => void;
   onExportDXF: (sheetIndex: number) => void;
   onExportSVG: (sheetIndex: number) => void;
+  onExportAI: (sheetIndex: number) => void;
 }
 
 export interface DeepSeekModalProps {

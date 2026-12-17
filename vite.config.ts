@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { picoBridgePlugin } from './server/picoBridgePlugin';
 
 function localStudioAiProxy(env: Record<string, string>): Plugin {
   return {
@@ -87,7 +88,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
     base: './',
-    plugins: [react(), localStudioAiProxy(env)],
+    plugins: [react(), localStudioAiProxy(env), picoBridgePlugin()],
     server: {
       host: '0.0.0.0',
       port: 5173,

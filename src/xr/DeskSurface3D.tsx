@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Line } from '@react-three/drei';
-import { Box3, CanvasTexture, DoubleSide, MathUtils, MeshBasicMaterial, SRGBColorSpace, Vector3 } from 'three';
+import { Box3, CanvasTexture, DoubleSide, Group, MathUtils, Mesh, MeshBasicMaterial, SRGBColorSpace, Vector3 } from 'three';
+import type { SpatialInput } from './spatialInput';
 import { computeDeskFromTwoCorners } from './deskPhysics';
 import type { XRDeskPlacementReport, XRDeskPlacementStatus, XRDeskSurface } from './types';
 
@@ -164,4 +165,38 @@ export function DeskSurface3D({ desk, placementReport, selectedWorldBounds, fram
       )}
     </>
   );
+}
+
+// The most recent twelve rings share a fixed draw pool, including during a scatter burst.
+export function PhysicsRipples3D({ input }: { input: SpatialInput }) {
+  const pool = useRef<Group>(null);
+  useFrame(({ camera, gl }) => {
+    if (!pool.current) return;
+    const rings = input.physics.ripples;
+    const view = gl.xr.isPresenting ? gl.xr.getCamera() : camera;
+    const meshes = pool.current.children as Mesh[];
+    for (let i = 0; i < meshes.length; i++) {
+      const mesh = meshes[i], ring = rings[rings.length - 1 - i];
+      mesh.visible = !!ring;
+      if (!ring) continue;
+      const t = ring.age / ring.duration;
+      const snap = ring.kind === 'snap';
+      mesh.position.fromArray(ring.position);
+      if (snap) mesh.quaternion.copy(view.quaternion);
+      else mesh.rotation.set(-Math.PI / 2, 0, 0);
+      mesh.scale.setScalar(ring.maxRadius * (1 - 0.84 * (1 - t) ** 2));
+      const mat = mesh.material as MeshBasicMaterial;
+      mat.color.set(ring.color);
+      mat.depthTest = !snap;
+      mat.opacity = (snap ? 1 : 0.83) * (1 - t) ** 1.5;
+    }
+  });
+  return <group ref={pool}>
+    {Array.from({ length: 12 }, (_, i) => (
+      <mesh key={i} visible={false} renderOrder={12}>
+        <ringGeometry args={[0.945, 1, 64]} />
+        <meshBasicMaterial side={DoubleSide} transparent depthWrite={false} toneMapped={false} />
+      </mesh>
+    ))}
+  </group>;
 }

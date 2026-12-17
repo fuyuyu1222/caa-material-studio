@@ -112,11 +112,13 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
           (model.connectorKind === 'point' ? '，试装销轴并检查转动余量。' : '，核对接合面方向与转角。')};
     });
   }
+  const formUnit = state.origami.hingeMode === 'edgeLace' ? '对齐折板边孔，逐对穿线固定。'
+    : state.origami.hingeMode === 'metalFold' ? '保留孔缝间的连接桥，沿点划线折叠。' : '';
   if (state.module === 'origami' && state.origami.assemblyMode === 'surface') {
     const {cols,rows} = surfaceGrid(state.origami);
     return Array.from({length:rows},(_,j) => ({
       step:j+1, title:`第 ${j+1} 排折纸单元`,
-      description:`按编号从 S${String(j*cols+1).padStart(2,'0')} 开始沿曲面依次定位 ${cols} 个单元，对齐标记的连接${state.origami.connectorKind === 'point' ? '点' : '面'}。`,
+      description:`${formUnit}按编号从 S${String(j*cols+1).padStart(2,'0')} 开始沿曲面依次定位 ${cols} 个单元，对齐标记的连接${state.origami.connectorKind === 'point' ? '点' : '面'}。`,
       partIds:parts3D.filter(p => Math.floor((p.stepIndex-1)/cols) === j).map(p => p.id),
     }));
   }
@@ -132,11 +134,15 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
       const id = partIds[0].replace(/-(?:O-SHEET|F\d+)$/,'');
       const u = units.find(u => u.id === id);
       return {step,partIds,title:step === 1 ? '定位根单元 U1' : '吸附单元 '+id,
-        description:step === 1 || !u ? '沿折痕成形，将 U1 放置在基准位置。' :
+        description:step === 1 || !u ? (formUnit || '沿折痕成形，')+'将 U1 放置在基准位置。' :
           `将 ${id} 对准 ${u.parentId} 的 ${u.parentPortId}，按预览角度接合。`};
     });
   }
   if (state.module === 'origami' && parts3D[0]?.id === 'O-SHEET') {
+    if (state.origami.hingeMode === 'metalFold') return [
+      { step:1, partIds:['O-SHEET'], title:'试切点划折痕', description:'用同厚试片核对 CUT 圆孔、短缝和未切断的连接桥。试折后检查开裂与回弹，再加工整板。' },
+      { step:2, partIds:['O-SHEET'], title:'沿点划线折叠', description:'参照三维图的橙色山折和青色谷折，依次折出相邻面。检查连接桥是否完整。' },
+    ];
     return [
       { step: 1, partIds: ['O-SHEET'], title: '切割与刻痕', description: '激光切割外框与山/谷折痕。先在边料上试刻，再按 SCORE 折痕线加工。' },
       { step: 2, partIds: ['O-SHEET'], title: '预压与折展', description: '沿山谷折痕预压并逐步折展成型，依次调整相邻折面。' },
@@ -202,6 +208,13 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
     const partIds = groupParts.map((p) => p.id);
 
     if (state.module === 'origami') {
+      if (state.origami.hingeMode === 'edgeLace') {
+        const plates = groupParts.filter(p => p.group === 'PANEL');
+        const range = plates.length>1 ? plates[0].id+'–'+plates[plates.length-1].id : plates[0].id;
+        return {step,partIds,title:`穿线折板 · ${range}`, description:
+          (index === 0 ? '先试切成对边孔，按编号找到对应的相邻折板。' : '') +
+          (sortedSteps.length-1 === index ? '穿过剩余的配对孔，核对折角后收紧打结。' : '按蓝线示意逐对穿孔，留出调整折角的余量。')};
+      }
       const instructions = ['从第一对相邻折板开始，检查凸齿与凹槽的配合。', '沿已有接缝继续干装，保留调整余量。',
         '依次接入下一组折板，核对各接缝角度。', '补齐最后一组，复核整体角度后少量点胶固定。'];
       return { step, partIds, title: `拼插折板 · 第 ${step} 组`,
@@ -375,6 +388,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     generated.parts2D[0]?.scoreLines.length > 0 && resolveOrigamiHingeMode(state.origami.hingeMode,state.material.thickness) === 'fingerJoint';
   const fabricationState: DesignState = compactSheets ? {...state,origami:{...state.origami,hingeMode:'scoreCrease'}} : state;
   const stability = evaluateStability(generated.parts3D, fabricationState, selfLockJointFit, generated.kerfPhysics);
+  if (assembly?.fabricationWarning) stability.craftWarnings.unshift(assembly.fabricationWarning);
   if (kerf?.warning) stability.craftWarnings.unshift(kerf.warning);
   if (compactSheets) stability.craftWarnings.unshift('此阵列的齿榫折板超过 240 件，已按每个单元一张压痕展开图排版。请先用适合刻痕折叠的材料试切一个单元。');
   const model = generated.unitModelAssembly ?? generated.pullCutAssembly;

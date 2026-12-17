@@ -206,6 +206,37 @@ function PresetSelector<T extends string>({ label, presets, value, change }: {
   </fieldset>;
 }
 
+function OrigamiHingeSelector({ value, change }: {
+  value: OrigamiConfig['hingeMode']; change: (mode: OrigamiConfig['hingeMode']) => void;
+}) {
+  return <fieldset className="mb-2">
+    <legend className="mb-1 text-[11px] font-semibold text-swiss-muted">折痕与连接方式</legend>
+    <div className="grid grid-cols-6 gap-1">
+      {ORIGAMI_HINGE_PRESETS.map(({id,nameZh,nameEn}) => {
+        const lace = id === 'edgeLace', metal = id === 'metalFold';
+        return <button key={id} type="button" aria-pressed={id === value} onClick={() => change(id)}
+          className={pill + (lace || metal ? 'col-span-3 flex items-center justify-center gap-2 ' : 'col-span-2 !px-0.5 ') + (id === value ? selected : idle)}>
+          {(lace || metal) && <svg viewBox="0 0 36 24" className="w-9 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+            {lace ? <>
+              <path d="M16 1v22M20 1v22" opacity=".5"/>
+              {[4,12,20].map(y => <g key={y}>
+                <circle cx="10" cy={y} r="1.8"/><circle cx="26" cy={y} r="1.8"/>
+                <path d={`M10 ${y} Q18 ${y-3} 26 ${y}`} strokeWidth="1.6"/>
+              </g>)}
+            </> : <>
+              <path d="M1 7 18 2 35 7M1 17 18 22 35 17" opacity=".5"/>
+              {[2,18,34].map(x => <circle key={x} cx={x} cy="12" r="1.6" fill="currentColor" stroke="none"/>)}
+              <path d="M6 12h8m8 0h8" strokeWidth="1.8"/>
+            </>}
+          </svg>}
+          <span className="block"><span className="block font-semibold">{nameZh}</span>
+            <span className="block font-mono text-[9px] opacity-75">{nameEn}</span></span>
+        </button>;
+      })}
+    </div>
+  </fieldset>;
+}
+
 function OrigamiFileGuide({ custom }: { custom: boolean }) {
   const rows = [
     ['外框切割', '#000000', '黑色 · ACI 7', 'BORDER / CUT / OUTLINE / 外框', '闭合外轮廓；省略时自动取折痕外接矩形。'],
@@ -214,10 +245,10 @@ function OrigamiFileGuide({ custom }: { custom: boolean }) {
     ['忽略辅助层', '#888888', '绿 / 黄 / 灰', 'ENGRAVE / GUIDE / TEXT / 辅助', '标注与辅助线自动忽略，不参与折叠。'],
   ];
   const exportLayers = [
-    ['CUT', '#DC2626', '红 #DC2626 · ACI 1', '外框与指接齿全切'],
+    ['CUT', '#DC2626', '红 #DC2626 · ACI 1', '切穿外框、指接齿、穿线孔或金属点划孔缝'],
     ['SCORE', '#2563EB', '蓝 #2563EB · ACI 5', '折痕半切或压痕线'],
     ['ENGRAVE', '#15803D', '绿 #15803D · ACI 3', '编号与标注刻字'],
-    ['BED', '#6B7280', '灰 · ACI 8', '激光床面边界参考'],
+    ['BED', '#6B7280', '灰 · ACI 8', 'SVG / DXF 板幅参考线。AI 文件以画板边缘标示板幅。'],
   ];
   return <details key={String(custom)} open={custom} className="mt-3 rounded border border-swiss-line bg-white p-2.5 text-[11px] leading-relaxed">
     <summary className="cursor-pointer font-semibold text-swiss-ink">文件图层颜色设置与导出说明</summary>
@@ -254,7 +285,7 @@ function OrigamiFileGuide({ custom }: { custom: boolean }) {
     </div>
 
     <h4 className="mt-2.5 text-[11px] font-bold text-swiss-ink">C. 本工作台激光图纸导出图层说明</h4>
-    <p className="mt-1 text-[10.5px] text-swiss-muted">点击顶部导出 DXF / SVG 将生成 1:1 毫米比例加工文件：</p>
+    <p className="mt-1 text-[10.5px] text-swiss-muted">顶部可导出第一张板的 1:1 毫米图纸（DXF、SVG、AI）。多板排版可在「切割图纸」中选择当前板导出。</p>
     <ul className="mt-1 space-y-1 text-[10.5px] text-swiss-muted">
       {exportLayers.map(([layer, color, spec, usage]) => (
         <li key={layer} className="flex items-start gap-1.5">
@@ -424,6 +455,11 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
   const custom = origami.sourceMode === 'custom';
   const slider = slidersFor(origami, update => onPatchState({ origami: update }));
   const activeHinge = resolveOrigamiHingeMode(origami.hingeMode, material.thickness);
+  const lace = activeHinge === 'edgeLace', metal = activeHinge === 'metalFold';
+  const holes = output.parts2D.reduce((n,p) => n+p.cutCircles.length,0);
+  const slits = output.parts2D.reduce((n,p) => n+(p.cutPaths?.length ?? 0),0);
+  const warning = assembly?.fabricationWarning &&
+    <p role="alert" className="rounded bg-amber-50 px-2 py-1 text-[10.5px] leading-relaxed text-amber-900">{assembly.fabricationWarning}</p>;
   const repeats: Record<typeof pattern, [number, number, number]> = {
     cylindricalV: [12, 36, 2], gatheredAccordion: [8, 28, 2], spiralPleat: [8, 28, 1],
     knifePleat: [6, 20, 2], vFoldSpan: [4, 16, 2], xFormSpan: [4, 16, 2],
@@ -444,12 +480,14 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
           <div className="min-w-0 break-words">
             <h3 className="text-[10px] font-semibold text-swiss-muted">当前折纸单元</h3>
             <strong>{unitName}</strong>
-            <p>{activePortCount} 个连接{assembly.connectorKind === 'point' ? '点' : '面'} · {activeHinge === 'scoreCrease' ? '薄材折痕' : '厚材拼插'}</p>
+            <p>{activePortCount} 个连接{assembly.connectorKind === 'point' ? '点' : '面'} · {ORIGAMI_HINGE_PRESETS.find(p => p.id === activeHinge)?.nameZh}</p>
           </div>
           <button type="button" className="shrink-0 text-[10px] font-semibold text-swiss-cobalt hover:underline"
             onClick={() => patch({ assemblyMode: 'single' })}>修改单元</button>
         </div>
         {foldSlider}
+        {(lace || metal) && assembly.mode === 'surface' && <p className="text-swiss-muted">孔径与间距随单元等比缩放，请按展开图核对实际尺寸。</p>}
+        {warning}
       </section>
       {assembly.mode === 'snap' && <OrigamiSnapControls config={origami} assembly={assembly} patch={patch}
         origamiSnapOptions={origamiSnapOptions} onChangeOrigamiSnapOptions={onChangeOrigamiSnapOptions} />}
@@ -476,11 +514,36 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
     {pattern === 'knifePleat' && <PresetSelector label="折叠扇翼变体（4 种）" presets={ORIGAMI_KNIFE_VARIANTS}
       value={origami.knifeVariant} change={knifeVariant => onPatchState({ origami: { knifeVariant } })}/>}
     </>}
-    <PresetSelector label={custom ? '折痕工艺' : '折痕方式（折痕 / 拼插）'} presets={ORIGAMI_HINGE_PRESETS} value={origami.hingeMode}
-      change={hingeMode => onPatchState({ origami: { hingeMode } })}/>
-    <p role="status" className="mb-2 text-[10px] text-swiss-muted">{activeHinge === 'scoreCrease'
+    <OrigamiHingeSelector value={origami.hingeMode} change={hingeMode => patch({hingeMode})}/>
+    {lace || metal ? <section className="mb-2 rounded border border-swiss-line bg-white p-2 text-[11px]">
+      <div className="mb-1 flex items-center justify-between">
+        <h3 className="font-semibold">{lace ? '折板边孔' : '点划折痕'}</h3>
+        <span role="status" className="font-mono text-[10px] font-semibold tabular-nums text-swiss-cobalt">
+          {lace ? `${output.parts2D.length} 块折板 · ${holes/2} 对孔` : `整板 · ${holes} 孔 · ${slits} 缝`}
+        </span>
+      </div>
+      {lace ? <>
+        {slider('laceHoleMm','穿线孔径',1,5,.1,' mm')}
+        {slider('lacePitchMm','孔距',Math.max(5,Math.ceil(origami.laceHoleMm+1)),30,1,' mm')}
+        {slider('laceInsetMm','孔心边距',Math.ceil(origami.laceHoleMm*5+5)/10,10,.1,' mm')}
+        <Toggle label="显示蓝色穿线" value={origami.showLacing} change={showLacing => patch({showLacing})}/>
+        <p className="leading-relaxed text-swiss-muted">相邻折板沿共边成对打孔。蓝线示意穿线位置，图纸只切板件和孔。</p>
+      </> : <>
+        {slider('foldDotMm','圆点孔径',.5,3,.1,' mm')}
+        {slider('foldDashMm','短缝长度',2,15,.5,' mm')}
+        {slider('foldBridgeMm','留桥长度',.5,6,.1,' mm')}
+        <p className="leading-relaxed text-swiss-muted">圆孔与短缝交替切穿，间隔处留桥。橙色山折，青色谷折，均导出到红色 CUT 层。请先试折同厚小样。</p>
+        {MATERIAL_PRESETS[material.id].category !== 'metal' && <div className="mt-1.5 flex items-center justify-between">
+          <span>当前为{MATERIAL_PRESETS[material.id].nameZh}</span>
+          <button type="button" className={pill+selected} onClick={() => onPatchState({material:{id:'aluminum',thickness:MATERIAL_PRESETS.aluminum.defaultThickness}})}>
+            换用 1 mm 铝板
+          </button>
+        </div>}
+      </>}
+      {warning}
+    </section> : <p role="status" className="mb-2 text-[10px] text-swiss-muted">{activeHinge === 'scoreCrease'
       ? '当前方式：薄材激光折痕（整张板材 · 导出折痕线）'
-      : '当前方式：厚材齿形拼插（拆成独立折板 · 齿形互锁）'}</p>
+      : '当前方式：厚材齿形拼插（拆成独立折板 · 齿形互锁）'}</p>}
     <div className="rounded border border-swiss-line bg-white p-2">
       <h3 className="text-xs font-semibold">折纸参数</h3>
       {foldSlider}

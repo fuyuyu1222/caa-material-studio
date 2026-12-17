@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
+    "pico:link": "node scripts/pico-link.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173"
   },
   "dependencies": {
     "@react-three/drei": "^9.117.3",
     "@react-three/fiber": "^8.17.10",
+    "imagetracerjs": "1.2.6",
     "lucide-react": "^0.460.0",
     "occt-import-js": "^0.0.23",
     "qrcode": "^1.5.4",

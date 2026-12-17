@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, ExternalLink, Glasses, Smartphone, X } from 'lucide-react';
+import type { PicoBridgeStatus } from './liveBridgeTypes';
 import type { DesignState } from '../types/design';
 import { encodePhase2ShareUrl } from './assetAdapter';
 
@@ -9,23 +10,18 @@ interface XRShareModalProps {
   designState: DesignState;
   title: string;
   isImportedAsset: boolean;
+  standalone?: boolean;
   onClose: () => void;
+  bridgeStatus?: PicoBridgeStatus | null;
+  onLaunchPicoUsb?: () => void;
+  launchingPico?: boolean;
+  room?: string;
 }
 
-export function XRShareModal({ open, designState, title, isImportedAsset, onClose }: XRShareModalProps) {
-  const [customOrigin, setCustomOrigin] = useState('');
+function useQrCode(shareUrl: string) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>('');
-  const [copied, setCopied] = useState(false);
-
-  const shareUrl = useMemo(() => {
-    const trimmed = customOrigin.trim();
-    return encodePhase2ShareUrl(designState, trimmed || undefined);
-  }, [customOrigin, designState]);
-
-  const isLocalhost = typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
-
   useEffect(() => {
-    if (!open) return;
+    if (!shareUrl) return;
     let alive = true;
     setQrDataUrl('');
     QRCode.toDataURL(shareUrl, {
@@ -43,7 +39,27 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
     return () => {
       alive = false;
     };
-  }, [open, shareUrl]);
+  }, [shareUrl]);
+
+  return qrDataUrl;
+}
+
+export function XRShareModal({ open, designState, title, isImportedAsset, standalone, onClose, bridgeStatus,
+  onLaunchPicoUsb, launchingPico, room = 'studio' }: XRShareModalProps) {
+  const [customOrigin, setCustomOrigin] = useState('');
+  const lanBase = bridgeStatus?.lanUrls[0];
+  const lanUrl = lanBase ? lanBase + '#phase=2&mode=pico&sync=live&role=headset&room=' + encodeURIComponent(room) : '';
+  const [copied, setCopied] = useState(false);
+
+  const shareUrl = useMemo(() => {
+    const trimmed = customOrigin.trim();
+    return encodePhase2ShareUrl(designState, trimmed || undefined);
+  }, [customOrigin, designState]);
+
+  const isLocalhost = typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+
+  const qrDataUrl = useQrCode(open && !standalone ? shareUrl : '');
+  const lanQr = useQrCode(open ? lanUrl : '');
 
   if (!open) return null;
 
@@ -63,7 +79,7 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-md border border-swiss-line bg-white shadow-2xl"
+        className="max-h-[94vh] w-full max-w-xl overflow-y-auto rounded-md border border-swiss-line bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-swiss-line bg-swiss-paper px-5 py-3.5">
@@ -82,12 +98,40 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
         </div>
 
         <div className="space-y-4 p-5">
+          {onLaunchPicoUsb && <>
+            <section className="rounded-lg border border-swiss-cobalt/25 bg-swiss-cobaltSoft/50 p-3">
+              <h3 className="text-sm font-bold text-swiss-ink">① USB 一键直连 PICO（推荐，免输网址、支持导入模型实时同步）</h3>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-swiss-muted">{!bridgeStatus?.bridgeAvailable
+                  ? '请在运行本地桥接服务的电脑上打开工作台。'
+                  : bridgeStatus.adbFound ? '用数据线连接头显，并允许 USB 调试。' : '未检测到 ADB，请检查 Android 平台工具。'}</p>
+                <button type="button" disabled={launchingPico || !bridgeStatus?.bridgeAvailable} onClick={onLaunchPicoUsb}
+                  className="rounded-md bg-swiss-cobalt px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                  {launchingPico ? '正在推送…' : '直连 PICO 推送模型'}
+                </button>
+              </div>
+            </section>
+            <section className="space-y-2">
+              <h3 className="text-sm font-bold text-swiss-ink">② 同 Wi-Fi 局域网实时联动二维码</h3>
+              {lanUrl ? <div className="flex items-center gap-3">
+                {lanQr && <img src={lanQr} alt="PICO 局域网实时联动二维码" className="h-32 w-32 shrink-0" />}
+                <div className="min-w-0 space-y-1 text-xs leading-relaxed text-swiss-muted">
+                  <p>在同一网络扫码加入房间「{room}」。开启自动同步后，头显会载入电脑上的模型。</p>
+                  <p>HTTP 局域网地址可平面预览，进入沉浸体验请优先使用 USB 直连。</p>
+                  <a href={lanUrl} target="_blank" rel="noreferrer" className="block break-all font-mono text-[11px] text-swiss-cobalt">{lanUrl}</a>
+                </div>
+              </div> : <p className="text-xs text-swiss-muted">未检测到局域网地址，可在下方填写线上 HTTPS 地址。</p>}
+            </section>
+            {!standalone && <h3 className="border-t border-swiss-line pt-3 text-sm font-bold text-swiss-ink">③ 线上 HTTPS 二维码 · 参数快照</h3>}
+          </>}
           {isImportedAsset && (
             <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
-              提示：二维码编码的是当前 Phase 1 参数化状态；如果你加载的是本地外部 <code>.glb</code> 文件，请在目标设备打开页面后再次导入该 <code>.glb + _xr_assembly.json</code>。
+              {standalone ? '可通过本地桥接服务同步模型和拆装进度。没有桥接服务时，点击顶部「导出装配 GLB」，在目标设备导入即可从完整装配开始。'
+                : '线上二维码仅包含设计参数。导入模型请通过 USB 或局域网实时联动，或在目标设备重新导入文件。'}
             </div>
           )}
 
+          {!standalone && <>
           <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
             <div className="flex h-48 w-48 shrink-0 items-center justify-center rounded border border-swiss-line bg-white p-2">
               {qrDataUrl ? (
@@ -103,7 +147,7 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
                 <div>
                   <p className="font-semibold text-swiss-ink">PICO 4 Ultra · 彩色 VST 透视 MR</p>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-swiss-muted">
-                    在 PICO 浏览器打开 HTTPS 链接 → 点击「PICO 4 Ultra」进入 1:1 WebXR 透视；支持 3D 空间 HUD、双手柄摇杆/握持抓取校准及 A/X 键切步。
+                    在 PICO 浏览器打开 HTTPS 链接，点击「PICO 4 Ultra」进入 1:1 WebXR 透视。支持双手柄抓取和 A/X 键切步。
                   </p>
                 </div>
               </div>
@@ -168,6 +212,7 @@ export function XRShareModal({ open, designState, title, isImportedAsset, onClos
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
+          </>}
         </div>
       </div>
     </div>

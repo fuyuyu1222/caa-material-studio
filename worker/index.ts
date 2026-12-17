@@ -11,6 +11,11 @@ interface WorkerEnv {
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
+    if (url.protocol === 'http:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+      url.protocol = 'https:';
+      return Response.redirect(url.href, 301);
+    }
+
     if (url.pathname === '/api/studio-ai') {
       if (request.method === 'GET') {
         return onRequestGet({ request, env });

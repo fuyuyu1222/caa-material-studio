@@ -284,12 +284,12 @@ try {
   const exampleCounts = {};
   for (const {module} of WORKSHOP_RECIPES) exampleCounts[module] = (exampleCounts[module] ?? 0) + 1;
   assert.deepEqual(exampleCounts, { selfLock:4, interlocking:2, kirigami:1, weaving:1,
-    unitModel:2, pullCut:3, kerfBend:3, origami:2 });
+    unitModel:2, pullCut:3, kerfBend:3, origami:4 });
   assert.deepEqual(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'pullCut')
     .map(({pullCut:c}) => c.assemblyMode === 'single' ? c.pattern : c.connectLayout).sort(),
     ['concentricCircle', 'ring', 'spiralCut']);
   assert.deepEqual(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'origami')
-    .map(recipe => recipe.origami.pattern).sort(), ['cylindricalV', 'xFormSpan']);
+    .map(recipe => recipe.origami.pattern).sort(), ['cylindricalV', 'vFoldSpan', 'vFoldSpan', 'xFormSpan']);
   for (const recipe of WORKSHOP_RECIPES) {
     const out = runDesignPipeline(recipe);
     checkOutput(out);

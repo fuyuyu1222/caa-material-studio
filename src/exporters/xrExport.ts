@@ -3,15 +3,27 @@ import { DoubleSide, Group, Mesh, MeshStandardMaterial, Scene } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { MATERIAL_PRESETS } from '../data/presets';
 import type { DesignState, MaterialConfig, Part3DMeshData, PipelineOutput } from '../types/design';
+import type { XRAssemblyAsset, XRMaterialSummary } from '../xr/types';
 
 const MM_TO_METERS = 0.001;
 
 export async function exportSceneToGLB(parts3D: Part3DMeshData[], materialConfig: MaterialConfig): Promise<Blob> {
-  const preset = MATERIAL_PRESETS[materialConfig.id];
+  return exportParts(parts3D, MATERIAL_PRESETS[materialConfig.id], MM_TO_METERS);
+}
+
+/** One portable GLB for the PICO bridge and for saving an assembled copy. Detached
+ * offsets travel in the room state, so they never become the new home positions. */
+export async function exportAssemblyFile(asset: XRAssemblyAsset): Promise<File> {
+  const blob = await exportParts(asset.parts, asset.material, asset.unitScale);
+  return new File([blob], asset.title.replace(/[\\/:*?"<>|]/g, '_') + '.glb', { type: 'model/gltf-binary' });
+}
+
+async function exportParts(parts3D: Omit<Part3DMeshData, 'centroid'>[],
+  preset: Pick<XRMaterialSummary, 'color' | 'opacity' | 'metalness' | 'roughness' | 'nameEn'>, scale: number) {
   const scene = new Scene(), assembly = new Group();
   assembly.name = 'Assembly';
   // GLTFExporter serializes the scene's children. Their parent carries the unit conversion once.
-  assembly.scale.setScalar(MM_TO_METERS);
+  assembly.scale.setScalar(scale);
   scene.add(assembly);
   const materials = new Map<string, MeshStandardMaterial>();
   try {

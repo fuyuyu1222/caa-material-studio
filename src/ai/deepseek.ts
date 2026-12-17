@@ -89,6 +89,8 @@ const rules: Record<string, Rule> = {
   'origami.pattern': ORIGAMI_PATTERN_PRESETS.map(p => p.id),
   'origami.knifeVariant': ORIGAMI_KNIFE_VARIANTS.map(p => p.id),
   'origami.hingeMode': ORIGAMI_HINGE_PRESETS.map(p => p.id),
+  laceHoleMm: [1, 5], lacePitchMm: [5, 30], laceInsetMm: [1, 10],
+  foldDotMm: [.5, 3], foldDashMm: [2, 15], foldBridgeMm: [.5, 6],
   cols: [2, 48, true], rows: [1, 24, true], sheetWidth: [20, 3000], sheetHeight: [20, 3000],
   pleatAngle: [45, 135], curvature: [0, 1], fingerTeeth: [3, 7, true], 'origami.kerfTolerance': [-0.2, 0.5],
   'kerfBend.assemblyMode': ['single','hinge'],
@@ -480,6 +482,8 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
   }
   if (k.hingedUnits) k.hingedUnits = validKerfTree(k.hingedUnits,k.connectionPoints ?? []);
   next.origami.fingerTeeth |= 1;
+  next.origami.laceInsetMm = Math.max(next.origami.laceInsetMm, Math.ceil(next.origami.laceHoleMm*5+5)/10);
+  next.origami.lacePitchMm = Math.max(next.origami.lacePitchMm, Math.ceil(next.origami.laceHoleMm+1));
   next.selfLock.joinMode = resolveSelfLockJoinMode(next.selfLock.pattern, next.selfLock.joinMode);
   return next;
 }
@@ -773,6 +777,8 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const explicitKerfPattern = kerfExplicitPatternWords.find(([re]) => re.test(structurePrompt))?.[1];
   const explicitKerfModule = kerfModuleWords.test(structurePrompt) || Boolean(explicitKerfPattern);
   const hingeMode = /齿形拼插|齿状榫卯|齿榫|finger[\s-]*joint/i.test(prompt) ? 'fingerJoint'
+    : /打孔穿线|边缘打孔|孔边穿线|穿线固定|穿孔绑扎|edge[\s-]*lac(?:e|ing)/i.test(prompt) ? 'edgeLace'
+    : /金属折叠|折叠金属|点划(?:线|折痕|折叠)|一点一横|dot[\s-]*dash/i.test(prompt) ? 'metalFold'
     : /激光折痕|压痕/i.test(prompt) ? 'scoreCrease' : undefined;
   const snap = /吸附|拼接模块|多拼几个|再接几个|拼\s*(?:\d+|[一二两三四五六七八九十]+)\s*个模块/.test(prompt);
   const single = /单个折纸|回到单元|编辑连接/.test(prompt);
@@ -798,7 +804,23 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   }
   const active = module ?? state.module;
 
+  let stockPrompt = prompt;
   if (active === 'origami') {
+    const mode = hingeMode ?? state.origami.hingeMode;
+    if (mode === 'edgeLace' || mode === 'metalFold') {
+      // Do not interpret a hole diameter or bridge length as stock thickness.
+      stockPrompt = prompt.replace(/(圆点孔径|孔径|孔距|孔心边距|孔边距|短缝长度|缝长|留桥长度|留桥|桥宽)\s*(?:调成|改成|设为|为|=)?\s*(\d+(?:\.\d+)?|\.\d+)\s*(?:mm|毫米)?/gi,
+        (_,label:string,value:string) => {
+          const field = mode === 'edgeLace'
+            ? /孔径/.test(label) ? 'laceHoleMm' : label === '孔距' ? 'lacePitchMm' : /边距/.test(label) ? 'laceInsetMm' : undefined
+            : /孔径/.test(label) ? 'foldDotMm' : /缝/.test(label) ? 'foldDashMm' : /桥/.test(label) ? 'foldBridgeMm' : undefined;
+          if (field) {
+            patch.origami = {...patch.origami,[field]:Number(value)};
+            edits.push(label+' '+value+' mm');
+          }
+          return '';
+        });
+    }
     const grid = prompt.match(/(\d+)\s*[x×*]\s*(\d+)/i);
     const density = /密一点|加密/.test(prompt) ? 1 : /疏一点|稀疏/.test(prompt) ? -1 : 0;
     if (kind) {
@@ -1010,7 +1032,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
 
   const id = materialWords.find(([re]) => re.test(prompt.replace(/金属夹扣/g, '')))?.[1];
   const material = MATERIAL_PRESETS[id ?? state.material.id];
-  const gauge = prompt.match(/(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:mm|毫米)/i);
+  const gauge = stockPrompt.match(/(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:mm|毫米)/i);
   if (id || gauge) {
     patch.material = { ...(id && { id }), thickness: gauge ? Number(gauge[1]) : material.defaultThickness };
     const thickness = applyDesignPatch(state, patch).material.thickness;
@@ -1021,7 +1043,12 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   const craftAdvice = [material.laserNotes];
   if (active === 'origami') {
     const mode = resolveOrigamiHingeMode(patch.origami?.hingeMode ?? state.origami.hingeMode, patch.material?.thickness ?? state.material.thickness);
-    craftAdvice.push(mode === 'scoreCrease' ? '先用边角料试刻，再按橙色山折与绿色谷折预折。' : '先试切一对齿形拼插，确认松紧再组装。');
+    craftAdvice.push({
+      edgeLace: '按折板编号对齐两排边孔，逐对穿线，调好角度后打结固定。',
+      metalFold: '红色 CUT 层包含圆孔和短缝。保留连接桥，先用同材同厚试片检查折弯、开裂和回弹。',
+      scoreCrease: '先用边角料试刻，再按橙色山折与绿色谷折预折。',
+      fingerJoint: '先试切一对齿形拼插，确认松紧再组装。',
+    }[mode]);
   } else if (active === 'kerfBend') {
     craftAdvice.push('切缝弯板支持导入 SVG / DXF 平面轮廓，拖动左侧蓝点调位置、橙点调切缝方向；木纹尽量与切缝平行。');
   } else if (reinforce) craftAdvice.push('改动后再看看底部支撑是否稳定，也可以直接在 3D 画面里拖圆点调形。');
@@ -1056,7 +1083,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切花成型也是 pullCut。拉花自由连接组合使用 pullCut.assemblyMode=connect，单片为 single。connectLayout 与转动、双点、整列、逐个搭接参数同单元构成，但根片为 PC1，后续为 PC2、PC3 等。保留用户已有连接位及 sheetPoint，不生成自选坐标。连接位与销钉仅作示意，未自动开孔。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸的 origami.hingeMode 可选 auto、scoreCrease、fingerJoint、edgeLace（折板边缘配对打孔穿线）或 metalFold（整板点划折叠）。穿线参数 laceHoleMm、lacePitchMm、laceInsetMm 分别为孔径、孔距和孔心边距，showLacing 控制蓝线。金属折叠参数 foldDotMm、foldDashMm、foldBridgeMm 分别为圆孔直径、短缝长度和留桥长度，孔和短缝均属于 CUT。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切花成型也是 pullCut。拉花自由连接组合使用 pullCut.assemblyMode=connect，单片为 single。connectLayout 与转动、双点、整列、逐个搭接参数同单元构成，但根片为 PC1，后续为 PC2、PC3 等。保留用户已有连接位及 sheetPoint，不生成自选坐标。连接位与销钉仅作示意，未自动开孔。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

@@ -1,6 +1,6 @@
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/design';
-import { Box3, Color, Mesh, MeshStandardMaterial, Vector3 } from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { Box3, Vector3 } from 'three';
+import { readModelMeshes, type ModelImportSettings } from './modelMeshes';
 import { applyDesignPatch } from '../ai/deepseek';
 import { DEFAULT_DESIGN_STATE, pullCutName, KERF_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
 import { runDesignPipeline } from '../engine/pipeline';
@@ -23,6 +23,10 @@ import type {
 const MM_TO_METERS = 0.001;
 
 function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPartItem['group']): string | undefined {
+  if (state.module === 'origami' && state.origami.hingeMode === 'edgeLace') {
+    return group === 'RIVET' ? '逐对穿线，调好折角后打结' : `对齐相邻折板的边孔 · 本片 ${part2D?.cutCircles.length ?? 0} 孔`;
+  }
+  if (state.module === 'origami' && state.origami.hingeMode === 'metalFold') return '沿点划孔缝折叠，保留连接桥';
   const join = state.module === 'selfLock' ? resolveSelfLockJoinMode(state.selfLock.pattern, state.selfLock.joinMode) : state.module === 'kirigami'
     ? state.kirigami.joinMode ?? (state.kirigami.addTabs ? 'glueTab' : 'cord') : undefined;
   if ((group === 'RIVET' || state.module === 'selfLock') && (join === 'cord' || join === 'pinch' || join === 'rivet')) {
@@ -191,73 +195,29 @@ function synthesizeStepsFromParts(parts: XRPartItem[]): AssemblyStepInfo[] {
   });
 }
 
-async function parseGLBFile(file: File): Promise<Array<{
-  name: string;
-  userData: Record<string, unknown>;
-  geometry: XRPartItem['geometry'];
-  colorHex?: string;
-}>> {
-  const buffer = await file.arrayBuffer();
-  const loader = new GLTFLoader();
-  const gltf = await loader.parseAsync(buffer, '');
-  gltf.scene.updateMatrixWorld(true);
-
-  const meshes: Array<{
-    name: string;
-    userData: Record<string, unknown>;
-    geometry: XRPartItem['geometry'];
-    colorHex?: string;
-  }> = [];
-
-  gltf.scene.traverse((obj) => {
-    if (!(obj instanceof Mesh) || !obj.geometry) return;
-    const cloned = obj.geometry.clone();
-    cloned.applyMatrix4(obj.matrixWorld);
-    cloned.computeBoundingBox();
-    cloned.computeVertexNormals();
-
-    let colorHex: string | undefined;
-    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    if (mat && mat instanceof MeshStandardMaterial && mat.color instanceof Color) {
-      colorHex = '#' + mat.color.getHexString();
-    }
-
-    meshes.push({
-      name: obj.name || `PART_${meshes.length + 1}`,
-      userData: (obj.userData ?? {}) as Record<string, unknown>,
-      geometry: cloned,
-      colorHex,
-    });
-  });
-
-  if (meshes.length === 0) {
-    throw new Error('GLB 文件中未解析到有效的 3D 网格。');
-  }
-  return meshes;
-}
-
 export async function importXRAssetFiles(
-  files: File[],
+  files: File[], settings: ModelImportSettings = {},
 ): Promise<{ asset: XRAssemblyAsset; designState?: DesignState; summary: string }> {
-  const glbFile = files.find((f) => /\.(glb|gltf)$/i.test(f.name));
-  const jsonFile = files.find((f) => /\.json$/i.test(f.name));
-
-  if (!glbFile && !jsonFile) {
-    throw new Error('请选择 Phase 1 导出的 .glb 模型或 _xr_assembly.json 装配清单文件。');
+  if (!files.length || files.reduce((total, f) => total + f.size, 0) > 100 * 1024 * 1024) {
+    throw new Error('请选择模型文件，总大小请控制在 100 MB 内。');
   }
+  const manifests = files.filter(f => /\.json$/i.test(f.name));
+  if (manifests.length > 1) throw new Error('一次只能使用一份 XR 装配清单。');
+  const jsonFile = manifests[0];
 
   let manifest: XRManifestPayload | undefined;
   if (jsonFile) {
     const raw = await jsonFile.text();
     try {
       manifest = JSON.parse(raw) as XRManifestPayload;
+      if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error();
     } catch {
       throw new Error(`JSON 文件解析失败：${jsonFile.name}`);
     }
   }
 
   // Case 1: JSON-only with embedded DesignState -> reconstruct full exact pipeline!
-  if (!glbFile && manifest?.designState) {
+  if (files.length === 1 && manifest?.designState) {
     const hydratedState = applyDesignPatch(
       DEFAULT_DESIGN_STATE,
       manifest.designState as DeepPartial<DesignState>,
@@ -278,11 +238,11 @@ export async function importXRAssetFiles(
     };
   }
 
-  if (!glbFile) {
+  if (files.length === 1 && manifest) {
     throw new Error('该 JSON 清单未包含 designState，请同时选择对应的 .glb 模型文件一起导入。');
   }
 
-  const parsedMeshes = await parseGLBFile(glbFile);
+  const { parts: parsedMeshes, info, title: modelTitle } = await readModelMeshes(files, settings, !!manifest);
   const metaMap = new Map<string, NonNullable<XRManifestPayload['partMeta']>[number]>();
   for (const m of manifest?.partMeta ?? []) {
     metaMap.set(m.id, m);
@@ -293,26 +253,14 @@ export async function importXRAssetFiles(
   for (const item of parsedMeshes) {
     if (item.geometry.boundingBox) totalBox.union(item.geometry.boundingBox);
   }
-  const totalSize = totalBox.getSize(new Vector3());
-  // If user imported a raw millimeter GLB (extent > 8 meters), normalize to meters automatically
-  const scaleFix = Math.max(totalSize.x, totalSize.y, totalSize.z) > 8 ? MM_TO_METERS : 1;
-  if (scaleFix !== 1) {
-    totalBox.makeEmpty();
-    for (const item of parsedMeshes) {
-      item.geometry.scale(scaleFix, scaleFix, scaleFix);
-      item.geometry.computeBoundingBox();
-      if (item.geometry.boundingBox) totalBox.union(item.geometry.boundingBox);
-    }
-  }
-
-  // Ensure scene sits cleanly on y = 0 and centered horizontally if wildly offset
-  const minY = Number.isFinite(totalBox.min.y) ? totalBox.min.y : 0;
-  if (Math.abs(minY) > 1e-4) {
-    for (const item of parsedMeshes) {
-      item.geometry.translate(0, -minY, 0);
-      item.geometry.computeBoundingBox();
-    }
-    totalBox.translate(new Vector3(0, -minY, 0));
+  // Apply one translation to the entire assembly. Studio manifests already have
+  // a calibrated X/Z origin. Standalone CAD often uses a remote drawing origin.
+  const offset = totalBox.getCenter(new Vector3()).negate();
+  if (manifest) offset.set(0, 0, 0);
+  offset.y = -totalBox.min.y;
+  if (offset.lengthSq() > 1e-16) {
+    for (const item of parsedMeshes) item.geometry.translate(...offset.toArray());
+    totalBox.translate(offset);
   }
 
   const sceneCenter = totalBox.getCenter(new Vector3());
@@ -323,9 +271,15 @@ export async function importXRAssetFiles(
     }
   }
 
+  const usedIds = new Set<string>();
   const parts: XRPartItem[] = parsedMeshes.map((item, idx) => {
     const ud = item.userData;
-    const partId = String(ud.partId ?? item.name ?? `P${idx + 1}`);
+    const fallback = 'P' + String(idx + 1).padStart(3, '0');
+    const raw = String(ud.partId ?? (manifest ? item.name : fallback)).trim();
+    const base = raw && !(raw in Object.prototype) ? raw : fallback;
+    let partId = base;
+    for (let n = 2; usedIds.has(partId); n++) partId = base + '-' + n;
+    usedIds.add(partId);
     const meta = metaMap.get(partId) ?? metaMap.get(item.name);
     const box = item.geometry.boundingBox ?? new Box3();
     const c = box.getCenter(new Vector3());
@@ -337,7 +291,7 @@ export async function importXRAssetFiles(
       (typeof ud.stepIndex === 'number' ? ud.stepIndex : 1);
 
     const centroidMeters: [number, number, number] = meta?.centroidMeters
-      ? [meta.centroidMeters[0], meta.centroidMeters[1], meta.centroidMeters[2]]
+      ? [meta.centroidMeters[0], meta.centroidMeters[1] + offset.y, meta.centroidMeters[2]]
       : [c.x, c.y, c.z];
 
     const explodeDir: [number, number, number] = meta?.explodeDir
@@ -346,7 +300,7 @@ export async function importXRAssetFiles(
 
     return {
       id: partId,
-      label: String(meta?.label ?? ud.label ?? partId),
+      label: String(meta?.label ?? ud.label ?? (item.name || partId)),
       group: rawGroup,
       stepIndex: Math.max(1, Math.round(rawStep)),
       geometry: item.geometry,
@@ -388,21 +342,25 @@ export async function importXRAssetFiles(
       [totalBox.min.x * 1000, totalBox.max.z * 1000],
     ],
     estimatedWeightGrams: manifest?.stability?.estimatedWeightGrams ?? 0,
-    stabilityLevel: manifest?.stability?.stabilityLevel ?? 'stable',
-    verdictZh: manifest?.stability?.verdictZh ?? '已导入 1:1 实尺模型，请配合台面轮廓对齐校准',
+    stabilityLevel: manifest?.stability?.stabilityLevel,
+    verdictZh: manifest?.stability?.verdictZh ?? '仅计算模型外轮廓，未评估重量与站立稳定性。',
     craftWarnings: manifest?.stability?.craftWarnings ?? [],
   };
 
-  const title = manifest?.title ?? glbFile.name.replace(/\.(glb|gltf)$/i, '');
+  const title = manifest?.title ?? modelTitle;
   const asset: XRAssemblyAsset = {
-    source: manifest ? 'imported-glb-json' : 'imported-glb',
-    sourceLabel: manifest ? `GLB + JSON · ${glbFile.name}` : `GLB · ${glbFile.name}`,
+    source: manifest ? 'imported-glb-json' : ['GLB','GLTF'].includes(info.format) ? 'imported-glb' : 'imported-model',
+    sourceLabel: manifest ? 'GLB + JSON · ' + modelTitle : info.format + ' · ' + info.separation,
+    modelImport: manifest ? undefined : info,
     title,
     unitScale: 1,
     ownsGeometries: true,
     parts,
     assemblySteps,
-    material: defaultMaterialFromManifest(manifest, parsedMeshes[0]?.colorHex),
+    material: manifest ? defaultMaterialFromManifest(manifest, parsedMeshes[0]?.colorHex) : {
+      id: 'imported', nameZh: '导入配色', nameEn: 'Imported', color: '#849DBE', secondaryColor: '#455F85',
+      metalness: 0.08, roughness: 0.52, thicknessMm: 0,
+    },
     stability,
     designState: manifest?.designState,
   };
@@ -411,8 +369,8 @@ export async function importXRAssetFiles(
     asset,
     designState: manifest?.designState,
     summary: manifest
-      ? `已导入 ${glbFile.name} + 装配清单（${parts.length} 件 / ${assemblySteps.length} 步）`
-      : `已导入 ${glbFile.name}（${parts.length} 件 / 自动生成 ${assemblySteps.length} 步）`,
+      ? `已导入 ${modelTitle} + 装配清单（${parts.length} 件 / ${assemblySteps.length} 步）`
+      : `已导入 ${modelTitle} · ${parts.length === 1 ? '仅识别到一个整体' : parts.length + ' 件可独立拆装'}`,
   };
 }
 
@@ -477,6 +435,9 @@ export function encodePhase2ShareUrl(
 
 export function parseInitialStudioUrl(): {
   phase?: StudioPhase;
+  sync?: 'live';
+  role?: 'host' | 'headset';
+  room?: string;
   statePatch?: DeepPartial<DesignState>;
   viewMode?: 'desktop' | 'camera' | 'pico' | 'rokid';
   rokidDisplayMode?: 'ost-2d' | 'sbs-half' | 'sbs-full';
@@ -486,17 +447,23 @@ export function parseInitialStudioUrl(): {
     const hashRaw = window.location.hash.replace(/^#/, '');
     const hashParams = new URLSearchParams(hashRaw);
 
-    const phaseRaw = hashParams.get('phase') ?? searchParams.get('phase');
+    const get = (key: string) => hashParams.get(key) ?? searchParams.get(key);
+    const sync = get('sync') === 'live' ? 'live' : undefined;
+    const rawRole = get('role');
+    const role = rawRole === 'host' || rawRole === 'headset' ? rawRole : undefined;
+    const room = get('room')?.trim() || (sync ? 'studio' : undefined);
+    const phaseRaw = get('phase');
     const phase: StudioPhase | undefined =
-      phaseRaw === '2' || phaseRaw === 'phase2' ? 'phase2' : phaseRaw === '1' ? 'phase1' : undefined;
+      phaseRaw === '1' || phaseRaw === 'phase1' ? 'phase1'
+      : phaseRaw === '2' || phaseRaw === 'phase2' || role === 'headset' || sync ? 'phase2' : undefined;
 
-    const modeRaw = hashParams.get('mode') ?? searchParams.get('mode');
+    const modeRaw = get('mode');
     const viewMode =
       modeRaw === 'desktop' || modeRaw === 'camera' || modeRaw === 'pico' || modeRaw === 'rokid'
         ? modeRaw
-        : undefined;
+        : role === 'headset' ? 'pico' : undefined;
 
-    const sbsRaw = hashParams.get('sbs') ?? searchParams.get('sbs');
+    const sbsRaw = get('sbs');
     const rokidDisplayMode =
       sbsRaw === 'half' || sbsRaw === 'sbs-half'
         ? 'sbs-half'
@@ -506,14 +473,18 @@ export function parseInitialStudioUrl(): {
             ? 'ost-2d'
             : undefined;
 
-    const encoded = hashParams.get('d') ?? searchParams.get('d');
+    const encoded = get('d');
     if (encoded) {
-      const parsed = JSON.parse(fromBase64Url(encoded)) as DeepPartial<DesignState>;
-      if (parsed && typeof parsed === 'object') {
-        return { phase: phase ?? 'phase2', statePatch: parsed, viewMode, rokidDisplayMode };
+      try {
+        const parsed = JSON.parse(fromBase64Url(encoded)) as DeepPartial<DesignState>;
+        if (parsed && typeof parsed === 'object') {
+          return { phase: phase ?? 'phase2', statePatch: parsed, viewMode, rokidDisplayMode, sync, role, room };
+        }
+      } catch {
+        // A damaged design link should not prevent live room startup.
       }
     }
-    return { phase, viewMode, rokidDisplayMode };
+    return { phase, viewMode, rokidDisplayMode, sync, role, room };
   } catch {
     return {};
   }
