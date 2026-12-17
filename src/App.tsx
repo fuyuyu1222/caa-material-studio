@@ -141,12 +141,17 @@ export default function App() {
   const output = useMemo<PipelineOutput>(() => runDesignPipeline(parameters), [parameters]);
   // Use the actual count after mesh-budget limits and invalid attachments are accounted for.
   const designState = useMemo(() => {
-    const model = output.unitModelAssembly;
+    const model = output.unitModelAssembly ?? output.pullCutAssembly;
     if (!model) return parameters;
     const material = MATERIAL_PRESETS[parameters.material.id].nameZh;
+    if (parameters.module === 'pullCut') {
+      if (model.mode === 'single') return parameters;
+      const name = unitModeName(parameters.pullCut, parameters.surface.type);
+      return { ...parameters, title: `${material} · ${model.sourceLabel} · ${name} (${model.unitCount}片)` };
+    }
     const name = unitModeName(parameters.unitModel, parameters.surface.type);
     return { ...parameters, title: `${material} · 单元构成 · ${name} (${model.unitCount}件)` };
-  }, [parameters, output.unitModelAssembly]);
+  }, [parameters, output.unitModelAssembly, output.pullCutAssembly]);
 
   // Cleanly dispose superseded Three.js geometries after commit
   useEffect(() => {
@@ -178,21 +183,36 @@ export default function App() {
   },[activePhase,output.kerfAssembly?.mode,blueprintOpen,setPlaying]);
 
   const animateUnitModel = useCallback((pivotMotionDeg: number) => {
-    setDesignState(prev => prev.module === 'unitModel' && prev.unitModel.assemblyMode === 'connect'
-      && prev.unitModel.pivotMotionDeg !== pivotMotionDeg
-      ? { ...prev, unitModel: { ...prev.unitModel, pivotMotionDeg } } : prev);
+    setDesignState(prev => {
+      const key = prev.module;
+      if (key !== 'unitModel' && key !== 'pullCut') return prev;
+      const cfg = prev[key];
+      return cfg.assemblyMode === 'connect' && cfg.pivotMotionDeg !== pivotMotionDeg
+        ? { ...prev, [key]: { ...cfg, pivotMotionDeg } } : prev;
+    });
   }, []);
-  const unitTools = useUnitModelTools(designState.unitModel, output.unitModelAssembly,
+  const modelTools = useUnitModelTools(designState.unitModel, output.unitModelAssembly,
     unitModel => handlePatchState({ unitModel }), animateUnitModel);
-  const { setPlaying: setUnitPlaying } = unitTools;
+  const pullTools = useUnitModelTools(designState.pullCut, output.pullCutAssembly,
+    ({ assemblyMode, ...patch }) => {
+      if (assemblyMode !== 'surface') handlePatchState({ pullCut: { ...patch, assemblyMode } });
+    }, animateUnitModel);
+  const unitTools = designState.module === 'pullCut' ? pullTools : modelTools;
+  const { setPlaying: setUnitPlaying } = modelTools;
+  const { setPlaying: setPullPlaying } = pullTools;
   useEffect(() => {
-    if (activePhase !== 'phase1' || blueprintOpen) setUnitPlaying(false);
-  }, [activePhase, blueprintOpen, setUnitPlaying]);
+    if (activePhase !== 'phase1' || blueprintOpen) {
+      setUnitPlaying(false);
+      setPullPlaying(false);
+    }
+  }, [activePhase, blueprintOpen, setUnitPlaying, setPullPlaying]);
 
   const handlePatchState = useCallback((patch: DeepPartial<DesignState>) => {
     if (patch.kerfBend?.pivotMotionDeg !== undefined || patch.kerfBend?.assemblyMode || patch.module) setPlaying(false);
     if (patch.unitModel?.pivotMotionDeg !== undefined || patch.unitModel?.assemblyMode || patch.module) setUnitPlaying(false);
+    if (patch.pullCut?.pivotMotionDeg !== undefined || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout || patch.module) setPullPlaying(false);
     if (patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout ||
+        patch.module === 'pullCut' || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout ||
         patch.module === 'unitModel' || patch.unitModel?.assemblyMode || patch.unitModel?.connectLayout) {
       setViewport(v=>({...v,assemblyStep:0,explodedFactor:0}));
     }
@@ -210,7 +230,7 @@ export default function App() {
           (patch.origami && 'customPattern' in patch.origami) ||
           patch.kerfBend !== undefined ||
           patch.pullCut?.pattern !== undefined || patch.pullCut?.sourceMode !== undefined ||
-          patch.pullCut?.customPattern !== undefined ||
+          patch.pullCut?.customPattern !== undefined || patch.pullCut?.assemblyMode !== undefined ||
           patch.material?.id !== undefined ||
           patch.selfLock?.viewMode !== undefined)
       ) {
@@ -291,6 +311,7 @@ export default function App() {
     (recipe: DesignState) => {
       setPlaying(false);
       setUnitPlaying(false);
+      setPullPlaying(false);
       setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(recipe))));
       setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
       showToast(`已载入案例：${recipe.title}`);
@@ -408,8 +429,9 @@ export default function App() {
     (snapshot: DesignSnapshot) => {
       setPlaying(false);
       setUnitPlaying(false);
+      setPullPlaying(false);
       setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(snapshot.state))));
-      setViewport((v) => ({ ...v, assemblyStep: 0 }));
+      setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
       showToast(`已恢复快照：${snapshot.name}`);
     },
     [showToast],

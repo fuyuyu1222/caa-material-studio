@@ -1,5 +1,8 @@
-import { BufferAttribute, BufferGeometry } from 'three';
-import type { DesignState, ImportedPullCut2D, LaserPart2D, Part3DMeshData, Point2D as P, PullCutConfig as Config } from '../types/design';
+import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
+import type { DesignState, ImportedPullCut2D, Point2D as P, PullCutConfig as Config } from '../types/design';
+import { pullCutName } from '../data/presets';
+import { assembleUnits } from './unitModel';
+import { pullCutPorts, sheetPointAtHit, type SheetHit } from './pullCutPorts';
 import { meshPart, newLaserPart, normalizePart, signedArea } from './geometry';
 import { harmonic, triangulateDrawing, type Drawing, type SheetMesh } from './pullCutMesh';
 
@@ -57,7 +60,7 @@ function ribbons(c:Config) {
       drawing.slits.push(path);
     }
   }
-  const points:P[] = [], faces:number[] = [], values:number[] = [];
+  const points:P[] = [], faces:number[] = [], values:number[] = [], rim:number[] = [];
   // The exact two ends of each bridge are shared. The two radial strips
   // meeting there supply the connector quads without coincident inner walls.
   const pin = (k:number) => grid ? Math.min(k,n-k)/Math.floor(n/2) : clamp((n-1-k)/(n-2));
@@ -80,6 +83,11 @@ function ribbons(c:Config) {
       ];
     });
     previous=row.map(ids => ids[2]);
+    if (k === n-1) rim.push(...previous);
+    if (grid) {
+      if (!k) rim.push(...row.map(ids => ids[0]));
+      rim.push(...row[0], ...row[row.length-1]);
+    }
     for (let i=0;i<row.length-(grid?1:0);i++) for (let s=0;s<2;s++) {
       const a=row[i], b=row[(i+1)%row.length];
       if (grid) faces.push(a[s],b[s],b[s+1],a[s],b[s+1],a[s+1]);
@@ -89,7 +97,7 @@ function ribbons(c:Config) {
       }
     }
   }
-  return {drawing,points,faces,u:Float64Array.from(values)};
+  return {drawing,points,faces,rim,u:Float64Array.from(values)};
 }
 
 // One continuous strip between consecutive turns. At the angular seam the
@@ -122,7 +130,7 @@ function spiral(c:Config) {
     else faces.push(b,l,h,b,h,y);
     a=x; b=y;
   }
-  return {drawing:{outer,holes:[],slits:[slit]},points,faces,u:Float64Array.from(values)};
+  return {drawing:{outer,holes:[],slits:[slit]},points,faces,rim,u:Float64Array.from(values)};
 }
 
 // The shortest distance between tips of distinct cuts estimates the narrowest bridge.
@@ -139,7 +147,7 @@ function tipSpacing(lines:P[][]) {
   return Number.isFinite(best) ? best : undefined;
 }
 
-function prepare(drawing: Drawing, mesh: SheetMesh) {
+function prepare(drawing: Drawing, mesh: SheetMesh & {rim: number[]}) {
   const {points,faces} = mesh, n=points.length;
   const edges=new Map<number,[number,number]>();
   const indices=faces.slice();
@@ -185,7 +193,8 @@ function sheetFor(c:Config) {
     const anchor=[source.name,source.slitCount,c.pullOffsetX,c.pullOffsetY].join(':');
     if (!hit.sheet || hit.anchor!==anchor) {
       const u=harmonic(hit.mesh,hit.drawing,{x:c.pullOffsetX*d/2,y:c.pullOffsetY*d/2},d);
-      hit.sheet=prepare(hit.drawing,{...hit.mesh,u}); hit.anchor=anchor;
+      const rim = hit.mesh.boundary.flatMap((loop,i) => loop === 0 ? [i] : []);
+      hit.sheet=prepare(hit.drawing,{...hit.mesh,u,rim}); hit.anchor=anchor;
     }
     return hit.sheet;
   }
@@ -259,8 +268,20 @@ function deform(sheet:Prepared,c:Config,thickness:number) {
   return geometry;
 }
 
-export function generatePullCut(state:DesignState): {parts3D:Part3DMeshData[];parts2D:LaserPart2D[]} {
-  const sheet=sheetFor(state.pullCut);
-  const geometry=deform(sheet,state.pullCut,state.material.thickness);
-  return {parts3D:[meshPart(sheet.part.id,'PANEL',1,geometry)],parts2D:[sheet.part]};
+export function pickPullCutPoint(c:Config, hit:SheetHit) {
+  return sheetPointAtHit(sheetFor(c),c.sheetDiameter,hit);
+}
+
+export function generatePullCut(state:DesignState) {
+  const c=state.pullCut, sheet=sheetFor(c);
+  const geometry=deform(sheet,c,state.material.thickness);
+  const part=meshPart(sheet.part.id,'PANEL',1,geometry);
+  const {assembly,...parts}=assembleUnits(state,c,{
+    part, target:c.sheetDiameter, size:geometry.boundingBox!.getSize(new Vector3()).toArray(),
+    triangleCount:sheet.index.length/3, sourceLabel:pullCutName(c),
+    ...pullCutPorts(sheet,geometry,c),
+    laserPart:(id,stepIndex) => ({...sheet.part,id,label:id,stepIndex}),
+  });
+  geometry.dispose();
+  return {...parts,pullCutAssembly:assembly};
 }

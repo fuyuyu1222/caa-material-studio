@@ -1,12 +1,13 @@
 import { BufferGeometry, Float32BufferAttribute, Matrix4, Quaternion, Vector3 } from 'three';
-import type { DesignState, ImportedUnitMesh3D, LaserPart2D, Part3DMeshData, UnitModelAssemblyInfo,
-  UnitModelConfig, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor, UnitModelPortDef, UnitModelSnappedUnit } from '../types/design';
+import type { DesignState, ImportedUnitMesh3D, LaserPart2D, Part3DMeshData, PullCutConfig, UnitModelAssemblyInfo,
+  UnitModelConfig, UnitModelConnectLayout, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor, UnitModelPortDef, UnitModelSnappedUnit } from '../types/design';
 import { bounded, meshPart, newLaserPart } from './geometry';
 import { pivotHardware } from './joinHardware';
 import { computeDockingMatrix, portBasis, surfaceNeighbors, transformAnchor } from './origamiModular';
 import { createSurfaceEvaluator, type SurfaceEvaluator } from './surfaces';
 import { buildPresetUnitMesh, extractUnitModelCandidates, suggestDefaultUnitPorts } from './unitModelImport';
 import { portTangent } from './unitModelPorts';
+import { suggestPullCutPorts } from './pullCutPorts';
 
 type XYZ = Anchor['position'];
 const vec = (p: XYZ) => new Vector3(...p);
@@ -99,14 +100,31 @@ export function suggestHingePorts(cfg: UnitModelConfig) {
   return suggestDefaultUnitPorts(base.candidates,cfg.connectorKind,'hingeStrip');
 }
 
-export function resolveUnitModelPorts(cfg: UnitModelConfig, candidates: Anchor[]): Anchor[] {
-  const kind = cfg.connectorKind, target = bounded(cfg.targetSizeMm,25,220,90);
+type PickedPort = (def: UnitModelPortDef) => Anchor | undefined;
+
+export function requiredPortCount(layout: UnitModelConnectLayout | 'single' | 'surface') {
+  return layout === 'single' ? 0 : layout === 'staggeredGrid' ? 4 : layout === 'snap' ? 1 : 2;
+}
+
+export function selectedUnitPorts(cfg: UnitModelConfig | PullCutConfig) {
+  const selected = (cfg.connectionPorts ?? []).filter(p => p.kind === cfg.connectorKind);
+  // Show the implied snap ports when editing a connected sheet. An extra
+  // port must not remove a branch that still uses these original positions.
+  if ('sheetDiameter' in cfg && cfg.assemblyMode === 'single' && !selected.length && cfg.snappedUnits?.length)
+    return suggestPullCutPorts(cfg,'snap');
+  return selected;
+}
+
+export function resolveUnitModelPorts(cfg: UnitModelConfig | PullCutConfig, candidates: Anchor[], pickedPort?: PickedPort): Anchor[] {
+  const kind = cfg.connectorKind;
   function resolve(defs: UnitModelPortDef[]) {
     const ports: Anchor[] = [];
     for (const def of defs) {
       if (!def || def.kind !== kind || !def.id || ports.some(p => p.portId === def.id)) continue;
       let anchor = candidates.find(p => p.kind === kind && p.targetIndex === def.targetIndex);
-      if (def.targetIndex === -1 && validXYZ(def.customPosition)) {
+      if (def.targetIndex === -1 && pickedPort) anchor = pickedPort(def);
+      else if (def.targetIndex === -1 && 'targetSizeMm' in cfg && validXYZ(def.customPosition)) {
+        const target = bounded(cfg.targetSizeMm,25,220,90);
         const n = validXYZ(def.customNormal) ? vec(def.customNormal).normalize() : up.clone();
         if (!n.lengthSq()) n.copy(up);
         anchor = {kind, targetIndex:-1, unitId:'M1', portId:def.id, label:def.label ?? def.id, isCustom:true,
@@ -119,9 +137,10 @@ export function resolveUnitModelPorts(cfg: UnitModelConfig, candidates: Anchor[]
     return ports;
   }
   const layout = cfg.assemblyMode === 'connect' ? cfg.connectLayout : cfg.assemblyMode;
-  const required = layout === 'single' ? 0 : layout === 'staggeredGrid' ? 4 : layout === 'snap' ? 1 : 2;
-  const ports = resolve(cfg.connectionPorts ?? []);
-  return ports.length >= required ? ports : resolve(suggestDefaultUnitPorts(candidates,kind,layout));
+  const ports = resolve(selectedUnitPorts(cfg));
+  if (ports.length >= requiredPortCount(layout)) return ports;
+  return resolve('sheetDiameter' in cfg ? suggestPullCutPorts(cfg,cfg.connectLayout)
+    : suggestDefaultUnitPorts(candidates,kind,layout));
 }
 
 function footprint(id: string, step: number, scale: number, base: Base): LaserPart2D {
@@ -310,10 +329,11 @@ function columnFrame(root: Anchor[], last: Anchor[], side: 1 | -1) {
 export function planUnitColumnCopy(assembly: UnitModelAssemblyInfo, snappedUnits: UnitModelSnappedUnit[],
   options: { side: 1 | -1; rollDeg: number; flip: boolean; maxUnits?: number }) {
   const {portsByUnit,blockedEdges} = snapEdgeAvailability(assembly);
-  const root = portsByUnit.get('M1');
+  const {rootId} = assembly, prefix = rootId.slice(0,-1);
+  const root = portsByUnit.get(rootId);
   if (!root?.length) return null;
-  const base = ['M1'], groups = new Map<string,string[]>();
-  const usedIds = new Set(['M1']);
+  const base = [rootId], groups = new Map<string,string[]>();
+  const usedIds = new Set([rootId]);
   let nextCol = 2;
   for (const {id,colGroup} of snappedUnits) {
     usedIds.add(id);
@@ -340,8 +360,8 @@ export function planUnitColumnCopy(assembly: UnitModelAssemblyInfo, snappedUnits
   const colGroup = 'C'+nextCol;
   let nextId = 2;
   const units: UnitModelSnappedUnit[] = matched.map(([p,q]) => {
-    while (usedIds.has('M'+nextId)) nextId++;
-    return {id:'M'+nextId++,parentId:p.unitId,parentPortId:p.portId,parentPortId2:q.portId,
+    while (usedIds.has(prefix+nextId)) nextId++;
+    return {id:prefix+nextId++,parentId:p.unitId,parentPortId:p.portId,parentPortId2:q.portId,
       childPortId:q.portId,childPortId2:p.portId,rollDeg:options.rollDeg,tiltDeg:0,flip:options.flip,colGroup};
   });
   return {units,colGroup,sourceIds:units.map(u => u.parentId)};
@@ -399,17 +419,43 @@ function computeTwoPointDockingMatrix(parentPose: Pose, a1: Anchor, a2: Anchor, 
 }
 
 export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluator) {
-  const cfg = state.unitModel, mode = cfg.assemblyMode, layout = cfg.connectLayout;
+  const cfg = state.unitModel;
   const target = bounded(cfg.targetSizeMm,25,220,90), base = baseUnit(cfg,target);
-  const local = resolveUnitModelPorts(cfg,base.candidates);
+  const warnings: string[] = [];
+  if (cfg.sourceMode === 'custom' && !base.custom) warnings.push('尚无有效导入模型，暂用预设单元。');
+  if (base.mesh.triangleCount > 30000) warnings.push('单元超过 3 万个三角面，建议在 CAD 中简化后再联动。');
+  const {assembly, ...parts} = assembleUnits(state,cfg,{
+    ...base, target, sourceLabel:base.mesh.name, triangleCount:base.mesh.triangleCount, warnings,
+    laserPart:(id,step,scale) => footprint(id,step,scale,base),
+  },evaluator);
+  return {...parts,unitModelAssembly:assembly};
+}
+
+interface AssemblySource {
+  part: Part3DMeshData;
+  candidates: Anchor[];
+  size: XYZ;
+  target: number;
+  sourceLabel: string;
+  triangleCount: number;
+  warnings?: string[];
+  pickedPort?: PickedPort;
+  laserPart: (id: string, step: number, scale: number) => LaserPart2D;
+}
+
+/** Pose rigid copies of the current unit. Fabrication geometry stays in its native flat frame. */
+export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCutConfig,
+  base: AssemblySource, evaluator?: SurfaceEvaluator) {
+  const mode = cfg.assemblyMode, layout = cfg.connectLayout;
+  const {target,triangleCount,sourceLabel,warnings = []} = base;
+  const rootId = base.part.id, prefix = rootId.slice(0,-1);
+  const local = resolveUnitModelPorts(cfg,base.candidates,base.pickedPort);
   const strip = mode === 'connect' && layout === 'hingeStrip';
   const motion = strip ? bounded(cfg.pivotMotionDeg,-120,120,0) : bounded(cfg.pivotMotionDeg,-65,65,0);
   const pairs = strip ? findHingePairs(local) : [];
   const activeIdx = integer(cfg.hingePairIndex ?? 0,0,Math.max(0,pairs.length-1));
-  const poses: Pose[] = [], joints: UnitModelJoint3D[] = [], warnings: string[] = [];
-  if (cfg.sourceMode === 'custom' && !base.custom) warnings.push('尚无有效导入模型，暂用预设单元。');
-  if (base.mesh.triangleCount > 30000) warnings.push('单元超过 3 万个三角面，建议在 CAD 中简化后再联动。');
-  function place(matrix: Matrix4, depth = 0, id = 'M'+(poses.length+1), scale = 1) {
+  const poses: Pose[] = [], joints: UnitModelJoint3D[] = [];
+  function place(matrix: Matrix4, depth = 0, id = prefix+(poses.length+1), scale = 1) {
     const pose = {id,matrix,depth,scale,ports:local.map(p => transformAnchor(p,matrix,id))};
     poses.push(pose);
     return pose;
@@ -457,7 +503,7 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
   }
   function extend(parent: Pose, p: Anchor, q: Anchor, angle: number) {
     return dockTwoPoint(parent,p,q,local[parent.ports.indexOf(q)],local[parent.ports.indexOf(p)],
-      'M'+(poses.length+1),angle);
+      prefix+(poses.length+1),angle);
   }
 
   const count = integer(cfg.chainCount,layout === 'ring' ? 3 : 2,12);
@@ -468,7 +514,7 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     const surface = evaluator ?? createSurfaceEvaluator(state.surface);
     const frame = surfaceFrame(local,base.size);
     let cols = integer(cfg.surfaceCols,3,12), rows = integer(cfg.surfaceRows,2,8);
-    const budget = Math.max(6,Math.floor(800000/base.mesh.triangleCount));
+    const budget = Math.max(6,Math.floor(800000/triangleCount));
     if (cols*rows > budget) {
       while (cols*rows > budget) {
         if (cols > 3 && (rows === 2 || cols/rows > 1.5)) cols--;
@@ -565,7 +611,7 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
         }
         const hingeCols = integer(cfg.hingeCols ?? 1,1,6);
         const colAngle = bounded(cfg.hingeColAngleDeg ?? 0,-120,120,0);
-        const maxUnits = Math.max(effectiveCount,Math.floor(800000/base.mesh.triangleCount));
+        const maxUnits = Math.max(effectiveCount,Math.floor(800000/triangleCount));
         if (hingeCols > 1) {
           let prevCol = poses.slice();
           const {colDir,targetSide} = columnFrame(prevCol[0].ports,prevCol[prevCol.length-1].ports,
@@ -592,7 +638,8 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
         const parent = poses.find(p => p.id === u.parentId);
         const a = parent?.ports.find(p => p.portId === u.parentPortId);
         const b = local.find(p => p.portId === u.childPortId);
-        if (!parent || !a || !b || !/^M[1-9]\d*$/.test(u.id) || poses.some(p => p.id === u.id)) continue;
+        if (!parent || !a || !b || !u.id.startsWith(prefix) || !/^[1-9]\d*$/.test(u.id.slice(prefix.length)) ||
+            poses.some(p => p.id === u.id)) continue;
         if (u.parentPortId2 !== undefined || u.childPortId2 !== undefined) {
           const a2 = parent.ports.find(p => p.portId === u.parentPortId2);
           const b2 = local.find(p => p.portId === u.childPortId2);
@@ -609,7 +656,7 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
       if (poses.length-1 < cfg.snappedUnits.length) warnings.push('已跳过失效、重复占用或超过 '+SNAP_UNIT_LIMIT+' 件的搭接。');
     } else {
       if (layout !== 'chain') warnings.push('四角端口不足，暂按折链预览。');
-      for (let i=1;i<count;i++) dock(poses[i-1],poses[i-1].ports[1],local[0],'M'+(i+1));
+      for (let i=1;i<count;i++) dock(poses[i-1],poses[i-1].ports[1],local[0],prefix+(i+1));
     }
   }
 
@@ -628,13 +675,13 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     const centroid = vec(base.part.centroid).applyMatrix4(matrix);
     parts3D.push({...base.part,id,label:id,stepIndex,geometry:base.part.geometry.clone().applyMatrix4(matrix),
       centroid:centroid.toArray(),explodeDir:centroid.setY(Math.max(10,centroid.y*.3)).normalize().toArray()});
-    parts2D.push(footprint(id,stepIndex,scale,base));
+    parts2D.push(base.laserPart(id,stepIndex,scale));
     for (const p of anchors) {
       p.position = shift(p.position);
       if (p.faceOutline) p.faceOutline = p.faceOutline.map(shift);
       ports.push(p);
     }
-    if (mode === 'single' && id === 'M1') for (const p of base.candidates) {
+    if (mode === 'single' && id === rootId) for (const p of base.candidates) {
       const candidate = transformAnchor(p,matrix,id);
       const port = anchors.find(q => q.kind === p.kind && q.targetIndex === p.targetIndex);
       candidate.selected = !!port;
@@ -647,14 +694,14 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
     const diameter = bounded(target*.04,2.5,6,3.6);
     const pins = joints.map(j => ({...j,pointA:j.portA,pointB:j.portB,position:vec(j.from).lerp(vec(j.to),.5).toArray()}));
     const lengths = joints.map(j => vec(j.from).distanceTo(vec(j.to))+diameter*1.6);
-    parts3D.push({...pivotHardware(pins,lengths,diameter,poses.length),id:'M-PINS',label:'M-PINS'});
+    parts3D.push({...pivotHardware(pins,lengths,diameter,poses.length),id:prefix+'-PINS',label:prefix+'-PINS'});
   }
   const unitModelAssembly: UnitModelAssemblyInfo = {
-    mode,connectLayout:layout,connectorKind:cfg.connectorKind,unitCount:poses.length,jointCount:joints.length,
+    rootId,mode,connectLayout:layout,connectorKind:cfg.connectorKind,unitCount:poses.length,jointCount:joints.length,
     pivotMotionDeg:motion,candidates,ports,joints,maxGapMm:Math.max(0,...joints.map(j => j.gapMm)),
-    unitSizeMm:[...base.size],triangleCount:base.mesh.triangleCount,sourceLabel:base.mesh.name,
+    unitSizeMm:[...base.size],triangleCount,sourceLabel,
     ...(strip && {hingePairLabels:pairs.map(p => p.label),activeHingePairIndex:activeIdx}),
     ...(warnings.length && {warning:warnings.join(' ')}),
   };
-  return {parts2D,parts3D,unitModelAssembly};
+  return {parts2D,parts3D,assembly:unitModelAssembly};
 }

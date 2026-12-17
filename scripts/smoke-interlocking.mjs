@@ -280,8 +280,14 @@ try {
     }
     console.log(type, pattern, out.parts2D.length, 'parts,', out.nestedLayout.sheetCount, 'sheets');
   }
-  assert.equal(WORKSHOP_RECIPES.filter(recipe => recipe.module !== 'origami' && recipe.module !== 'kerfBend').length, 8);
-  assert.equal(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'kerfBend').length, 2);
+  // Count the original set separately from the unit, pull-cut and hinge examples.
+  const exampleCounts = {};
+  for (const {module} of WORKSHOP_RECIPES) exampleCounts[module] = (exampleCounts[module] ?? 0) + 1;
+  assert.deepEqual(exampleCounts, { selfLock:4, interlocking:2, kirigami:1, weaving:1,
+    unitModel:2, pullCut:3, kerfBend:3, origami:2 });
+  assert.deepEqual(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'pullCut')
+    .map(({pullCut:c}) => c.assemblyMode === 'single' ? c.pattern : c.connectLayout).sort(),
+    ['concentricCircle', 'ring', 'spiralCut']);
   assert.deepEqual(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'origami')
     .map(recipe => recipe.origami.pattern).sort(), ['cylindricalV', 'xFormSpan']);
   for (const recipe of WORKSHOP_RECIPES) {

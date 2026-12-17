@@ -10,7 +10,7 @@ import { normalizeOrigamiPattern } from '../engine/origamiImport';
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
 import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS, pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
-  UnitModelConfig, UnitModelConnectLayout, UnitModelPortDef, UnitModelSnappedUnit,
+  UnitConnectionConfig, UnitModelConfig, UnitModelConnectLayout, UnitModelPortDef, UnitModelSnappedUnit,
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
   ImportedPullCut2D, PullCutConfig, ImportedOrigami2D, ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
   Point2D, SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
@@ -67,6 +67,16 @@ const rules: Record<string, Rule> = {
   'unitModel.surfaceCols': [3,12,true], 'unitModel.surfaceRows': [2,8,true],
   'unitModel.surfaceUnitScale': [.65,1.35], 'unitModel.chainCount': [2,12,true],
   'pullCut.sourceMode': ['preset','custom'],
+  'pullCut.assemblyMode': ['single','connect'],
+  'pullCut.connectLayout': UNIT_MODEL_CONNECT_LAYOUTS.map(p => p.id),
+  'pullCut.connectorKind': ['point','face'],
+  'pullCut.hingeMode': ['curve','zigzag'],
+  'pullCut.hingePairIndex': [0,5,true],
+  'pullCut.hingeCols': [1,6,true],
+  'pullCut.hingeColAngleDeg': [-120,120],
+  'pullCut.hingeColSide': [-1,1,true],
+  'pullCut.pivotMotionDeg': [-120,120],
+  'pullCut.chainCount': [2,12,true],
   'pullCut.pattern': PULLCUT_PATTERN_PRESETS.map(p => p.id),
   'pullCut.profileShape': PULLCUT_PROFILE_PRESETS.map(p => p.id),
   'pullCut.pullMode': ['liftCenter','doublePull'],
@@ -224,24 +234,28 @@ function cleanPullPattern(input: unknown) {
 }
 
 // Walk the preset's known fields only. Preserve sparse patches for variant cards and later edits.
-function cleanUnitConnections(data: Record<string,unknown>) {
+function cleanUnitConnections(data: Record<string,unknown>, pullCut: boolean) {
   const result: Partial<UnitModelConfig> = {};
   const ids = new Set<string>();
   const xyz = (p: unknown): p is [number,number,number] =>
     Array.isArray(p) && p.length === 3 && p.every(x => Number.isFinite(x) && Math.abs(x) <= 2);
   const port = (id: unknown): id is string => typeof id === 'string' && /^P[1-9]\d*$/.test(id);
-  const unit = (id: unknown): id is string => typeof id === 'string' && /^M[1-9]\d*$/.test(id);
+  const unitId = pullCut ? /^PC[1-9]\d*$/ : /^M[1-9]\d*$/;
+  const unit = (id: unknown): id is string => typeof id === 'string' && unitId.test(id);
   if (Array.isArray(data.connectionPorts)) {
     const ports: UnitModelPortDef[] = [];
     for (const item of data.connectionPorts) {
-      const {id,kind,label,targetIndex,customPosition,customNormal,customTangent} = record(item);
+      const {id,kind,label,targetIndex,customPosition,customNormal,customTangent,sheetPoint} = record(item);
       if (!port(id) || ids.has(id) || (kind !== 'face' && kind !== 'point') ||
           typeof targetIndex !== 'number' || !Number.isInteger(targetIndex) || targetIndex < -1 ||
-          targetIndex >= (kind === 'face' ? 32 : 28) || (targetIndex === -1 && !xyz(customPosition))) continue;
+          targetIndex >= (pullCut ? 10 : kind === 'face' ? 32 : 28) ||
+          (targetIndex === -1 && !xyz(pullCut ? sheetPoint : customPosition))) continue;
       ids.add(id);
       ports.push({id,kind,targetIndex,...(typeof label === 'string' && {label:label.slice(0,80)}),
+        ...(pullCut && xyz(sheetPoint) && {sheetPoint}),
         ...(xyz(customPosition) && {customPosition}),...(xyz(customNormal) && {customNormal}),
         ...(xyz(customTangent) && {customTangent})});
+      if (pullCut && ports.length >= 8) break;
     }
     result.connectionPorts = ports;
   }
@@ -249,7 +263,7 @@ function cleanUnitConnections(data: Record<string,unknown>) {
     const units: UnitModelSnappedUnit[] = [];
     const angle = (v: unknown,limit: number) => typeof v === 'number' && Number.isFinite(v)
       ? Math.max(-limit,Math.min(limit,v)) : 0;
-    const parents = new Set(['M1']), occupiedPorts = new Set<string>();
+    const parents = new Set([pullCut ? 'PC1' : 'M1']), occupiedPorts = new Set<string>();
     const occupiedEdges = new Set<string>(), hingedPorts = new Set<string>();
     for (const item of data.snappedUnits) {
       const {id,parentId,parentPortId,childPortId,parentPortId2,childPortId2,rollDeg,tiltDeg,flip,colGroup} = record(item);
@@ -320,8 +334,8 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
       else if (Array.isArray(rule) && (rule as readonly string[]).includes(value)) result[key] = value;
     }
   }
-  if (section === 'unitModel') {
-    Object.assign(result,cleanUnitConnections(data));
+  if (section === 'unitModel' || section === 'pullCut') {
+    Object.assign(result,cleanUnitConnections(data,section === 'pullCut'));
     if (result.hingeColSide !== undefined) result.hingeColSide = result.hingeColSide === -1 ? -1 : 1;
   }
   if (section === 'origami') {
@@ -421,7 +435,11 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
     weaving: { ...a.weaving, ...b.weaving },
     origami: { ...a.origami, ...b.origami },
     selfLock: { ...a.selfLock, ...b.selfLock },
-    pullCut: { ...a.pullCut, ...b.pullCut },
+    pullCut: {
+      ...a.pullCut, ...b.pullCut,
+      connectionPorts: (b.pullCut?.connectionPorts as UnitModelPortDef[] | undefined) ?? a.pullCut.connectionPorts,
+      snappedUnits: (b.pullCut?.snappedUnits as UnitModelSnappedUnit[] | undefined) ?? a.pullCut.snappedUnits,
+    },
     unitModel: {
       ...a.unitModel, ...b.unitModel,
       connectionPorts: (b.unitModel?.connectionPorts as UnitModelPortDef[] | undefined) ?? a.unitModel.connectionPorts,
@@ -445,6 +463,16 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
   if (valid.origami.sourceMode === 'custom' && patch.origami?.pattern && !patch.origami.sourceMode && !patch.origami.customPattern)
     next.origami.sourceMode = 'preset';
   if (patch.pullCut?.pattern && !patch.pullCut.sourceMode) next.pullCut.sourceMode='preset';
+  if (patch.pullCut?.connectLayout && patch.pullCut.connectLayout !== valid.pullCut.connectLayout &&
+      patch.pullCut.pivotMotionDeg === undefined) {
+    const layout = next.pullCut.connectLayout;
+    next.pullCut.pivotMotionDeg = layout === 'staggeredGrid' ? 45 : layout === 'hingeStrip' ? 20 : 0;
+  }
+  if (next.pullCut.connectLayout === 'ring') next.pullCut.chainCount = Math.max(3,next.pullCut.chainCount);
+  if (next.pullCut.assemblyMode === 'connect' && next.pullCut.connectLayout === 'hingeStrip') {
+    next.pullCut.connectorKind = 'point';
+    next.pullCut.connectionPorts = next.pullCut.connectionPorts.map(p => ({...p,kind:'point'}));
+  }
   const k = next.kerfBend;
   if (k.assemblyMode === 'hinge') {
     k.connectionPoints = effectiveKerfPoints(k,resolveKerfSheetOutline(k));
@@ -553,7 +581,7 @@ function proposals(patch: Patch): DesignVariantProposal[] {
   ];
 }
 
-const pullWords = /拉花|pull[\s-]*cut/i;
+const pullWords = /拉花|切花|pull[\s-]*cut/i;
 function offlinePullCut(prompt:string,state:DesignState): AgentResult {
   const c=state.pullCut;
   const pattern = /螺旋|spiral/i.test(prompt) ? 'spiralCut' : /花瓣|petal/i.test(prompt) ? 'petalWave'
@@ -561,10 +589,17 @@ function offlinePullCut(prompt:string,state:DesignState): AgentResult {
     : /同心|圆形|concentric/i.test(prompt) ? 'concentricCircle' : undefined;
   const preset=PULLCUT_PATTERN_PRESETS.find(p => p.id===pattern);
   const change:Partial<PullCutConfig> = preset ? {sourceMode:'preset',pattern,...preset.defaults} : {};
+  const layout = connectionLayout(prompt);
+  if (layout || /自由连接|自由组合/.test(prompt)) {
+    change.assemblyMode='connect';
+    if (layout) change.connectLayout=layout;
+  } else if (/单片|单件|取消组合/.test(prompt)) change.assemblyMode='single';
+  const activeLayout = (change.assemblyMode ?? c.assemblyMode)==='connect' ? layout ?? c.connectLayout : undefined;
+  readConnectionOptions(prompt,c,change,activeLayout);
   if (pattern==='polygonRing') change.polygonSides=/[四4]边/.test(prompt) ? 4 : /[八8]边/.test(prompt) ? 8 : 6;
   const height=prompt.match(/(?:拉伸高度|高度|拉高到?|提拉到?)\s*(\d+)/);
   const size=prompt.match(/(?:直径|宽度|尺寸)\s*(\d+(?:\.\d+)?)/);
-  const count=prompt.match(/(\d+)\s*(?:圈|排)/);
+  const count=prompt.match(activeLayout==='staggeredGrid' ? /(\d+)\s*圈/ : /(\d+)\s*(?:圈|排)/);
   const progress=prompt.match(/(\d+)\s*[%％]/);
   const angle=prompt.match(/扭转(?:角度|到)?\s*([+-]?\d+)/);
   const shape=PULLCUT_PROFILE_PRESETS.find(p => prompt.replace('花瓣波浪','花瓣').includes(p.nameZh));
@@ -594,37 +629,29 @@ function offlinePullCut(prompt:string,state:DesignState): AgentResult {
     variants:PULLCUT_PATTERN_PRESETS.filter(p => ['concentricCircle','spiralCut','linearGrid'].includes(p.id))
       .map(p => ({name:p.nameZh,tagline:p.noteZh,patch:{...safe,pullCut:{...safe.pullCut,...p.defaults,sourceMode:'preset',pattern:p.id}}})),
   };
-  const summary=pullCutName(next)+' · 高度 '+next.pullHeight+' mm · 扭转 '+next.twistDeg+'°';
-  return {reply:'当前为'+summary+'。拖动「拉展进度」可查看切缝从平面逐步张开的过程。',
+  const layoutName = next.assemblyMode==='connect' && UNIT_MODEL_CONNECT_LAYOUTS.find(p => p.id===next.connectLayout)?.nameZh;
+  const summary=pullCutName(next)+(layoutName ? ' · '+layoutName : '')+' · 高度 '+next.pullHeight+' mm · 扭转 '+next.twistDeg+'°';
+  const hint = !layoutName ? '拖动「拉展进度」可查看切缝从平面逐步张开的过程。'
+    : next.connectLayout==='snap' ? '点击橙色端口挂接新片，或选「双点铰接」后依次点同一片上的两个端口。'
+    : '可分别调整拉展进度和自由转动角，检查相邻片材是否干涉。';
+  return {reply:'当前为'+summary+'。'+hint,
     craftAdvice,engineSource:'local',patch:safe,appliedSummary:summary};
 }
 
 const hingeWords = /双点|两点|铰接延伸|同向弯卷|交替折扇|整列复制|复制\s*(?:\d+|[一二两三四五六])\s*列|列间(?:侧向)?转角/;
 const unitWords = /单元构成|导入单元|单元(?:铺|交错动网|连动折?链|星形辐射环|辐射环|逐个)|拱形瓦片|切角八面体|四面折壳|星形联块|STL|STEP|\bSTP\b|unitModel/i;
 
-function offlineUnit(prompt: string, state: DesignState): AgentResult {
-  const cfg = state.unitModel ?? DEFAULT_DESIGN_STATE.unitModel;
-  const edit: Partial<UnitModelConfig> = {};
-  const patch: Patch = {module:'unitModel',unitModel:edit};
-  const preset = UNIT_MODEL_PRESETS.find(p => prompt.includes(p.nameZh) || prompt.includes(p.id));
-  const importing = /导入|STL|STEP|\bSTP\b/i.test(prompt);
-  if (importing) Object.assign(edit,{sourceMode:'custom',assemblyMode:'single'});
-  if (preset) Object.assign(edit,{sourceMode:'preset',preset:preset.id});
+function connectionLayout(prompt: string) {
   const layouts: [RegExp,UnitModelConnectLayout][] = [
     [hingeWords,'hingeStrip'],
     [/交错动网|四角联动/,'staggeredGrid'], [/连动折?链|折链/,'chain'],
     [/辐射环|可动星环/,'ring'], [/逐个|搭接/,'snap'],
   ];
-  const layout = layouts.find(([re]) => re.test(prompt))?.[1];
-  const type = /环形/.test(prompt) ? 'torus' : surfaceWords.find(([re]) => re.test(prompt))?.[1];
-  if (layout) {
-    edit.assemblyMode = 'connect';
-    edit.connectLayout = layout;
-    if (layout === 'staggeredGrid') edit.connectorKind = 'point';
-  } else if (type) {
-    edit.assemblyMode = 'surface';
-    patch.surface = type === state.surface.type ? {type} : {...SURFACE_PRESETS.find(p => p.type === type)!.config};
-  } else if (/单件|单元与连接/.test(prompt) || state.module !== 'unitModel') edit.assemblyMode = 'single';
+  return layouts.find(([re]) => re.test(prompt))?.[1];
+}
+
+function readConnectionOptions(prompt: string, cfg: UnitConnectionConfig, edit: Partial<UnitConnectionConfig>,
+  layout?: UnitModelConnectLayout) {
   if (/连接面|面连接/.test(prompt)) edit.connectorKind = 'face';
   if (/连接点|点连接/.test(prompt)) edit.connectorKind = 'point';
   const columnAngle = prompt.match(/列间(?:侧向)?转角\s*(?:到|为)?\s*([+-]?\d+(?:\.\d+)?)/);
@@ -643,8 +670,34 @@ function offlineUnit(prompt: string, state: DesignState): AgentResult {
   const angle = (columnAngle ? prompt.replace(columnAngle[0],'') : prompt)
     .match(/(?:联动|转角|转动|旋转|折角|铰角)\s*(?:角度|到|为)?\s*([+-]?\d+(?:\.\d+)?)/);
   if (angle) edit.pivotMotionDeg = Number(angle[1]);
-  const count = prompt.match(/(\d+)\s*(?:件|个单元)/);
+  const count = prompt.match(/(\d+)\s*(?:件|片|个单元)/);
   if (count) edit.chainCount = Number(count[1]);
+  if (layout === 'staggeredGrid') {
+    const rows = prompt.match(/(\d+)\s*(?:排|行)/), cols = prompt.match(/(\d+)\s*列/);
+    if (rows) edit.gridRows = Number(rows[1]);
+    if (cols) edit.gridCols = Number(cols[1]);
+  }
+}
+
+function offlineUnit(prompt: string, state: DesignState): AgentResult {
+  const cfg = state.unitModel ?? DEFAULT_DESIGN_STATE.unitModel;
+  const edit: Partial<UnitModelConfig> = {};
+  const patch: Patch = {module:'unitModel',unitModel:edit};
+  const preset = UNIT_MODEL_PRESETS.find(p => prompt.includes(p.nameZh) || prompt.includes(p.id));
+  const importing = /导入|STL|STEP|\bSTP\b/i.test(prompt);
+  if (importing) Object.assign(edit,{sourceMode:'custom',assemblyMode:'single'});
+  if (preset) Object.assign(edit,{sourceMode:'preset',preset:preset.id});
+  const layout = connectionLayout(prompt);
+  const type = /环形/.test(prompt) ? 'torus' : surfaceWords.find(([re]) => re.test(prompt))?.[1];
+  if (layout) {
+    edit.assemblyMode = 'connect';
+    edit.connectLayout = layout;
+    if (layout === 'staggeredGrid') edit.connectorKind = 'point';
+  } else if (type) {
+    edit.assemblyMode = 'surface';
+    patch.surface = type === state.surface.type ? {type} : {...SURFACE_PRESETS.find(p => p.type === type)!.config};
+  } else if (/单件|单元与连接/.test(prompt) || state.module !== 'unitModel') edit.assemblyMode = 'single';
+  readConnectionOptions(prompt,cfg,edit,layout);
   const size = prompt.match(/(\d+(?:\.\d+)?)\s*(?:mm|毫米)/i);
   if (size) edit.targetSizeMm = Number(size[1]);
   const id = materialWords.find(([re]) => re.test(prompt))?.[1];
@@ -679,11 +732,13 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     return { engineSource: 'local', craftAdvice: [],
       reply: [latest.fileName + ' · ' + status, latest.summary, ...issues, ...advice].join('\n') };
   }
+  if (pullWords.test(prompt) || (state.module==='pullCut' && !unitWords.test(prompt) &&
+      !/折纸|弯板|切缝板|铰接网|铰接折扇链/.test(prompt) && connectionLayout(prompt))) return offlinePullCut(prompt,state);
   if (hingeWords.test(prompt) || unitWords.test(prompt) || (state.module === 'unitModel' &&
       /交错动网|连动折?链|辐射环|逐个搭接|连接点|连接面|联动|转角|单件|单元与连接|铺.*面/.test(prompt) &&
       !/折纸|切缝|铰接|弯板|拉花/.test(prompt))) return offlineUnit(prompt,state);
-  if (pullWords.test(prompt) || (state.module==='pullCut' &&
-      (/菱格|花瓣|波浪轮廓|轮廓.*波浪/.test(prompt) || !moduleWords.some(([re]) => re.test(prompt))))) {
+  if (state.module==='pullCut' &&
+      (/菱格|花瓣|波浪轮廓|轮廓.*波浪/.test(prompt) || !moduleWords.some(([re]) => re.test(prompt)))) {
     return offlinePullCut(prompt,state);
   }
   const patch: Patch = {};
@@ -1001,7 +1056,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切花成型也是 pullCut。拉花自由连接组合使用 pullCut.assemblyMode=connect，单片为 single。connectLayout 与转动、双点、整列、逐个搭接参数同单元构成，但根片为 PC1，后续为 PC2、PC3 等。保留用户已有连接位及 sheetPoint，不生成自选坐标。连接位与销钉仅作示意，未自动开孔。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

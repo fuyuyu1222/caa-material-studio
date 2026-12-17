@@ -4,7 +4,7 @@ import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { BufferGeometry, DoubleSide, Float32BufferAttribute, Quaternion, Vector3 } from 'three';
 import { portBasis } from '../engine/origamiModular';
 import { hingeEdgeKey } from '../engine/unitModel';
-import type { UnitModelAssemblyInfo, UnitModelConfig, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor } from '../types/design';
+import type { UnitModelAssemblyInfo, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor } from '../types/design';
 import type { UnitModelTools } from './UnitModelStage';
 
 const cobalt = '#2546F0', emerald = '#10B981', orange = '#F97316';
@@ -100,8 +100,8 @@ function HingeAxisLinks({ joints, radius, hover, selectedId, events }: {
   })}</>;
 }
 
-export function UnitModelOverlay({ assembly, config, tools, extent }: {
-  assembly: UnitModelAssemblyInfo; config: UnitModelConfig; tools: UnitModelTools; extent: number;
+export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
+  assembly: UnitModelAssemblyInfo; targetSizeMm: number; tools: UnitModelTools; extent: number;
 }) {
   const [hover, setHover] = useState('');
   const canvas = useThree(state => state.gl.domElement);
@@ -110,7 +110,7 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
   const twoPoint = snap && tools.snapLinkMode === 'twoPoint';
   const pending = twoPoint ? tools.pendingParentPort : null;
   const picking = single && tools.pickSurface;
-  const radius = Math.min(config.targetSizeMm * .055, Math.max(config.targetSizeMm * .022, extent * .014));
+  const radius = Math.min(targetSizeMm * .055, Math.max(targetSizeMm * .022, extent * .014));
   useCursor(picking || !!hover, picking ? 'crosshair' : 'pointer', 'auto', canvas);
 
   // Shared pins coincide exactly. Inset just their handles toward each unit
@@ -174,11 +174,11 @@ export function UnitModelOverlay({ assembly, config, tools, extent }: {
     return <group key={key} position={p.position} {...events(key, action)}>
       {face && p.faceOutline && <FacePatch anchor={p} color={color} opacity={opacity * alpha}/>}
       <group position={handleOffsets.get(p)} quaternion={align(p.normal)}>
-        {face && p.isCustom && <mesh position-z={.35} scale={radius * 1.65} renderOrder={5}>
+        {face && !p.faceOutline && <mesh position-z={.35} scale={radius * 1.65} renderOrder={5}>
           <circleGeometry args={[1, 32]}/>
           <meshBasicMaterial color={color} transparent opacity={snap ? .25 * alpha : .55} side={DoubleSide} depthWrite={false} toneMapped={false}/>
         </mesh>}
-        {(snap || (face && p.isCustom)) && <mesh position-z={.35} scale={radius * (first || hot ? 1.9 : 1.65)} renderOrder={6}>
+        {(snap || (face && !p.faceOutline)) && <mesh position-z={.35} scale={radius * (first || hot ? 1.9 : 1.65)} renderOrder={6}>
           <torusGeometry args={[1, .075, 8, 32]}/>
           <meshBasicMaterial color={color} toneMapped={false} transparent opacity={alpha} depthWrite={false} depthTest={!snap}/>
         </mesh>}

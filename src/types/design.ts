@@ -35,6 +35,8 @@ export interface UnitModelPortDef {
   customPosition?: [number, number, number];
   customNormal?: [number, number, number];
   customTangent?: [number, number, number];
+  /** Flat X/Y relative to sheet diameter, and lift coordinate to distinguish slit lips. */
+  sheetPoint?: [number, number, number];
 }
 
 export interface UnitModelSnappedUnit {
@@ -86,6 +88,7 @@ export interface UnitModelJoint3D {
 }
 
 export interface UnitModelAssemblyInfo {
+  rootId: string;
   mode: UnitModelAssemblyMode;
   connectLayout: UnitModelConnectLayout;
   connectorKind: UnitModelConnectorKind;
@@ -104,12 +107,7 @@ export interface UnitModelAssemblyInfo {
   warning?: string;
 }
 
-export interface UnitModelConfig {
-  sourceMode: UnitModelSourceMode;
-  preset: UnitModelPreset;
-  customMesh?: ImportedUnitMesh3D;
-  targetSizeMm: number;
-  orientation: UnitModelOrientation;
+export interface UnitConnectionConfig {
   assemblyMode: UnitModelAssemblyMode;
   connectLayout: UnitModelConnectLayout;
   hingeMode?: UnitModelHingeMode;
@@ -119,15 +117,23 @@ export interface UnitModelConfig {
   hingeColSide?: 1 | -1;
   connectorKind: UnitModelConnectorKind;
   connectionPorts: UnitModelPortDef[];
-  surfaceCols: number;
-  surfaceRows: number;
-  surfaceUnitScale: number;
   gridRows: number;
   gridCols: number;
   chainCount: number;
   pivotMotionDeg: number;
   snappedUnits: UnitModelSnappedUnit[];
   showPins?: boolean;
+}
+
+export interface UnitModelConfig extends UnitConnectionConfig {
+  sourceMode: UnitModelSourceMode;
+  preset: UnitModelPreset;
+  customMesh?: ImportedUnitMesh3D;
+  targetSizeMm: number;
+  orientation: UnitModelOrientation;
+  surfaceCols: number;
+  surfaceRows: number;
+  surfaceUnitScale: number;
 }
 
 export type PullCutSourceMode = 'preset' | 'custom';
@@ -147,7 +153,8 @@ export interface ImportedPullCut2D {
   ringEstimate?: number;
 }
 
-export interface PullCutConfig {
+export interface PullCutConfig extends UnitConnectionConfig {
+  assemblyMode: 'single' | 'connect';
   sourceMode: PullCutSourceMode;
   pattern: PullCutPattern;
   polygonSides: number;
@@ -743,6 +750,7 @@ export interface ModuleTierSummary {
 
 export interface PipelineOutput {
   unitModelAssembly?: UnitModelAssemblyInfo;
+  pullCutAssembly?: UnitModelAssemblyInfo;
   origamiAssembly?: OrigamiAssemblyInfo;
   origamiCreases3D?: OrigamiCrease3D[];
   origamiSheetWidth?: number;

@@ -410,6 +410,10 @@ function recipe(
       ...overrides?.unitModel,
     },
     pullCut: {
+      assemblyMode: 'single', connectLayout: 'staggeredGrid', connectorKind: 'point',
+      hingeMode: 'curve', hingePairIndex: 0, hingeCols: 1, hingeColAngleDeg: 0, hingeColSide: 1,
+      connectionPorts: [], gridRows: 2, gridCols: 3, chainCount: 6, pivotMotionDeg: 45,
+      snappedUnits: [], showPins: false,
       sourceMode: 'preset', pattern: 'concentricCircle', polygonSides: 6, sheetDiameter: 200,
       ringCount: 10, bridgesPerRing: 8, bridgeRatio: .08, innerHoleRatio: .1,
       pullProgress: .78, pullHeight: 130, profileShape: 'dome', twistDeg: 0,
@@ -450,6 +454,9 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('同心圆拉花 · 牛皮卡纸', 'torus', 'pullCut', 'cardboard', { thickness: .7 }),
   recipe('螺旋拉花 · 聚丙烯灯罩', 'torus', 'pullCut', 'polypropylene', {
     thickness: .8, pullCut: { pattern: 'spiralCut', sheetDiameter: 220, pullHeight: 150, profileShape: 'lantern' },
+  }),
+  recipe('拉花组合 · 六片辐射环', 'torus', 'pullCut', 'cardboard', {
+    thickness: .7, pullCut: { assemblyMode: 'connect', connectLayout: 'ring', chainCount: 6, pivotMotionDeg: 0 },
   }),
   recipe('铰接弯板 · 可动金属壳', 'torus', 'kerfBend', 'aluminum', {
     thickness: 1, kerfPattern:'cross', kerfSheetShape:'rounded', kerfWidth:160, kerfHeight:110,

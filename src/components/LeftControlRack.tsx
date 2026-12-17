@@ -26,6 +26,7 @@ import { triggerDownload } from '../exporters/xrExport';
 import { checkKerfVectorImport, checkOrigamiImport, checkPullCutImport, checkUnitModelImport, emitImportReport } from '../engine/importCheck';
 import type { ImportedPullCut2D, PullCutConfig, Point2D } from '../types/design';
 import { preparePullCutImport } from '../engine/pullCut';
+import { suggestPullCutPorts } from '../engine/pullCutPorts';
 import { generatePullCutTemplateSVG, parsePullCutFile } from '../engine/pullCutImport';
 import { parseVectorFile } from '../engine/vectorImport';
 import { getAllowedSelfLockJoinModes, isOrigamiPattern, resolveOrigamiHingeMode, resolveSelfLockJoinMode, type KerfBendZone, type ModuleType, type SurfaceType } from '../types/design';
@@ -527,7 +528,10 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
   </>;
 }
 
-function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'|'onPatchState'>) {
+function PullCutControls(props: UnitControlProps) {
+  const {state,onPatchState,output,unitTools:t} = props;
+  const assembly = output.pullCutAssembly;
+  const connected = assembly?.mode === 'connect';
   const c=state.pullCut, file=useRef<HTMLInputElement>(null);
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(false);
@@ -561,7 +565,20 @@ function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'
   const drawing=c.customPattern, grid=c.pattern==='linearGrid', spiral=c.pattern==='spiralCut';
   const w=drawing?.origWidth ?? 0, h=drawing?.origHeight ?? 0, r=Math.max(w,h)/2;
   const points=(path:Point2D[]) => path.map(p => p.x+','+p.y).join(' ');
-  return <div className="space-y-2">
+  return <div className="space-y-2 text-[11px]">
+    <UnitModelStage composed={connected} tools={t}/>
+    {connected ? <>
+      <div className="flex items-center gap-1 rounded border border-swiss-line bg-white p-2">
+        <strong className="min-w-0 truncate" title={assembly.sourceLabel}>{assembly.sourceLabel}</strong>
+        <span className="shrink-0">· {assembly.unitCount} 片 · {t.root.length} 个连接{c.connectorKind==='point'?'点':'面'}</span>
+        <button className="ml-auto shrink-0 font-semibold text-swiss-cobalt" onClick={() => t.stage(false)}>修改单片</button>
+      </div>
+      {t.root.length > t.ports.length && <p className="text-[10px] text-swiss-muted">已按布局自动选取外缘连接位，可回到「单片与连接」自选。</p>}
+      <ConnectionControls {...props}/>
+      <p className="rounded border border-amber-200 bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-950">
+        切割图按 {assembly.unitCount} 片排料，保留原切缝。连接位和销钉仅作示意，未自动开孔。请先试装两片，检查转动时是否干涉。
+      </p>
+    </> : <>
     <div className="grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1">
       {(['preset','custom'] as const).map(mode => <button type="button" key={mode} disabled={loading}
         aria-pressed={c.sourceMode===mode} className={'rounded py-1.5 text-[11px] font-semibold '+(c.sourceMode===mode?'bg-swiss-cobalt text-white':'hover:bg-swiss-subtle')}
@@ -630,6 +647,9 @@ function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'
         </ul>
       </details>
     </>}
+    <UnitPortEditor {...props} loading={loading}/>
+    {assembly?.warning && <p className="text-amber-800">{assembly.warning}</p>}
+    </>}
     <div className="border-t border-swiss-line pt-2">
       <h3 className="mb-1 text-xs font-bold">3D 拉展成形</h3>
       {percent('pullProgress','拉展进度',0,100)}
@@ -650,6 +670,7 @@ function PullCutControls({state,onPatchState}: Pick<LeftControlRackProps,'state'
       <Slider label="板材厚度" value={state.material.thickness} min={.3} max={5} step={.1} unit=" mm"
         change={thickness => onPatchState({material:{thickness}})}/>
     </div>
+    {!connected && <button className={unitAction} disabled={loading} onClick={() => t.stage(true)}>进入 ② 自由连接组合 →</button>}
   </div>;
 }
 
@@ -1303,28 +1324,23 @@ const unitBox = 'space-y-1.5 rounded-md border border-swiss-line bg-white p-2';
 const unitAction = 'flex w-full items-center justify-center gap-1.5 rounded bg-swiss-cobalt p-2 text-[11px] font-semibold text-white hover:bg-swiss-cobaltHover disabled:opacity-50';
 const portStyle = 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:border-emerald-600';
 
-function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
+function UnitEditor(props: UnitControlProps) {
+  const { state, output, unitTools: t, onPatchState } = props;
   const u = state.unitModel, a = output.unitModelAssembly;
   const file = useRef<HTMLInputElement>(null);
   const importing = useRef<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [candidateId, setCandidateId] = useState('');
   const custom = u.sourceMode === 'custom' ? u.customMesh : undefined;
-  const kind = u.connectorKind;
-  const available = (a?.candidates ?? []).filter(p => p.kind === kind && !p.selected);
-  const candidate = available.find(p => p.portId === candidateId) ?? available[0];
-  const full = t.ports.length >= 8;
   useEffect(() => () => { importing.current = null; }, []);
 
   function replaceSource(patch: Partial<UnitModelConfig>) {
     setError('');
-    setCandidateId('');
     t.setPickSurface(false);
     t.setChildPort('');
     t.setSnapLinkMode('single');
     t.select('');
-    t.update({ ...patch, connectionPorts: [], snappedUnits: [] });
+    onPatchState({unitModel:{ ...patch, connectionPorts: [], snappedUnits: [] }});
   }
   async function load(source: File): Promise<void> {
     let buffer = new ArrayBuffer(0);
@@ -1345,17 +1361,6 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
       if (importing.current === source) setLoading(false);
     }
   }
-  function recommend(connectorKind: UnitModelConfig['connectorKind']) {
-    const connectionPorts = suggestDefaultUnitPorts(a?.candidates ?? [], connectorKind,
-      u.connectLayout === 'hingeStrip' || t.snapLinkMode === 'twoPoint' ? 'hingeStrip' : 'single');
-    setCandidateId('');
-    t.setPickSurface(false);
-    t.setChildPort('');
-    t.setSnapLinkMode('single');
-    t.select('');
-    t.update({ connectorKind, connectionPorts, snappedUnits: [] });
-  }
-
   return <>
     <fieldset className={unitBox} disabled={loading}>
       <legend className="px-1 font-semibold">三维单元体来源</legend>
@@ -1380,7 +1385,7 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
             onClick={() => !active && replaceSource({ sourceMode: 'preset', preset: p.id, orientation: 'orig' })}>{p.nameZh}</button>;
         })}
       </div>
-      <Slider label="单元尺寸" value={u.targetSizeMm} min={25} max={220} step={5} unit=" mm" change={targetSizeMm => t.update({ targetSizeMm })}/>
+      <Slider label="单元尺寸" value={u.targetSizeMm} min={25} max={220} step={5} unit=" mm" change={targetSizeMm => onPatchState({unitModel:{ targetSizeMm }})}/>
       <p className="font-semibold text-swiss-muted">朝向修正</p>
       <div className="grid grid-cols-3 gap-1">
         {([['orig', '原始'], ['zToY', 'Z→Y 躺平'], ['xToY', 'X→Y 翻正']] as const).map(([orientation, label]) =>
@@ -1395,6 +1400,33 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
       </details>
       {a?.warning && <p className="text-amber-800">{a.warning}</p>}
     </fieldset>
+    <UnitPortEditor {...props} loading={loading}/>
+    <button className={unitAction} disabled={loading} onClick={() => t.stage(true)}>进入 ② 构成与组合 →</button>
+  </>;
+}
+
+function UnitPortEditor({state,output,unitTools:t,loading=false}: UnitControlProps & {loading?: boolean}) {
+  const u = t.pullCut ? state.pullCut : state.unitModel;
+  const a = output.pullCutAssembly ?? output.unitModelAssembly;
+  const [candidateId, setCandidateId] = useState('');
+  const kind = u.connectorKind;
+  const available = (a?.candidates ?? []).filter(p => p.kind === kind && !p.selected);
+  const candidate = available.find(p => p.portId === candidateId) ?? available[0];
+  const full = t.ports.length >= 8;
+  function recommend(connectorKind: UnitModelConfig['connectorKind']) {
+    const connectionPorts = t.pullCut
+      ? suggestPullCutPorts({...state.pullCut,connectorKind},t.snapLinkMode === 'twoPoint' ? 'hingeStrip' : u.connectLayout)
+      : suggestDefaultUnitPorts(a?.candidates ?? [], connectorKind,
+      u.connectLayout === 'hingeStrip' || t.snapLinkMode === 'twoPoint' ? 'hingeStrip' : 'single');
+    setCandidateId('');
+    t.setPickSurface(false);
+    t.setChildPort('');
+    t.setSnapLinkMode('single');
+    t.select('');
+    t.update({ connectorKind, connectionPorts, snappedUnits: [] });
+  }
+
+  return (
     <fieldset className={unitBox} disabled={loading}>
       <legend className="px-1 font-semibold">连接面 / 连接点设置</legend>
       <div className="grid grid-cols-2 gap-1">
@@ -1429,8 +1461,7 @@ function UnitEditor({ state, output, unitTools: t }: UnitControlProps) {
       </p>
       {u.snappedUnits.length > 0 && <p className="text-[10px] text-amber-800">切换类型、自动推荐或清空会重置已有搭接。</p>}
     </fieldset>
-    <button className={unitAction} disabled={loading} onClick={() => t.stage(true)}>进入 ② 构成与组合 →</button>
-  </>;
+  );
 }
 
 function ColumnSide({ side, change }: { side: 1 | -1; change: (side: 1 | -1) => void }) {
@@ -1442,7 +1473,7 @@ function ColumnSide({ side, change }: { side: 1 | -1; change: (side: 1 | -1) => 
 }
 
 function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
-  const u = state.unitModel, units = u.snappedUnits;
+  const u = t.pullCut ? state.pullCut : state.unitModel, units = u.snappedUnits;
   const active = units.find(item => item.id === t.selectedId);
   const groupId = active?.colGroup ?? t.columnGroups[t.columnGroups.length - 1];
   const groupUnit = groupId && units.find(item => item.colGroup === groupId);
@@ -1465,7 +1496,7 @@ function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
       <span>已选第 1 点：{pending.unitId} · {pending.portId}（请点同件第 2 点）</span>
       <button className="ml-auto shrink-0 font-semibold underline" onClick={() => t.setPendingParentPort(null)}>取消</button>
     </div> : <p className="font-semibold">
-      {twoPoint ? '依次点同件两个橙色点，点蓝轴调角' : '点击橙色端口挂接，点蓝环调角'} · {output.unitModelAssembly?.unitCount}/{SNAP_UNIT_LIMIT}
+      {twoPoint ? '依次点同件两个橙色点，点蓝轴调角' : '点击橙色端口挂接，点蓝环调角'} · {(output.pullCutAssembly ?? output.unitModelAssembly)?.unitCount}/{SNAP_UNIT_LIMIT}
     </p>}
     <div className="grid grid-cols-[1.35fr_1.25fr_1fr] gap-1">
       <button className={pill + selected + ' disabled:opacity-40'} disabled={!t.canAttach}
@@ -1515,14 +1546,79 @@ function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
   </div>;
 }
 
-function UnitModelControls(props: UnitControlProps) {
-  const { state, output, unitTools: t, onPatchState } = props;
-  const u = state.unitModel, a = output.unitModelAssembly;
-  const single = u.assemblyMode === 'single', surface = u.assemblyMode === 'surface';
+function ConnectionControls(props: UnitControlProps) {
+  const {state,output,unitTools:t} = props;
+  const u = t.pullCut ? state.pullCut : state.unitModel;
+  const a = output.pullCutAssembly ?? output.unitModelAssembly;
+  const face = u.connectorKind === 'face';
   const layout = u.connectLayout;
   const strip = layout === 'hingeStrip', motionLimit = strip ? 120 : 65;
   const hingeCols = u.hingeCols ?? 1;
   const motion = a?.pivotMotionDeg ?? u.pivotMotionDeg;
+  return <>
+    <div className="grid grid-cols-2 gap-1.5">
+      {UNIT_MODEL_CONNECT_LAYOUTS.map(p => <button key={p.id} aria-pressed={layout === p.id}
+        className={pill + 'py-2 text-left ' + (p.id === 'snap' ? 'col-span-2 ' : '') + (layout === p.id ? selected : idle)}
+        onClick={() => t.update({ connectLayout: p.id, ...(p.id === 'hingeStrip' && face && { connectorKind: 'point' }) })}>
+        <strong className="block text-[11px]">{p.nameZh}</strong>
+        <span className="opacity-75">{p.noteZh}</span>
+      </button>)}
+    </div>
+    <div className="space-y-1 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
+      <Slider label="自由转动角" value={motion} min={-motionLimit} max={motionLimit} step={1} unit="°"
+        change={pivotMotionDeg => t.update({ pivotMotionDeg })}/>
+      <div className="grid grid-cols-4 gap-1">
+        {(strip ? [-60, 0, 30, 60] : [-35, 0, 25, 45]).map(deg => <button key={deg} className={pill + (motion === deg ? selected : idle)}
+          onClick={() => t.update({ pivotMotionDeg: deg })}>{deg > 0 ? '+' : ''}{deg}°</button>)}
+      </div>
+      <button aria-pressed={t.playing} className={unitAction} onClick={() => t.setPlaying(!t.playing)}>
+        {t.playing ? '⏸ 暂停转动' : '▶ 自动转动演示'}
+      </button>
+      <Toggle label="显示连接销钉" value={u.showPins ?? true} change={showPins => t.update({ showPins })}/>
+      {a?.warning && <p className="text-amber-800">{a.warning}</p>}
+    </div>
+    {strip ? <div className={unitBox}>
+      <p className="font-semibold">延伸姿态</p>
+      <div className="grid grid-cols-2 gap-1">
+        {([['curve', '同向弯卷'], ['zigzag', '交替折扇']] as const).map(([hingeMode, label]) => {
+          const active = (u.hingeMode ?? 'curve') === hingeMode;
+          return <button key={hingeMode} aria-pressed={active} className={pill + (active ? selected : idle)}
+            onClick={() => t.update({ hingeMode })}>{label}</button>;
+        })}
+      </div>
+      <Slider label="单元数量" value={u.chainCount} min={2} max={12} step={1} change={chainCount => t.update({ chainCount })}/>
+      {a?.hingePairLabels && a.hingePairLabels.length > 1 && <>
+        <p className="font-semibold">铰接点对</p>
+        <div className="grid grid-cols-2 gap-1">
+          {a.hingePairLabels.map((label, hingePairIndex) => {
+            const active = (a.activeHingePairIndex ?? u.hingePairIndex ?? 0) === hingePairIndex;
+            return <button key={label} aria-pressed={active} className={pill + (active ? selected : idle)}
+              onClick={() => t.update({ hingePairIndex })}>{label}</button>;
+          })}
+        </div>
+      </>}
+      <div className="space-y-1 border-t border-swiss-line pt-1.5">
+        <Slider label="整列复制（列数）" value={hingeCols} min={1} max={6} step={1} change={hingeCols => t.update({ hingeCols })}/>
+        <button className={unitAction} disabled={hingeCols >= 6} onClick={() => t.update({ hingeCols: hingeCols + 1 })}>+ 复制一列</button>
+        {hingeCols > 1 && <>
+          <Slider label="列间侧向转角" value={u.hingeColAngleDeg ?? 0} min={-120} max={120} step={1} unit="°"
+            change={hingeColAngleDeg => t.update({ hingeColAngleDeg })}/>
+          <p className="font-semibold">同侧复制方向</p>
+          <ColumnSide side={u.hingeColSide ?? 1} change={hingeColSide => t.update({ hingeColSide })}/>
+        </>}
+      </div>
+    </div> : layout === 'snap' ? <UnitSnapControls {...props}/> : layout === 'staggeredGrid' ? <div>
+      <Slider label="排数" value={u.gridRows} min={2} max={4} step={1} change={gridRows => t.update({ gridRows })}/>
+      <Slider label="列数" value={u.gridCols} min={2} max={4} step={1} change={gridCols => t.update({ gridCols })}/>
+    </div> : <Slider label="单元数量" value={u.chainCount} min={layout === 'ring' ? 3 : 2} max={12} step={1}
+      change={chainCount => t.update({ chainCount })}/>}
+  </>;
+}
+
+function UnitModelControls(props: UnitControlProps) {
+  const { state, output, unitTools: t, onPatchState } = props;
+  const u = state.unitModel, a = output.unitModelAssembly;
+  const single = u.assemblyMode === 'single', surface = u.assemblyMode === 'surface';
   const face = u.connectorKind === 'face';
   const source = a?.sourceLabel ?? unitModeName({ ...u, assemblyMode: 'single' }, state.surface.type);
   return <div className="space-y-2.5 text-[11px]">
@@ -1552,69 +1648,12 @@ function UnitModelControls(props: UnitControlProps) {
             {unitSurfaceNames[p.type]}
           </button>)}
         </div>
-        <Slider label="U 向排数" value={u.surfaceCols} min={3} max={12} step={1} change={surfaceCols => t.update({ surfaceCols })}/>
-        <Slider label="V 向排数" value={u.surfaceRows} min={2} max={8} step={1} change={surfaceRows => t.update({ surfaceRows })}/>
-        <Slider label="单元尺度" value={u.surfaceUnitScale} min={.65} max={1.35} step={.01} change={surfaceUnitScale => t.update({ surfaceUnitScale })}/>
+        <Slider label="U 向排数" value={u.surfaceCols} min={3} max={12} step={1} change={surfaceCols => onPatchState({unitModel:{ surfaceCols }})}/>
+        <Slider label="V 向排数" value={u.surfaceRows} min={2} max={8} step={1} change={surfaceRows => onPatchState({unitModel:{ surfaceRows }})}/>
+        <Slider label="单元尺度" value={u.surfaceUnitScale} min={.65} max={1.35} step={.01} change={surfaceUnitScale => onPatchState({unitModel:{ surfaceUnitScale }})}/>
         <p className="text-[10px] leading-relaxed text-swiss-muted">以 90 mm 单元适配曲面间距，尺寸与尺度共同控制疏密。可在下方步骤 2 调形，或在 3D 视口拖动蓝色控制点。</p>
         {a?.warning && <p className="text-amber-800">{a.warning}</p>}
-      </div> : <>
-        <div className="grid grid-cols-2 gap-1.5">
-          {UNIT_MODEL_CONNECT_LAYOUTS.map(p => <button key={p.id} aria-pressed={layout === p.id}
-            className={pill + 'py-2 text-left ' + (p.id === 'snap' ? 'col-span-2 ' : '') + (layout === p.id ? selected : idle)}
-            onClick={() => t.update({ connectLayout: p.id, ...(p.id === 'hingeStrip' && face && { connectorKind: 'point' }) })}>
-            <strong className="block text-[11px]">{p.nameZh}</strong>
-            <span className="opacity-75">{p.noteZh}</span>
-          </button>)}
-        </div>
-        <div className="space-y-1 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
-          <Slider label="自由转动角" value={motion} min={-motionLimit} max={motionLimit} step={1} unit="°"
-            change={pivotMotionDeg => t.update({ pivotMotionDeg })}/>
-          <div className="grid grid-cols-4 gap-1">
-            {(strip ? [-60, 0, 30, 60] : [-35, 0, 25, 45]).map(deg => <button key={deg} className={pill + (motion === deg ? selected : idle)}
-              onClick={() => t.update({ pivotMotionDeg: deg })}>{deg > 0 ? '+' : ''}{deg}°</button>)}
-          </div>
-          <button aria-pressed={t.playing} className={unitAction} onClick={() => t.setPlaying(!t.playing)}>
-            {t.playing ? '⏸ 暂停转动' : '▶ 自动转动演示'}
-          </button>
-          <Toggle label="显示连接销钉" value={u.showPins ?? true} change={showPins => t.update({ showPins })}/>
-          {a?.warning && <p className="text-amber-800">{a.warning}</p>}
-        </div>
-        {strip ? <div className={unitBox}>
-          <p className="font-semibold">延伸姿态</p>
-          <div className="grid grid-cols-2 gap-1">
-            {([['curve', '同向弯卷'], ['zigzag', '交替折扇']] as const).map(([hingeMode, label]) => {
-              const active = (u.hingeMode ?? 'curve') === hingeMode;
-              return <button key={hingeMode} aria-pressed={active} className={pill + (active ? selected : idle)}
-                onClick={() => t.update({ hingeMode })}>{label}</button>;
-            })}
-          </div>
-          <Slider label="单元数量" value={u.chainCount} min={2} max={12} step={1} change={chainCount => t.update({ chainCount })}/>
-          {a?.hingePairLabels && a.hingePairLabels.length > 1 && <>
-            <p className="font-semibold">铰接点对</p>
-            <div className="grid grid-cols-2 gap-1">
-              {a.hingePairLabels.map((label, hingePairIndex) => {
-                const active = (a.activeHingePairIndex ?? u.hingePairIndex ?? 0) === hingePairIndex;
-                return <button key={label} aria-pressed={active} className={pill + (active ? selected : idle)}
-                  onClick={() => t.update({ hingePairIndex })}>{label}</button>;
-              })}
-            </div>
-          </>}
-          <div className="space-y-1 border-t border-swiss-line pt-1.5">
-            <Slider label="整列复制（列数）" value={hingeCols} min={1} max={6} step={1} change={hingeCols => t.update({ hingeCols })}/>
-            <button className={unitAction} disabled={hingeCols >= 6} onClick={() => t.update({ hingeCols: hingeCols + 1 })}>+ 复制一列</button>
-            {hingeCols > 1 && <>
-              <Slider label="列间侧向转角" value={u.hingeColAngleDeg ?? 0} min={-120} max={120} step={1} unit="°"
-                change={hingeColAngleDeg => t.update({ hingeColAngleDeg })}/>
-              <p className="font-semibold">同侧复制方向</p>
-              <ColumnSide side={u.hingeColSide ?? 1} change={hingeColSide => t.update({ hingeColSide })}/>
-            </>}
-          </div>
-        </div> : layout === 'snap' ? <UnitSnapControls {...props}/> : layout === 'staggeredGrid' ? <div>
-          <Slider label="排数" value={u.gridRows} min={2} max={4} step={1} change={gridRows => t.update({ gridRows })}/>
-          <Slider label="列数" value={u.gridCols} min={2} max={4} step={1} change={gridCols => t.update({ gridCols })}/>
-        </div> : <Slider label="单元数量" value={u.chainCount} min={layout === 'ring' ? 3 : 2} max={12} step={1}
-          change={chainCount => t.update({ chainCount })}/>}
-      </>}
+      </div> : <ConnectionControls {...props}/>}
       <div className="space-y-1 rounded border border-amber-200 bg-amber-50/70 p-2 text-[10px] leading-relaxed text-amber-950">
         <strong className="block text-[11px]">制造与导出</strong>
         <p>在顶部导出 <b>GLB</b> 装配模型，用 Rhino 或 Blender 核对尺寸、实体闭合与间隙后再做 3D 打印。导出 <b>XR JSON</b> 可用于 Phase 2 AR 辅助组装。</p>
@@ -1668,7 +1707,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
 
       {module === 'unitModel' && <UnitModelControls {...props}/>}
       {module === 'origami' && <OrigamiControls {...props} />}
-      {module === 'pullCut' && <PullCutControls state={state} onPatchState={onPatchState}/>}
+      {module === 'pullCut' && <PullCutControls {...props}/>}
       {module === 'kerfBend' && <KerfBendControls {...props}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}

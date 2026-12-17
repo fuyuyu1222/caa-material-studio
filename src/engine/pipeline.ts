@@ -98,8 +98,14 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
       const id = partIds[0];
       if (model.mode === 'surface') return {step,partIds,title:'曲面单元 · 第 '+step+' 排',
         description:'从 '+id+' 开始按编号定位本排 '+partIds.length+' 件，核对方向、相邻端口间隙和曲面接缝。'};
-      const links = model.joints.filter(j => j.unitB === id && j.unitB !== 'M1');
-      if (step === model.unitCount && model.connectLayout === 'ring') links.push(...model.joints.filter(j => j.unitB === 'M1'));
+      const links = model.joints.filter(j => j.unitB === id && j.unitB !== model.rootId);
+      if (step === model.unitCount && model.connectLayout === 'ring') links.push(...model.joints.filter(j => j.unitB === model.rootId));
+      if (state.module === 'pullCut') {
+        return {step,partIds,title:step === 1 ? '切割、拉展与定位 '+id : '连接拉花片 '+id,
+          description:step === 1 ? '按图切出 '+model.unitCount+' 片拉花，保留连接桥。逐片拉展并定位 '+id+'，核对连接位置。' :
+            '对齐 '+links.map(j => j.unitA+' '+j.portA+' ↔ '+j.unitB+' '+j.portB).join('、')+
+            '，检查片材干涉与连接桥受力后再固定。'};
+      }
       return {step,partIds,title:step === 1 ? '定位单元 M1' : '连接单元 '+id,
         description:step === 1 ? '按三维模型制作「'+model.sourceLabel+'」，确认底面方向和连接位置。二维图仅作定位参考。' :
           '对齐 '+links.map(j => j.unitA+' '+j.portA+' ↔ '+j.unitB+' '+j.portB).join('、')+
@@ -321,7 +327,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'unitModelAssembly' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfAssembly' | 'kerfPhysics' | 'interlockingGrid'>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'unitModelAssembly' | 'pullCutAssembly' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfAssembly' | 'kerfPhysics' | 'interlockingGrid'>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
@@ -371,9 +377,10 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   const stability = evaluateStability(generated.parts3D, fabricationState, selfLockJointFit, generated.kerfPhysics);
   if (kerf?.warning) stability.craftWarnings.unshift(kerf.warning);
   if (compactSheets) stability.craftWarnings.unshift('此阵列的齿榫折板超过 240 件，已按每个单元一张压痕展开图排版。请先用适合刻痕折叠的材料试切一个单元。');
-  const model = generated.unitModelAssembly;
+  const model = generated.unitModelAssembly ?? generated.pullCutAssembly;
   if (model?.warning) stability.craftWarnings.unshift(model.warning);
-  const assemblySteps = buildAssemblySteps(state, generated.parts3D, kerf, model);
+  const assemblySteps = buildAssemblySteps(state, generated.parts3D, kerf,
+    generated.pullCutAssembly?.mode === 'single' ? undefined : model);
   const pattern = state.module === 'origami' && state.origami.sourceMode === 'custom' && state.origami.customPattern;
   if (pattern) {
     for (const step of assemblySteps) {
@@ -401,7 +408,8 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   return {
     baseSurfaceGeometry,
     ...(assembly && {origamiAssembly:assembly}),
-    ...(model && {unitModelAssembly:model}),
+    ...(generated.unitModelAssembly && {unitModelAssembly:generated.unitModelAssembly}),
+    ...(generated.pullCutAssembly && {pullCutAssembly:generated.pullCutAssembly}),
     ...(generated.origamiSheetWidth !== undefined && { origamiSheetWidth:generated.origamiSheetWidth }),
     ...(generated.origamiCreases3D && { origamiCreases3D: generated.origamiCreases3D }),
     ...(kerf && {kerfAssembly:kerf}),

@@ -110,6 +110,7 @@ function craftWarnings(
       : '先用同批边料测试激光功率。按 3D 橙色山折在正面浅刻，绿色谷折翻面定位后浅刻，也可用虚线减弱折线。');
   } else if (module === 'pullCut') {
     warnings.unshift('先用薄牛皮卡纸、PP 或薄木皮试样。预览不计算断裂与回弹，提拉后可能需要支架定形。');
+    if (sheetCount>1) warnings.unshift('连接位与销钉仅作定位示意，图纸未增加安装孔。先试装两片，确认转动时不干涉，再确定固定方式。');
     if (bridgeMm !== undefined && bridgeMm < Math.max(.8,2*material.thickness)) {
       warnings.unshift(`最近的切缝端点相距约 ${bridgeMm.toFixed(2)} mm。建议先按两倍板厚留桥并考虑切缝损耗，试切后检查桥端。`);
     }
@@ -159,7 +160,16 @@ export function evaluateStability(
   const sheets = parts3D.filter(part => part.group !== 'RIVET');
   const bounds = new Box3(), vertex = new Vector3(), moment = new Vector3();
   let sheetArea = 0;
-  for (const { geometry } of sheets) {
+  for (const { geometry, centroid } of sheets) {
+    // Each pull-cut copy has the same deformation. Its centroid has already
+    // followed the rigid assembly transform and floor translation.
+    const stock = geometry.userData.flatAreaMm2;
+    if (state.module === 'pullCut' && geometry.boundingBox && Number.isFinite(stock) && stock > 0) {
+      bounds.union(geometry.boundingBox);
+      sheetArea += stock;
+      moment.addScaledVector(vertex.fromArray(centroid), stock);
+      continue;
+    }
     const pos = geometry.getAttribute('position');
     if (!pos) continue;
     for (let i = 0; i < pos.count; i++) {
@@ -176,14 +186,15 @@ export function evaluateStability(
   }
   const size = bounds.getSize(new Vector3());
   const center = sheetArea ? moment.divideScalar(sheetArea) : moment;
-  // A lifted sheet retains its flat stock mass. Count only actual near-rim contacts.
-  if (state.module === 'pullCut') sheetArea = sheets[0]?.geometry.userData.flatAreaMm2 ?? sheetArea;
   const threshold = state.module === 'pullCut' ? .5 : Math.max(8, size.y * 0.05);
   const contacts: Point2D[] = [];
   for (const { geometry } of sheets) {
     const pos = geometry.getAttribute('position');
     if (!pos) continue;
-    for (let i = 0; i < pos.count; i++) {
+    // Side walls duplicate the vertices of the two sheet skins.
+    const skinVertices = state.module === 'pullCut' && geometry.userData.sheetTopology?.skinVertices;
+    const count = skinVertices ? 2 * skinVertices : pos.count;
+    for (let i = 0; i < count; i++) {
       const y = pos.getY(i);
       if (!Number.isFinite(y) || y > threshold) continue;
       const x = pos.getX(i), z = pos.getZ(i);

@@ -458,7 +458,10 @@ export function encodePhase2ShareUrl(
   targetMode?: 'pico' | 'rokid' | 'camera',
 ): string {
   const base = (originUrl ?? `${window.location.origin}${window.location.pathname}`).split('#')[0].split('?')[0];
-  const diff = computeMinimalDiff(DEFAULT_DESIGN_STATE, state);
+  const diff = computeMinimalDiff(DEFAULT_DESIGN_STATE, state) as DeepPartial<DesignState> | undefined;
+  // A layout change normally sets a suggested angle. Shared designs must
+  // preserve even an explicit angle equal to the original grid default.
+  if (diff?.pullCut?.connectLayout) diff.pullCut.pivotMotionDeg = state.pullCut.pivotMotionDeg;
   const params = new URLSearchParams();
   params.set('phase', '2');
   if (targetMode) params.set('mode', targetMode);
