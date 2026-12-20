@@ -10,11 +10,11 @@ import { OrigamiAssemblyOverlay } from './OrigamiAssemblyOverlay';
 import { MetalFoldOverlay } from './MetalFoldOverlay';
 import { OrigamiModeSwitch } from './OrigamiModeSwitch';
 import { hardwareMaterial } from '../data/hardwareMaterial';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
 import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
-import { Box3, type Camera, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
+import { Box3, BufferAttribute, type Camera, Color, DoubleSide, Group, MathUtils, Mesh, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
 import { pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS } from '../data/presets';
 import type {
@@ -39,7 +39,7 @@ const gripCursor = 'url("data:image/svg+xml,' + encodeURIComponent(
   '<path d="M11.5 7v9 M7 11.5h9" stroke="#2546F0" stroke-width="2"/></svg>') + '") 11 11, crosshair';
 const stabilityColors = { stable: '#15803D', marginal: '#B77908', unstable: '#DC2626' };
 const panel = 'rounded border border-swiss-line bg-white/95';
-const directions = { ISO: [1, 0.78, 1.12], FRONT: [0, 0, 1], TOP: [0, 1, 0.00001] } as const;
+const directions = { ISO: [1, 0.78, 1.12], FRONT: [0, 0, 1], TOP: [0, 1, 0.00001], STITCH: [.27, .72, 1] } as const;
 type CameraPreset = keyof typeof directions;
 type GizmoAxis = 'free' | 'x' | 'y' | 'z';
 
@@ -72,12 +72,14 @@ const Lighting = memo(function Lighting() {
 
 function CameraRig({
   bounds,
+  detail,
   preset,
   orbitEnabled,
   resetKey,
   dragBaseY,
 }: {
   bounds: Box3;
+  detail?: {x:number; y:number; z:number; radius:number};
   preset: { name: CameraPreset; seq: number };
   orbitEnabled: boolean;
   resetKey: string;
@@ -105,8 +107,8 @@ function CameraRig({
   useLayoutEffect(() => {
     if (!controls.current) return;
     const box = boundsRef.current;
-    const center = box.getCenter(new Vector3());
-    const radius = Math.max(22, box.getSize(new Vector3()).length() / 2);
+    const center = detail ? new Vector3(detail.x, detail.y, detail.z) : box.getCenter(new Vector3());
+    const radius = detail?.radius ?? Math.max(22, box.getSize(new Vector3()).length() / 2);
     const halfFov = MathUtils.degToRad(16);
     const angle = Math.atan(Math.tan(halfFov) * Math.min(1, size.width / Math.max(1, size.height)));
     const distance = (radius * 1.15) / Math.sin(angle);
@@ -114,7 +116,7 @@ function CameraRig({
     controls.current.target.copy(center);
     controls.current.update();
     invalidate();
-  }, [camera, size.width, size.height, preset, resetKey, invalidate]);
+  }, [camera, size.width, size.height, preset, resetKey, detail?.x, detail?.y, detail?.z, detail?.radius, invalidate]);
 
   return <OrbitControls ref={controls} makeDefault enabled={orbitEnabled} enableDamping minDistance={12} maxDistance={20000} />;
 }
@@ -182,8 +184,48 @@ function KerfCutOverlay({
   );
 }
 
+const explodeTravel = 70;
+
+// Use the actual animated panel lift, including when showing the thread midway
+// through an explosion. Only the straight through-hole and return runs extend.
+function RimThreadView({part, upper, seamY, viewport}: {
+  part: Part3DMeshData; upper: RefObject<Group>; seamY: number; viewport: ViewportOptions;
+}) {
+  const group = useRef<Group>(null);
+  const geometry = useMemo(() => {
+    // View-only morph. Keep the assembled geometry intact for GLB and XR.
+    const g = part.geometry.clone();
+    const pos = g.getAttribute('position');
+    const delta = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i) - seamY;
+      delta[3*i+1] = Math.abs(y) < .0001 ? 0 : Math.sign(y)*explodeTravel;
+    }
+    g.morphTargetsRelative = true;
+    g.morphAttributes.position = [new BufferAttribute(delta, 3)];
+    g.computeBoundingSphere();
+    return g;
+  }, [part.geometry, seamY]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useFrame(() => {
+    const lift = (upper.current?.position.y ?? 0) / explodeTravel;
+    for (const mesh of group.current!.children) {
+      if (mesh instanceof Mesh && mesh.morphTargetInfluences) mesh.morphTargetInfluences[0] = lift;
+    }
+  });
+  return <group ref={group} visible={viewport.assemblyStep !== 1}>
+    <mesh args={[geometry]}>
+      <meshStandardMaterial {...hardwareMaterial(part)} />
+    </mesh>
+    {viewport.wireframeCompare && <mesh args={[geometry]} renderOrder={2}>
+      <meshBasicMaterial wireframe color={cobalt} transparent opacity={.5} depthWrite={false} />
+    </mesh>}
+  </group>;
+}
+
 function StudioPart({
   part,
+  upper,
   sculpting,
   creases,
   kerfCuts,
@@ -195,6 +237,7 @@ function StudioPart({
   activeTier,
 }: {
   part: Part3DMeshData;
+  upper?: RefObject<Group>;
   sculpting?: boolean;
   creases?: OrigamiCrease3D[];
   kerfCuts?: KerfCutSegment3D[];
@@ -205,9 +248,10 @@ function StudioPart({
   step: number;
   activeTier: string | null;
 }) {
-  const group = useRef<Group>(null);
+  const localGroup = useRef<Group>(null);
+  const group = upper ?? localGroup;
   const { invalidate, gl } = useThree();
-  const target = useMemo(() => new Vector3(...part.explodeDir).multiplyScalar(viewport.explodedFactor * 70),
+  const target = useMemo(() => new Vector3(...part.explodeDir).multiplyScalar(viewport.explodedFactor * explodeTravel),
     [part.explodeDir, viewport.explodedFactor]);
   useFrame((_, dt) => {
     const pos = group.current!.position;
@@ -900,6 +944,7 @@ export function Viewport3D({
   const [pinnedTier, setPinnedTier] = useState<string | null>(null);
 
   const { stability, assemblySteps, parts3D, controlHandles, moduleTiers } = output;
+  const rimUpper = useRef<Group>(null);
   const [bbW, bbH, bbD] = stability.boundingBoxMm.map(n => Math.round(n));
   const step = assemblySteps.find(s => s.step === viewport.assemblyStep);
   const partSteps = useMemo(() => new Map(assemblySteps.flatMap(s => s.partIds.map(id => [id, s.step] as const))), [assemblySteps]);
@@ -913,6 +958,14 @@ export function Viewport3D({
   const unitInfo = output.unitModelAssembly ?? output.pullCutAssembly;
   const targetSizeMm = isPullCut ? pc.sheetDiameter : state.unitModel.targetSizeMm;
   const { rimPair, canSculpt, sculpting, setSculpting, selectedSculptId, selectSculptPoint } = unitTools;
+  const frontHole = rimPair && unitInfo?.rimLace?.frontHole;
+  const stitchView = preset.name === 'STITCH' && frontHole && unitInfo ? {
+    x: frontHole.x, y: unitInfo.ports[0].position[1], z: -frontHole.y,
+    radius: Math.max(15, Math.min(55, pc.rimPitchMm * 1.5), viewport.explodedFactor * explodeTravel + 10),
+  } : undefined;
+  useEffect(() => {
+    if (preset.name === 'STITCH' && !frontHole) setPreset({ name: 'ISO', seq: preset.seq + 1 });
+  }, [preset, frontHole]);
   const unitConnected = unitInfo?.mode === 'connect' && !rimPair;
   const unitMotionLimit = unitInfo?.connectLayout === 'hingeStrip' ? 120 : 65;
   const pendingPort = unitTools.pendingParentPort;
@@ -1044,7 +1097,8 @@ export function Viewport3D({
 
   const bounds = useMemo(() => {
     const box = new Box3();
-    for (const { geometry } of parts3D) {
+    for (const { id, geometry } of parts3D) {
+      if (id === 'PC-THREAD') continue;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
       if (geometry.boundingBox) box.union(geometry.boundingBox);
     }
@@ -1101,15 +1155,18 @@ export function Viewport3D({
     >
       <color attach="background" args={['#F7F7F5']} />
       <Lighting />
-      <CameraRig bounds={bounds} preset={preset} orbitEnabled={!draggingCp} resetKey={cameraResetKey}
+      <CameraRig bounds={bounds} detail={stitchView} preset={preset} orbitEnabled={!draggingCp} resetKey={cameraResetKey}
         dragBaseY={showSculpt && draggingCp ? controlHandles.find(h=>h.id===draggingCp.id)?.basePosition[1] : undefined} />
       <Grid args={[stageSize, stageSize]} position-y={-1.5} cellSize={10} sectionSize={50}
         cellThickness={0.45} sectionThickness={0.65} cellColor="#dadbd6" sectionColor="#c5c7c1" fadeDistance={stageSize} />
       <ContactShadows position-y={-0.8} scale={isSelfLockUnit ? 600 : 3200} far={850} blur={1.6} opacity={0.32} resolution={1024} />
-      {parts3D.map((part, idx) => isOrigami && viewport.explodedFactor && part.hardwareKind === 'cord' ? null : (
+      {parts3D.map((part, idx) => isOrigami && viewport.explodedFactor && part.hardwareKind === 'cord' ? null :
+        part.id === 'PC-THREAD' && unitInfo ? <RimThreadView key={part.id} part={part} upper={rimUpper}
+          seamY={unitInfo.ports[0].position[1]} viewport={viewport} /> : (
         <StudioPart
           key={part.id}
           part={part}
+          upper={part.id === 'PC1' ? rimUpper : undefined}
           sculpting={showSculpt}
           pickUnit={showSculpt ? (_, __, hit) => pickSculptPoint(part.id, hit)
             : unitSingle && unitTools.pickSurface && part.id === unitInfo.rootId ? unitTools.addCustomPort : undefined}
@@ -1235,6 +1292,11 @@ export function Viewport3D({
         <Axis3D size={15} className="mx-2 text-swiss-muted" />
         {(['ISO', 'FRONT', 'TOP'] as const).map((name, i) => <button key={name} onClick={() => setPreset((p) => ({ name, seq: p.seq + 1 }))}
           className="px-2 py-1.5 hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">{['透视', '正视', '俯视'][i]} {name}</button>)}
+        {frontHole && <button type="button" aria-pressed={!!stitchView}
+          onClick={() => setPreset(p => ({name: stitchView ? 'ISO' : 'STITCH', seq: p.seq + 1}))}
+          className="whitespace-nowrap px-2 py-1.5 font-semibold text-swiss-cobalt hover:bg-swiss-cobaltSoft aria-pressed:bg-swiss-cobaltSoft">
+          {stitchView ? '返回全景' : '针脚特写'}
+        </button>}
       </div>
     </div>
 

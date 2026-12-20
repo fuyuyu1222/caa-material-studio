@@ -105,7 +105,7 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
           const holes=model.rimLace?.count;
           if (holes) return step === 1
             ? {step,partIds,title:'上片 PC1 · 向上拉展',description:`每片沿外圈切出 ${holes} 个 Ø${state.pullCut.rimHoleMm} mm 小孔。保留切缝间的桥，平放 PC1 的外圈，向上提起中心。`}
-            : {step,partIds,title:'下片 PC2 · 对孔穿线',description:`保持两片图案同向，向下拉展 PC2。两片开口相对，先对齐相隔较远的两组孔，再沿外圈的 ${holes} 组孔逐对穿线，均匀收线后打结。`};
+            : {step,partIds,title:'下片 PC2 · 对孔穿线',description:`两片同向叠齐，向下拉展 PC2。沿外圈的 ${holes} 组孔逐对穿线。每针从上片穿到下片，绕过外缘回到上片，再穿下一组孔。均匀收线后打结。`};
           return step === 1
             ? {step,partIds,title:'上片 PC1 · 向上拉展',description:'按图切两片，保留切缝之间的桥。平放 PC1 的外圈，向上提起中心，逐条调整纸带。'}
             : {step,partIds,title:'下片 PC2 · 外圈对接',description:'保持两张切割图方向一致，向下拉展 PC2。两片开口相向，先对齐外圈上相对的两处，再沿整圈贴合。试合后在外圈固定，避开活动切缝。'};

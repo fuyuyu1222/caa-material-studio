@@ -105,7 +105,7 @@ export interface UnitModelAssemblyInfo {
   triangleCount: number;
   sourceLabel: string;
   /** Number of matched hole pairs and the actual equalized pitch on the inset path. */
-  rimLace?: { count: number; pitchMm: number; skipped: number; warning?: string };
+  rimLace?: { count: number; pitchMm: number; skipped: number; warning?: string; frontHole?: Point2D };
   warning?: string;
 }
 
@@ -189,6 +189,10 @@ export interface PullCutConfig extends UnitConnectionConfig {
   rimHoleMm: number;
   rimPitchMm: number;
   rimInsetMm: number;
+  /** Physical cord in the 3D assembly only. Toggling it never changes the laser paths. */
+  showRimThread: boolean;
+  rimThreadMm: number;
+  rimThreadColor: string;
   controlPoints?: PullCutControlPoint[];
   customPattern?: ImportedPullCut2D;
 }

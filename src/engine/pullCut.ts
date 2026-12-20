@@ -7,6 +7,7 @@ import { samplePullCutOffset, sculptPullCut } from './pullCutSculpt';
 import { assemblePullCutRim } from './pullCutRim';
 import { planRimHoles } from './pullCutLace';
 import { punchRimHoles } from './pullCutPunch';
+import { buildRimThread } from './pullCutThread';
 import { meshPart, newLaserPart, normalizePart, signedArea } from './geometry';
 import { harmonic, triangulateDrawing, type Drawing, type SheetMesh } from './pullCutMesh';
 
@@ -170,7 +171,7 @@ function prepare(drawing: Drawing, source: SheetMesh & {rim:number[]}, c:Config)
         fixedRim=[...punched.rim,...punched.holeRim];
       } catch {
         // Never issue a cut pattern that disagrees with the visible joint.
-        lace={...lace,circles:[],skipped:lace.skipped+lace.circles.length,
+        lace={...lace,circles:[],legs:[],skipped:lace.skipped+lace.circles.length,
           warning:'外圈孔位无法完整成形，预览和图纸均未开孔。请调整孔心边距或孔径。'};
       }
     }
@@ -202,6 +203,24 @@ function prepare(drawing: Drawing, source: SheetMesh & {rim:number[]}, c:Config)
 }
 
 type Prepared = ReturnType<typeof prepare>;
+// The locked rim doesn't move while pulling or sculpting. Cache the ungrounded
+// stitch, then give each scene its own geometry and centroid for grounding.
+type LacePlan = NonNullable<Prepared['lace']>;
+const threads = new WeakMap<LacePlan,{thickness:number; diameter:number; part:ReturnType<typeof meshPart>}>();
+function threadPart(lace:LacePlan, thickness:number, {rimThreadMm:diameter,rimThreadColor}:Config) {
+  let cached=threads.get(lace);
+  if (!cached || cached.thickness!==thickness || cached.diameter!==diameter) {
+    const part=meshPart('PC-THREAD','RIVET',2,buildRimThread(lace.legs,thickness,diameter));
+    part.label='外圈穿线 · Ø'+diameter+' mm';
+    part.hardwareKind='cord';
+    part.explodeDir=[0,0,0];
+    cached={thickness,diameter,part};
+    threads.set(lace,cached);
+  }
+  const {part}=cached;
+  return {...part,geometry:part.geometry.clone(),centroid:[...part.centroid] as typeof part.centroid,accentTint:rimThreadColor};
+}
+
 let presetCache: {key:string; sheet:Prepared} | undefined;
 const imports = new WeakMap<ImportedPullCut2D,{
   diameter:number; drawing:Drawing; mesh:ReturnType<typeof triangulateDrawing>; anchor?:string; sheet?:Prepared;
@@ -362,7 +381,14 @@ export function generatePullCut(state:DesignState) {
     const top=deform(sheet,c,state.material,1), bottom=deform(sheet,c,state.material,-1);
     const {assembly,...parts}=assemblePullCutRim(state,sheet,top.geometry,bottom.geometry);
     const {lace}=sheet;
-    if (lace) assembly.rimLace={count:lace.circles.length,pitchMm:lace.pitchMm,skipped:lace.skipped,warning:lace.warning};
+    if (lace) {
+      const frontHole=lace.legs.reduce<P|undefined>((best,{center:p})=>
+        !best || p.y<best.y || (p.y===best.y && Math.abs(p.x)<Math.abs(best.x)) ? p : best,undefined);
+      assembly.rimLace={count:lace.circles.length,pitchMm:lace.pitchMm,skipped:lace.skipped,warning:lace.warning,frontHole};
+    }
+    if (c.showRimThread && lace?.legs.length) {
+      parts.parts3D.push(threadPart(lace,state.material.thickness,c));
+    }
     const warnings=[lace?.warning,assembly.warning,...top.warnings,...bottom.warnings].filter(Boolean);
     if (warnings.length) assembly.warning=warnings.join(' ');
     return {...parts,pullCutAssembly:assembly,controlHandles:[...top.handles,...bottom.handles]};

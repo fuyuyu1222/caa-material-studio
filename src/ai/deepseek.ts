@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { getLatestImportReport } from '../engine/importCheck';
 import { hingeEdgeKey, SNAP_UNIT_LIMIT, validUnitMesh } from '../engine/unitModel';
-import { PULLCUT_CONNECT_LAYOUTS, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
+import { PULLCUT_CONNECT_LAYOUTS, RIM_THREAD_COLORS, maxRimThreadMm, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
 import { resolveKerfSheetOutline } from '../engine/kerfBend';
 import { defaultKerfConnectionPoints, effectiveKerfPoints, validKerfTree } from '../engine/kerfHinge';
 import { buildOrigamiAssembly } from '../engine/origami';
@@ -72,6 +72,7 @@ const rules: Record<string, Rule> = {
   'pullCut.rimHoleMm': [.8,5],
   'pullCut.rimPitchMm': [4,60],
   'pullCut.rimInsetMm': [1,12],
+  'pullCut.rimThreadMm': [.1,4],
   'pullCut.connectorKind': ['point','face'],
   'pullCut.hingeMode': ['curve','zigzag'],
   'pullCut.hingePairIndex': [0,5,true],
@@ -357,6 +358,7 @@ function clean(input: unknown, shape: object, surfaceType: SurfaceType, section 
       result[key] = value;
     } else if (typeof value === 'string' && typeof example === 'string') {
       if (key === 'title' && value.trim()) result[key] = value.trim().slice(0, 120);
+      else if (scopedKey === 'pullCut.rimThreadColor' && /^#[0-9a-f]{6}$/i.test(value)) result[key] = value.toUpperCase();
       else if (Array.isArray(rule) && (rule as readonly string[]).includes(value)) result[key] = value;
     }
   }
@@ -493,6 +495,7 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
   const pc=next.pullCut;
   pc.rimInsetMm=Math.max(pc.rimInsetMm,Math.ceil(pc.rimHoleMm*5+5)/10);
   pc.rimPitchMm=Math.max(pc.rimPitchMm,pc.rimHoleMm+1);
+  pc.rimThreadMm=Math.min(maxRimThreadMm(pc.rimHoleMm),Math.round(pc.rimThreadMm*10)/10);
   // Changing stock invalidates picked faces. Poses, layout changes and rescaling
   // preserve the material coordinates, including lower picks while editing PC1.
   if (!patch.pullCut?.controlPoints && (valid.pullCut.sourceMode!==pc.sourceMode ||
@@ -620,13 +623,31 @@ function proposals(patch: Patch): DesignVariantProposal[] {
 }
 
 const pullWords = /拉花|切花|pull[\s-]*cut/i;
-function readRimLacing(prompt:string, change:Partial<PullCutConfig>) {
-  const off=/(?:关闭|关掉|取消|去掉|删除|不要|不需要|不再|不)\s*(?:外圈|外缘)?\s*(?:打孔|开孔|穿线|固定孔|绑扎孔)|(?:穿线孔?|固定孔)\s*(?:关闭|关掉)/.test(prompt);
-  const lace=/穿线|穿孔绑扎|绑扎孔|固定孔|(?:外圈|外缘|双片).{0,6}(?:打孔|开孔)/.test(prompt);
+function readRimLacing(prompt:string, current:PullCutConfig, change:Partial<PullCutConfig>) {
   const read=(label:string) => {
     const match=prompt.match(new RegExp('(?:'+label+')\\s*(?:调到|调成|改为|改成|设为|设置为|到|为|是|[：:=])?\\s*(\\d*\\.?\\d+)'));
     return match ? Number(match[1]) : undefined;
   };
+  // Thread visibility and styling must not toggle the fabrication holes.
+  const threadPrompt=prompt.replace(/穿线(?:固定)?孔/g,'孔').replace(/\s+/g,'');
+  const visibility=threadPrompt.replace(/三维|3D|外圈|[红蓝绿黄黑白]色?/gi,'');
+  if (/(?:隐藏|关闭|关掉|取消|去掉|不要|不再|不需要|不)(?:显示)?[穿缝绑]?线|线条?(?:隐藏|关闭|关掉)/.test(visibility))
+    change.showRimThread=false;
+  else if (/(?:显示|打开|开启|恢复)[穿缝绑]?线|线条?(?:显示|打开|开启)/.test(visibility)) change.showRimThread=true;
+  const threadMm=read('线径|线粗');
+  if (threadMm!==undefined) change.rimThreadMm=threadMm;
+  else if (/线.{0,3}(?:加粗|粗一点)/.test(threadPrompt)) change.rimThreadMm=current.rimThreadMm+.1;
+  else if (/线.{0,3}(?:变细|细一点)/.test(threadPrompt)) change.rimThreadMm=current.rimThreadMm-.1;
+  if (threadPrompt.includes('线')) {
+    const hex=threadPrompt.match(/#[0-9a-f]{6}(?![0-9a-z])/i)?.[0];
+    const named=Object.entries(RIM_THREAD_COLORS).find(([name]) =>
+      new RegExp(name+'色?的?[穿缝绑]?线|线[^，。,.]{0,8}'+name+'(?!铜)').test(threadPrompt));
+    if (hex || named) change.rimThreadColor=hex ?? named?.[1];
+  }
+  const thread=change.showRimThread!==undefined || change.rimThreadMm!==undefined || change.rimThreadColor!==undefined;
+  const off=/(?:关闭|关掉|取消|去掉|删除|不要|不需要|不再|不)\s*(?:外圈|外缘)?\s*(?:打孔|开孔|穿线孔|固定孔|绑扎孔)|(?:穿线孔|固定孔)\s*(?:关闭|关掉)/.test(prompt.replace(/不要?关闭/g,'保留'));
+  const lace=/穿线孔|穿孔绑扎|绑扎孔|固定孔|(?:打孔|开孔)穿线|(?:外圈|外缘|双片).{0,6}(?:打孔|开孔)/.test(prompt)
+    || (!thread && /穿线(?:固定|绑扎|[。！!]?$)/.test(prompt));
   const diameter=read('孔径|[ØøΦφ]');
   const pitch=read(lace?'孔距|孔心距|间距|每隔':'孔距|孔心距|孔间距');
   const inset=read('边距|孔心距边|距外缘|距边');
@@ -635,17 +656,19 @@ function readRimLacing(prompt:string, change:Partial<PullCutConfig>) {
   if (inset!==undefined) change.rimInsetMm=inset;
   if (off) change.rimLacing=false;
   else if (lace || diameter!==undefined || pitch!==undefined || inset!==undefined) change.rimLacing=true;
+  return thread;
 }
 function offlinePullCut(prompt:string,state:DesignState): AgentResult {
   const c=state.pullCut;
   // A hole diameter must not resize the sheet or select a circular preset.
   prompt=prompt.replace(/圆形孔/g,'圆孔').replace(/孔\s*(?:的|[，,])?\s*直径/g,'孔径').replace(/中心孔径/g,'中心开口');
+  prompt=prompt.replace(/线\s*的?\s*(?:直径|厚度?|宽度|粗细)/g,'线径');
   const pattern = /螺旋|spiral/i.test(prompt) ? 'spiralCut' : /花瓣|petal/i.test(prompt) ? 'petalWave'
     : /多边|[四六八468]边|polygon/i.test(prompt) ? 'polygonRing' : /菱格|linear/i.test(prompt) ? 'linearGrid'
     : /同心|圆形|concentric/i.test(prompt) ? 'concentricCircle' : undefined;
   const preset=PULLCUT_PATTERN_PRESETS.find(p => p.id===pattern);
   const change:Partial<PullCutConfig> = preset ? {sourceMode:'preset',pattern,...preset.defaults} : {};
-  readRimLacing(prompt,change);
+  const thread=readRimLacing(prompt,c,change);
   const layout = change.rimLacing || /(?:双片|两片|上下|外圈|外缘|开口|大口).{0,6}(?:对接|相对|贴合|合拢)|[拉切]花(?:结构)?对接|rimPair/i.test(prompt)
     ? 'rimPair' : connectionLayout(prompt);
   if (layout || /自由连接|自由组合/.test(prompt)) {
@@ -677,7 +700,8 @@ function offlinePullCut(prompt:string,state:DesignState): AgentResult {
   if (/回中/.test(prompt)) change.pullOffsetX=change.pullOffsetY=0;
   if (/加宽桥|加固|稳固/.test(prompt)) change.bridgeRatio=c.bridgeRatio+.03;
   const id=materialWords.find(([re]) => re.test(prompt))?.[1];
-  const gauge=prompt.match(/(?:板厚|厚度|厚)\s*(\d*\.?\d+)|(\d*\.?\d+)\s*(?:mm|毫米)\s*(?:厚|卡纸|纸板|聚丙烯|木皮)/i);
+  const gauge=prompt.replace(/线(?:径|粗)[^，。,.\d]{0,5}\d*\.?\d+\s*(?:mm|毫米)\s*厚?/ig,'')
+    .match(/(?:板厚|厚度|厚)\s*(\d*\.?\d+)|(\d*\.?\d+)\s*(?:mm|毫米)\s*(?:厚|卡纸|纸板|聚丙烯|木皮)/i);
   const patch:Patch={module:'pullCut',pullCut:change};
   if (id || gauge) patch.material={id:id ?? state.material.id,thickness:gauge ? Number(gauge[1] ?? gauge[2]) : MATERIAL_PRESETS[id!].defaultThickness};
   const safe=safePatch(state,patch), next=applyDesignPatch(state,safe).pullCut;
@@ -692,9 +716,11 @@ function offlinePullCut(prompt:string,state:DesignState): AgentResult {
   const lacing=paired && next.rimLacing;
   const rimSummary=lacing ? ' · 穿线孔径 '+next.rimHoleMm+' mm · 目标孔距 '+next.rimPitchMm+' mm · 孔心边距 '+next.rimInsetMm+' mm'
     : paired || change.rimLacing===false ? ' · 外圈穿线孔已关闭' : '';
-  const summary=pullCutName(next)+(layoutName ? ' · '+layoutName : '')+(paired?' · 单片高度 ':' · 高度 ')+next.pullHeight+' mm · 扭转 '+next.twistDeg+'°'+rimSummary;
+  const threadSummary=thread ? (next.showRimThread ? ' · 穿线显示已开启' : ' · 穿线已隐藏')+' · 线径 '+next.rimThreadMm+' mm · '+next.rimThreadColor : '';
+  const summary=pullCutName(next)+(layoutName ? ' · '+layoutName : '')+(paired?' · 单片高度 ':' · 高度 ')+next.pullHeight+' mm · 扭转 '+next.twistDeg+'°'+rimSummary+threadSummary;
   const sculpt=/控制点|单条|纸带|纸条/.test(prompt);
   const hint = sculpt ? (layoutName && !paired ? '先点「修改单片」。' : '')+'在左侧「局部塑形」中点「添加控制点」或「编辑控制点」，点选一条纸带，再拖动小球或坐标轴。缩小「影响半径」可以单独提拉一条纸带。'
+    : thread ? '穿线仅在双片外圈对接有成对孔位时显示。线径至少比孔径小 0.2 mm。隐藏或调整线材只影响三维预览和 GLB，激光图孔位保持不变。'
     : lacing ? '沿外圈均分孔位，避开切缝和已有孔。左侧可核对每片孔数和均分孔距。试切前请检查两张激光图的红色圆孔，切好后同向叠齐、逐孔穿线。'
     : paired ? '上下两片分别拉展，外圈贴合。可在任一片上添加控制点，切割图保留两片原始切缝。'
     : !layoutName ? '拖动「拉展进度」可查看切缝从平面逐步张开的过程。'
@@ -1147,7 +1173,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸的 origami.hingeMode 可选 auto、scoreCrease、fingerJoint、edgeLace（折板边缘配对打孔穿线）或 metalFold（整板点划折叠）。穿线参数 laceHoleMm、lacePitchMm、laceInsetMm 分别为孔径、孔距和孔心边距，showLacing 控制蓝线。金属折叠参数 foldDotMm、foldDashMm、foldBridgeMm 分别为圆孔直径、短缝长度和留桥长度，孔和短缝均属于 CUT。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切花成型也是 pullCut。拉花自由连接组合使用 pullCut.assemblyMode=connect，单片为 single。双片外圈对接用 connectLayout=rimPair，切两片同向图案，开口相对，外圈贴合，上下分开提拉，不需要连接点或销钉。拉花外圈穿线仅用于双片对接。请求穿线或调节外圈孔时，设 pullCut.assemblyMode=connect、connectLayout=rimPair、rimLacing=true，关闭穿线孔时设 rimLacing=false。拉花使用 pullCut.rimHoleMm 孔径、rimPitchMm 目标孔距（至少孔径加 1）、rimInsetMm 孔心边距（至少孔半径加 0.5），单位 mm。保留图案和板材直径，不改折纸参数。两张激光图会同步切出穿线孔，外圈均分后会跳过冲突孔位，实际孔距和数量以界面及图纸为准。单片和双片可在左侧「添加控制点」后点击三维纸带、拖小球或坐标轴局部塑形，影响半径控制范围。控制点由用户拾取，不能生成或改写 pullCut.controlPoints。其它connectLayout 与转动、双点、整列、逐个搭接参数同单元构成，但根片为 PC1，后续为 PC2、PC3 等。保留用户已有连接位及 sheetPoint，不生成自选坐标。其余拉花布局的连接位与销钉仅作示意，未自动开孔。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸的 origami.hingeMode 可选 auto、scoreCrease、fingerJoint、edgeLace（折板边缘配对打孔穿线）或 metalFold（整板点划折叠）。穿线参数 laceHoleMm、lacePitchMm、laceInsetMm 分别为孔径、孔距和孔心边距，showLacing 控制蓝线。金属折叠参数 foldDotMm、foldDashMm、foldBridgeMm 分别为圆孔直径、短缝长度和留桥长度，孔和短缝均属于 CUT。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切花成型也是 pullCut。拉花自由连接组合使用 pullCut.assemblyMode=connect，单片为 single。双片外圈对接用 connectLayout=rimPair，切两片同向图案，开口相对，外圈贴合，上下分开提拉，不需要连接点或销钉。拉花外圈穿线仅用于双片对接。请求开孔或调节外圈孔时，设 pullCut.assemblyMode=connect、connectLayout=rimPair、rimLacing=true，关闭穿线孔时设 rimLacing=false。拉花使用 pullCut.rimHoleMm 孔径、rimPitchMm 目标孔距（至少孔径加 1）、rimInsetMm 孔心边距（至少孔半径加 0.5），单位 mm。保留图案和板材直径，不改折纸参数。三维穿线对应上下片配对孔位，没有孔时不会生成线。显示、隐藏或关闭穿线只改 pullCut.showRimThread 布尔值。调整线粗细用 rimThreadMm（线径 0.1 到 min(4,孔径减 0.2)，步长 0.1 mm），线色用 rimThreadColor（仅 #RRGGBB）。线材外观及显隐只影响三维预览和随形态导出的 GLB。仅调整线时保持 rimLacing、孔参数、板厚、布局和折纸设置不变。两张激光图会同步切出穿线孔，外圈均分后会跳过冲突孔位，实际孔距和数量以界面及图纸为准。单片和双片可在左侧「添加控制点」后点击三维纸带、拖小球或坐标轴局部塑形，影响半径控制范围。控制点由用户拾取，不能生成或改写 pullCut.controlPoints。其它connectLayout 与转动、双点、整列、逐个搭接参数同单元构成，但根片为 PC1，后续为 PC2、PC3 等。保留用户已有连接位及 sheetPoint，不生成自选坐标。其余拉花布局的连接位与销钉仅作示意，未自动开孔。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

@@ -4,6 +4,7 @@ import {
   ORIGAMI_SURFACE_NAMES, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
   KERF_PATTERN_PRESETS, PULLCUT_CONNECT_LAYOUTS, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS,
+  RIM_THREAD_COLORS, maxRimThreadMm,
   KERF_SHEET_SHAPE_PRESETS, KERF_HINGE_LAYOUT_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
   LASER_BED_PRESETS,
@@ -600,6 +601,32 @@ function RimPairIcon() {
   </svg>;
 }
 
+function RimThreadControls({config: c, patch}: {config: PullCutConfig; patch: (update: Partial<PullCutConfig>) => void}) {
+  const max = maxRimThreadMm(c.rimHoleMm);
+  return <div className="space-y-1.5 border-t border-swiss-line pt-1">
+    <Toggle label="显示穿线" value={c.showRimThread} change={showRimThread => patch({showRimThread})}/>
+    {c.showRimThread && <>
+      <Millimetres label="线径" value={c.rimThreadMm} min={0.1} max={max} scale={1} change={rimThreadMm => patch({rimThreadMm})}/>
+      <div role="group" aria-label="穿线颜色" className="grid grid-cols-[2.75rem_minmax(0,1fr)_4rem] items-center gap-2">
+        <span className="font-semibold">线色</span>
+        <div className="grid grid-cols-6 place-items-center gap-1">
+          {Object.entries(RIM_THREAD_COLORS).map(([name, color]) =>
+            <button type="button" key={color} aria-label={'线色 ' + name + '色'} title={name + '色 ' + color}
+              aria-pressed={c.rimThreadColor.toUpperCase() === color}
+              className="aspect-square w-full max-w-5 rounded-full border border-black/20 aria-pressed:ring-2 aria-pressed:ring-swiss-cobalt aria-pressed:ring-offset-1"
+              style={{backgroundColor: color}} onClick={() => patch({rimThreadColor: color})}/>)}
+        </div>
+        <label className="flex cursor-pointer items-center justify-end gap-1">自选
+          <input type="color" aria-label="自定义线色" title={c.rimThreadColor} value={c.rimThreadColor}
+            className="h-6 w-8 cursor-pointer rounded border border-swiss-line bg-white px-0.5"
+            onChange={e => patch({rimThreadColor: e.currentTarget.value})}/>
+        </label>
+      </div>
+    </>}
+    <p className="leading-relaxed text-swiss-muted">{c.showRimThread && '当前孔径允许线径最大 ' + max + ' mm。'}穿线仅影响三维预览和 GLB，隐藏后激光图仍保留孔位。</p>
+  </div>;
+}
+
 function PullCutControls(props: UnitControlProps) {
   const {state,onPatchState,output,unitTools:t} = props;
   const assembly = output.pullCutAssembly;
@@ -662,6 +689,7 @@ function PullCutControls(props: UnitControlProps) {
         <p className="leading-relaxed text-swiss-muted">单位 mm。孔心边距从外轮廓向内量。{lace && lace.count > 0 && '孔沿整圈均分。切割图中的红色小圆是穿线孔，上下片同向叠齐后逐孔穿线。'}</p>
       </>}
       {assembly.warning && <p role="status" className="leading-relaxed text-amber-800">{assembly.warning}</p>}
+      {c.rimLacing && lace && lace.count > 0 && <RimThreadControls config={c} patch={patch}/>}
     </section>}
     {(!connected || paired) && <PullCutSculptControls state={state} output={output} tools={t} onPatchState={onPatchState}/>}
     {connected ? <>

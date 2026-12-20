@@ -287,6 +287,9 @@ export const LASER_BED_PRESETS = [
   { nameZh: '大幅面', width: 1200, height: 900 },
 ];
 
+export const RIM_THREAD_COLORS = {红:'#C43D24',蓝:'#2546F0',绿:'#0D8060',黄:'#E5A11D',黑:'#202124',白:'#FFFFFF'} as const;
+export const maxRimThreadMm=(hole:number)=>Math.min(4,(Math.floor(hole*10)-2)/10);
+
 export const PULLCUT_PATTERN_PRESETS: {
   id: PullCutPattern; nameZh: string; nameEn: string; tagZh: string; noteZh: string; defaults: Partial<PullCutConfig>;
 }[] = [
@@ -430,6 +433,7 @@ function recipe(
       pullProgress: .78, pullHeight: 130, profileShape: 'dome', twistDeg: 0,
       pullMode: 'liftCenter', pullOffsetX: 0, pullOffsetY: 0, controlPoints: [],
       rimLacing: true, rimHoleMm: 1.6, rimPitchMm: 15, rimInsetMm: 3,
+      showRimThread: true, rimThreadMm: 1, rimThreadColor: RIM_THREAD_COLORS.红,
       ...overrides?.pullCut,
     },
     kerfBend: {

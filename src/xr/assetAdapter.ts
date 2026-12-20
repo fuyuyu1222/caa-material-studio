@@ -23,6 +23,9 @@ import type {
 const MM_TO_METERS = 0.001;
 
 function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPartItem['group']): string | undefined {
+  if (state.module === 'pullCut' && state.pullCut.connectLayout === 'rimPair' && group === 'RIVET') {
+    return `用 Ø${state.pullCut.rimThreadMm} mm 线逐对穿过上下片的孔，绕过外圈再穿下一组`;
+  }
   if (state.module === 'origami' && state.origami.hingeMode === 'edgeLace') {
     return group === 'RIVET' ? '逐对穿线，调好折角后打结' : `对齐相邻折板的边孔 · 本片 ${part2D?.cutCircles.length ?? 0} 孔`;
   }

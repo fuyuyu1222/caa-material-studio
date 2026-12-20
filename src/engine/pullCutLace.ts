@@ -4,7 +4,11 @@ import type { Drawing } from './pullCutMesh';
 import { pointInPolygon } from './vectorImport';
 
 const eps = 1e-7, web = .5, phases = 32;
-type RimPlan = { circles: Circle2D[]; pitchMm: number; skipped: number; warning?: string };
+/** Follow edge CCW to the next actual hole. skipped counts omitted sites along this leg. */
+export interface RimStitchLeg { center: P; edge: P[]; skipped?: number }
+type RimPlan = { circles: Circle2D[]; legs: RimStitchLeg[]; pitchMm: number; skipped: number; warning?: string };
+type RimHit = { center:P; foot:P; side:number };
+type HoleSite = RimHit & { slot:number };
 
 // Parameterize the inward offset by arc length. Merge collinear samples first:
 // a polygon side may have a sample closer to its corner than the miter trim.
@@ -25,14 +29,14 @@ function insetPath(outer: P[], inset: number) {
   const edges = sides(points.filter((_,i) => Math.abs(turn(raw[(i+raw.length-1)%raw.length],raw[i]))>1e-10));
   const angles = edges.map((e,i) => turn(edges[(i+edges.length-1)%edges.length],e));
   const trim = angles.map(a => a>0 ? inset*Math.tan(a/2) : 0);
-  const spans: { start:number; at:(s:number)=>{center:P; foot:P} }[] = [];
+  const spans: { start:number; at:(s:number)=>RimHit }[] = [];
   let length = 0;
   edges.forEach(({p,len,dx,dy},i) => {
     // At a re-entrant corner the closest point is the vertex itself.
     if (angles[i]<0) {
       const angle = Math.atan2(dx,-dy)-angles[i];
       spans.push({start:length, at:s => ({
-        foot:p, center:{x:p.x+inset*Math.cos(angle-s/inset), y:p.y+inset*Math.sin(angle-s/inset)},
+        side:i, foot:p, center:{x:p.x+inset*Math.cos(angle-s/inset), y:p.y+inset*Math.sin(angle-s/inset)},
       })});
       length -= inset*angles[i];
     }
@@ -40,11 +44,31 @@ function insetPath(outer: P[], inset: number) {
     if (run<=eps) return;
     spans.push({start:length, at:s => {
       const foot={x:p.x+dx*(trim[i]+s), y:p.y+dy*(trim[i]+s)};
-      return {foot,center:{x:foot.x-dy*inset, y:foot.y+dx*inset}};
+      return {side:i,foot,center:{x:foot.x-dy*inset, y:foot.y+dx*inset}};
     }});
     length += run;
   });
-  return {length,spans};
+  return {length,spans,edges};
+}
+
+// Preserve every original corner across skipped runs to avoid cutting across notches.
+// The last leg completes the circuit, even when only one hole survived.
+function stitchLegs(hits:HoleSite[], edges:{p:P}[], count:number): RimStitchLeg[] {
+  return hits.map(({center,foot,side,slot},i) => {
+    const next=hits[(i+1)%hits.length];
+    const wrap=i===hits.length-1;
+    const stop=next.side+(wrap ? edges.length : 0);
+    const edge=[foot];
+    for (let j=side+1;j<=stop;j++) {
+      const {p}=edges[j%edges.length];
+      if (Math.hypot(p.x-foot.x,p.y-foot.y)>eps &&
+          Math.hypot(p.x-next.foot.x,p.y-next.foot.y)>eps) edge.push(p);
+    }
+    // Consecutive holes on a concave arc can share one corner as their foot.
+    if (edge.length>1 || foot.x!==next.foot.x || foot.y!==next.foot.y) edge.push(next.foot);
+    const skipped=next.slot+(wrap ? count : 0)-slot-1;
+    return {center,edge,skipped};
+  });
 }
 
 const cross=(a:P,b:P,c:P) => (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
@@ -91,7 +115,7 @@ function indexCuts({outer,holes,slits}:Drawing, inset:number, clearance:number) 
 }
 
 export function planRimHoles({outer,holes,slits}:Drawing, diameter:number, pitch:number, inset:number): RimPlan {
-  const empty = (warning:string): RimPlan => ({circles:[],pitchMm:0,skipped:0,warning});
+  const empty = (warning:string): RimPlan => ({circles:[],legs:[],pitchMm:0,skipped:0,warning});
   const r=diameter/2, clearance=r+web;
   if (![diameter,pitch,inset].every(v => Number.isFinite(v) && v>0))
     return empty('未生成穿线孔，请将孔径、孔距和孔心边距设为正数。');
@@ -99,31 +123,32 @@ export function planRimHoles({outer,holes,slits}:Drawing, diameter:number, pitch
   if (inset<clearance-eps)
     return empty('未生成穿线孔，请将孔心边距调至孔半径加 0.5 mm 以上。');
 
-  const {length,spans}=insetPath(outer,inset);
+  const {length,spans,edges}=insetPath(outer,inset);
   if (!(length>eps) || !Number.isFinite(length))
     return empty('未生成穿线孔，请减小孔心边距或检查外轮廓。');
   const low=Math.max(1,Math.floor(length/pitch));
   const count=length/low-pitch > pitch-length/(low+1) ? low+1 : low;
   const pitchMm=length/count;
   const blocked=indexCuts({outer,holes,slits},inset,clearance);
-  let circles:Circle2D[]=[];
+  let hits:HoleSite[]=[];
   // Shift the whole pattern together. Keep the same pitch across excluded
   // regions so that both panels can be cut from one deterministic plan.
-  for (let phase=0; phase<phases && circles.length<count; phase++) {
-    const row:Circle2D[]=[];
+  for (let phase=0; phase<phases && hits.length<count; phase++) {
+    const row:HoleSite[]=[];
     let k=0;
-    for (let i=0;i<count && row.length+count-i>circles.length;i++) {
+    for (let i=0;i<count && row.length+count-i>hits.length;i++) {
       const s=(i+phase/phases)*pitchMm;
       while (k+1<spans.length && spans[k+1].start<=s) k++;
-      const {center:p,foot}=spans[k].at(s-spans[k].start);
+      const {center:p,foot,side}=spans[k].at(s-spans[k].start);
       if (blocked(p,foot) || !pointInPolygon(p,outer) || holes.some(h => pointInPolygon(p,h)) ||
-          row.some(c => (c.cx-p.x)**2+(c.cy-p.y)**2 < (diameter+web-eps)**2)) continue;
-      row.push({cx:p.x,cy:p.y,r});
+          row.some(c => (c.center.x-p.x)**2+(c.center.y-p.y)**2 < (diameter+web-eps)**2)) continue;
+      row.push({center:p,foot,side,slot:i});
     }
-    if (row.length>circles.length) circles=row;
+    if (row.length>hits.length) hits=row;
   }
+  const circles=hits.map(({center})=>({cx:center.x,cy:center.y,r}));
   const skipped=count-circles.length;
   const warning=!circles.length ? '外圈没有足够空间，未生成穿线孔。请减小孔径或调整孔心边距。'
     : skipped ? `为避开外缘、切缝和其他孔并保留 0.5 mm 净料，每片已跳过 ${skipped} 个穿线孔位。` : undefined;
-  return {circles,pitchMm,skipped,warning};
+  return {circles,legs:stitchLegs(hits,edges,count),pitchMm,skipped,warning};
 }

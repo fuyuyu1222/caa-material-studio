@@ -131,7 +131,7 @@ export default function App() {
   const [snapshots, setSnapshots] = useState<DesignSnapshot[]>(loadStoredSnapshots);
   const [messages, setMessages] = useState<AgentMessage[]>([startWithPullCut ? {
     ...WELCOME_MESSAGE,
-    content: '左侧可以调整外圈穿线孔的孔径、孔距和边距。打开「切割图纸」，核对上下两片的红色小圆孔。\n\n点「添加控制点」，选一条纸带再拖动小球。缩小「影响半径」可以单独提拉一条。',
+    content: '点右上角「针脚特写」，能看到线从上片穿到下片，再绕回下一组孔。左侧「外圈穿线孔」可调孔径、孔距、线径和线色。取消「显示穿线」可以单独检查孔位。\n\n点「添加控制点」，选一条纸带再拖动小球。缩小「影响半径」可以单独提拉一条。',
     craftAdvice: ['先把两片同向叠好，核对外圈孔位，再向相反方向提拉。对齐相隔较远的两组孔后逐孔穿线，避免过度收紧。','局部塑形会保留图纸上的孔位。需要原版无孔图纸时，关闭「外圈穿线孔」。'],
   } : WELCOME_MESSAGE]);
   const [isThinking, setIsThinking] = useState(false);
@@ -179,7 +179,7 @@ export default function App() {
   const lastRoomState = useRef<XRLiveRoomModelState | null>(null);
   const remoteDesignRef = useRef<DesignState | null>(null);
   const onSyncDesignStateFromLive = useCallback((state: DesignState) => {
-    const next = state.pullCut?.connectionPorts && state.pullCut.snappedUnits && state.pullCut.rimLacing !== undefined
+    const next = state.pullCut?.connectionPorts && state.pullCut.snappedUnits && state.pullCut.rimLacing !== undefined && state.pullCut.showRimThread !== undefined
       ? state : { ...state, pullCut: { ...DEFAULT_DESIGN_STATE.pullCut, ...state.pullCut } };
     remoteDesignRef.current = next;
     setDesignState(next);

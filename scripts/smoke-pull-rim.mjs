@@ -12,7 +12,8 @@ try {
   const {exportLayoutToSVG} = await vite.ssrLoadModule('/src/exporters/svg.ts');
   const {exportLayoutToDXF} = await vite.ssrLoadModule('/src/exporters/dxf.ts');
   const base = WORKSHOP_RECIPES.find(s => s.module === 'pullCut' && s.pullCut.connectLayout === 'rimPair');
-  const state = (config, material) => ({...base, pullCut:{...base.pullCut, ...config}, material:{...base.material, ...material}});
+  // Keep the panel-only grounding checks independent of the projecting thread.
+  const state = (config, material) => ({...base, pullCut:{...base.pullCut, showRimThread:false, ...config}, material:{...base.material, ...material}});
   const near = (a,b,tol=1e-4) => assert(Math.abs(a-b) < tol, `${a} differs from ${b}`);
   const ids = ['PC1','PC2'];
   let cases = 0;

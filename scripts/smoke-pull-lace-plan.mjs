@@ -21,7 +21,8 @@ try {
     const args=[diameter,pitch,inset];
     const plan=planRimHoles(drawing,...args);
     assert.deepEqual(plan,planRimHoles(drawing,...args));
-    const {circles,pitchMm,skipped,warning}=plan;
+    const {circles,legs,pitchMm,skipped,warning}=plan;
+    assert.equal(legs.length,circles.length);
     const count=circles.length+skipped;
     assert.equal(Boolean(warning),!!skipped || !circles.length);
     assert(Number.isFinite(pitchMm));
@@ -30,14 +31,35 @@ try {
     const boundary=segments(outer,true);
     const cuts=[...holes.flatMap(h=>segments(h,true)),...slits.flatMap(l=>segments(l,false))];
     const closest=new Vector3();
+    const onRim=p => boundary.some(line=>line.closestPointToPoint(p,true,closest).distanceTo(p)<eps);
+    let length=0, area=0;
     for (const [i,{cx,cy,r}] of circles.entries()) {
       assert.equal(r,diameter/2);
       const p=vec({x:cx,y:cy});
+      const {center,edge}=legs[i];
+      assert.deepEqual(center,{x:cx,y:cy});
+      assert(edge.length>=1);
+      assert.deepEqual(edge.at(-1),legs[(i+1)%legs.length].edge[0]);
+      assert(Math.abs(vec(edge[0]).distanceTo(p)-inset)<eps);
+      assert(onRim(vec(edge[0])));
+      for (let j=1;j<edge.length;j++) {
+        const a=vec(edge[j-1]), b=vec(edge[j]);
+        assert(a.distanceTo(b)>0 && onRim(b));
+        assert(onRim(a.clone().lerp(b,.5)));
+        length+=a.distanceTo(b);
+        area+=a.x*b.y-a.y*b.x;
+      }
       assert(pointInPolygon(p,outer) && holes.every(h=>!pointInPolygon(p,h)));
       const distance=line=>line.closestPointToPoint(p,true,closest).distanceTo(p);
       assert(Math.abs(Math.min(...boundary.map(distance))-inset)<eps);
       for (const line of cuts) assert(distance(line)>=r+.5-eps);
       for (const q of circles.slice(0,i)) assert(Math.hypot(q.cx-cx,q.cy-cy)>=diameter+.5-eps);
+    }
+    if (legs.length) {
+      assert(area>0,'outer rim must run counterclockwise');
+      assert(Math.abs(length-boundary.reduce((s,line)=>s+line.distance(),0))<eps,'exactly one full circuit');
+      assert(legs.every(l=>Number.isInteger(l.skipped) && l.skipped>=0));
+      assert.equal(legs.reduce((n,l)=>n+l.skipped,0),skipped);
     }
     tests++;
     return plan;
@@ -78,11 +100,17 @@ try {
   assert.equal(notch.skipped,0);
   assert(Math.abs(notch.circles.length*notch.pitchMm-(440-5*6+3*Math.PI/2))<eps);
   assert.equal(check({...plain,outer:[...outer].reverse()},1,4).circles.length,notch.circles.length);
+  const shared=check(plain,1,4,10);
+  assert(shared.legs.some(leg=>leg.edge.length===1),'two feet share a concave corner');
   const blocked=check({outer,holes,slits},1.6,6);
   assert(blocked.skipped>0 && blocked.circles.length>0);
   assert(check(plain,4,2,3).skipped>0);
   assert.equal(check(plain,5,10,2).circles.length,0);
   const box={outer:[{x:-20,y:-20},{x:20,y:-20},{x:20,y:20},{x:-20,y:20}],holes:[],slits:[]};
+  const tiny=box.outer.map(({x,y})=>({x:x*.35,y:y*.35}));
+  const single=check({...box,outer:[...tiny,tiny[0]]},1,60);
+  assert.equal(single.legs.length,1);
+  assert.equal(single.legs[0].edge.length,6);
   const window=box.outer.map(({x,y})=>({x:x*.95,y:y*.95}));
   const empty=check({...box,holes:[window]});
   assert.equal(empty.circles.length,0);

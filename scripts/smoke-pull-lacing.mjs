@@ -15,7 +15,7 @@ try {
   const {exportLayoutToDXF}=await load('exporters/dxf');
   const {exportLayoutToSVG}=await load('exporters/svg');
   const {exportLayoutToAI}=await load('exporters/ai');
-  const {encodePhase2ShareUrl}=await load('xr/assetAdapter');
+  const {encodePhase2ShareUrl,buildLiveXRAsset}=await load('xr/assetAdapter');
   const near=(a,b,tol=1e-5)=>assert(Math.abs(a-b)<tol, a+' vs '+b);
   const state=(pullCut,material)=>apply(base,{pullCut,material});
   const dispose=o=>{o.baseSurfaceGeometry.dispose();for(const p of o.parts3D)p.geometry.dispose()};
@@ -27,6 +27,10 @@ try {
       assert(a.rimLace, 'missing lacing data');
       if (expected!==undefined) assert.equal(circles.length,expected,a.warning);
       assert.equal(a.rimLace.count,circles.length);
+      const thread=o.parts3D.find(p=>p.id==='PC-THREAD');
+      assert.equal(!!thread,!!circles.length && s.pullCut.showRimThread);
+      assert.equal(o.stability.partCount,2);
+      assert.deepEqual(o.assemblySteps.map(v=>v.partIds),[['PC1'],thread?['PC2','PC-THREAD']:['PC2']]);
       assert.deepEqual(circles,q.cutCircles);
       assert.equal(layout.placements.length,2);
       assert(a.maxGapMm<1e-5);
@@ -40,7 +44,27 @@ try {
       assert(circles.every(c=>c.r===s.pullCut.rimHoleMm/2));
       const outline=a.ports[0].faceOutline;
       const x0=Math.min(...outline.map(v=>v[0])),z0=Math.max(...outline.map(v=>v[2])),y0=a.ports[0].position[1];
-      for(const [k,{geometry:g}] of o.parts3D.entries()){
+      if(thread) {
+        assert.equal(thread.hardwareKind,'cord');
+        assert.equal(thread.accentTint,s.pullCut.rimThreadColor);
+        const xr=buildLiveXRAsset(s,o).parts.find(p=>p.id===thread.id);
+        assert.equal(xr.accentTint,thread.accentTint);
+        assert.match(xr.craftHint,/逐对穿过/);
+        // The two vertical runs per stitch each cross the grounded seam.
+        // One must be coaxial with both laser holes, the other outside the rim.
+        const v=thread.geometry.attributes.position,section=[];
+        for(let i=0;i<v.count;i++)if(Math.abs(v.getY(i)-y0)<.0001)section.push([v.getX(i),v.getZ(i)]);
+        const sides=section.length/(2*circles.length);
+        assert(Number.isInteger(sides) && sides>=8);
+        for(const {cx,cy} of circles) {
+          const x=x0+cx,z=z0-cy,r=s.pullCut.rimThreadMm/2;
+          const ring=section.filter(([u,w])=>Math.abs(Math.hypot(u-x,w-z)-r)<.0001);
+          assert.equal(ring.length,sides);
+          near(ring.reduce((sum,[u])=>sum+u,0)/sides,x,.0001);
+          near(ring.reduce((sum,[,w])=>sum+w,0)/sides,z,.0001);
+        }
+      }
+      for(const [k,{geometry:g}] of o.parts3D.filter(p=>p.group==='PANEL').entries()){
         near(g.userData.flatAreaMm2,netCutArea(p));
         const {position:v}=g.attributes, n=g.userData.sheetTopology.skinVertices;
         const side=(k ? -1 : 1), y=y0+side*s.material.thickness;
@@ -82,12 +106,31 @@ try {
     } finally {dispose(o)}
   }
   const initial=check(base,41,true);
-  const changed=state({rimPitchMm:18,rimHoleMm:2.4,rimInsetMm:3.5});
+  const changed=state({rimPitchMm:18,rimHoleMm:2.4,rimInsetMm:3.5,rimThreadColor:'#00a56b',rimThreadMm:1.8});
+  assert.equal(changed.pullCut.rimThreadColor,'#00A56B');
+  assert.equal(state({rimThreadColor:'red'}).pullCut.rimThreadColor,base.pullCut.rimThreadColor);
+  assert.equal(state({rimHoleMm:.8,rimThreadMm:3}).pullCut.rimThreadMm,.6);
+  assert.equal(state({rimHoleMm:5,rimThreadMm:9}).pullCut.rimThreadMm,4);
+  assert.equal(state({rimThreadMm:0}).pullCut.rimThreadMm,.1);
+  assert.deepEqual(check(state({showRimThread:false}),41),initial);
+  for(const pullProgress of [0,.9]) {
+    const a=run(state({pullProgress})), b=run(state({pullProgress,showRimThread:false}));
+    try {
+      assert.deepEqual(a.parts2D,b.parts2D);
+      assert.equal(a.stability.estimatedWeightGrams,b.stability.estimatedWeightGrams);
+      assert.equal(a.stability.supportAreaCm2,b.stability.supportAreaCm2);
+      for(const exportLayout of [exportLayoutToSVG,exportLayoutToAI,exportLayoutToDXF])
+        assert(exportLayout(a.nestedLayout,0)===exportLayout(b.nestedLayout,0));
+    } finally {dispose(a);dispose(b)}
+  }
   check(changed,34,true);
   const saved=apply(base,JSON.parse(JSON.stringify(changed)));
   const link=new URL(encodePhase2ShareUrl(saved,'https://example.org/'));
   const patch=JSON.parse(Buffer.from(new URLSearchParams(link.hash.slice(1)).get('d'),'base64url'));
-  check(apply(base,patch),34);
+  const shared=apply(base,patch);
+  assert.equal(shared.pullCut.rimThreadMm,1.8);
+  assert.equal(shared.pullCut.rimThreadColor,'#00A56B');
+  check(shared,34);
   const split=state({pullHeight:190,twistDeg:55,controlPoints:[
     {id:'C1',unitId:'PC1',sheetPoint:[.46,0,0],offset:[.04,.09,0],radius:.18},
     {id:'C2',unitId:'PC2',sheetPoint:[0,.46,0],offset:[0,-.06,.02],radius:.13}
@@ -106,6 +149,7 @@ try {
   for(const update of [{rimLacing:false},{assemblyMode:'single'},{connectLayout:'ring'}]){
     const out=run(state(update));
     assert(!out.pullCutAssembly.rimLace && out.parts2D.every(p=>!p.cutCircles.length));
+    assert(!out.parts3D.some(p=>p.id==='PC-THREAD'));
     dispose(out);
   }
   const {patch:request}=await askMaterialAgent('外圈穿线孔径 2 mm，孔距 12 mm',base,{},[],{...DEFAULT_DEEPSEEK_SETTINGS,mode:'passcode',passcode:''});
@@ -113,5 +157,16 @@ try {
   assert.equal(parsed.pullCut.sheetDiameter,200);
   assert.equal(parsed.pullCut.rimHoleMm,2);
   check(parsed,51);
+  for(const rimLacing of [false,true]){
+    const start=state({rimLacing});
+    const {patch}=await askMaterialAgent('隐藏穿线，线径 1.2 mm，线色改为蓝色',start,{},[],
+      {...DEFAULT_DEEPSEEK_SETTINGS,mode:'passcode',passcode:''});
+    const next=apply(start,patch);
+    assert.equal(next.pullCut.showRimThread,false);
+    assert.equal(next.pullCut.rimThreadMm,1.2);
+    assert.equal(next.pullCut.rimThreadColor,'#2546F0');
+    assert.equal(next.pullCut.rimLacing,rimLacing);
+    assert.equal(next.material.thickness,start.material.thickness);
+  }
   console.log('PASS paired through holes, net area, saved settings, rotated/multi-sheet SVG, DXF and AI', {pairs,sheets});
 } finally {material.dispose();await vite.close()}
