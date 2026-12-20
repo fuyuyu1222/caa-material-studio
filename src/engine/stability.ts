@@ -115,7 +115,7 @@ function craftWarnings(
   } else if (module === 'pullCut') {
     warnings.unshift('先用薄牛皮卡纸、PP 或薄木皮试样。预览不计算断裂与回弹，提拉后可能需要支架定形。');
     if (sheetCount>1) warnings.unshift(state.pullCut.connectLayout==='rimPair'
-      ? '上、下片共用同一切割图形。保持图案同向，分别向上、向下拉展。先试合，再沿未开缝的外圈固定。'
+      ? '上下片同向叠合，向相反方向拉展。若沿外圈穿线，先用同材质小样确认孔径和孔边留料能承受收线。'
       : '连接位与销钉仅作定位示意，图纸未增加安装孔。先试装两片，确认转动时不干涉，再确定固定方式。');
     if (bridgeMm !== undefined && bridgeMm < Math.max(.8,2*material.thickness)) {
       warnings.unshift(`最近的切缝端点相距约 ${bridgeMm.toFixed(2)} mm。建议先按两倍板厚留桥并考虑切缝损耗，试切后检查桥端。`);

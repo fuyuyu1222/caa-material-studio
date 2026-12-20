@@ -5,6 +5,8 @@ import { assembleUnits } from './unitModel';
 import { pullCutPorts, sheetFaceAtHit, sheetPointAtHit, type SheetHit } from './pullCutPorts';
 import { samplePullCutOffset, sculptPullCut } from './pullCutSculpt';
 import { assemblePullCutRim } from './pullCutRim';
+import { planRimHoles } from './pullCutLace';
+import { punchRimHoles } from './pullCutPunch';
 import { meshPart, newLaserPart, normalizePart, signedArea } from './geometry';
 import { harmonic, triangulateDrawing, type Drawing, type SheetMesh } from './pullCutMesh';
 
@@ -149,7 +151,30 @@ function tipSpacing(lines:P[][]) {
   return Number.isFinite(best) ? best : undefined;
 }
 
-function prepare(drawing: Drawing, mesh: SheetMesh & {rim: number[]}) {
+// Pair the holes in material space before either panel is pulled, mirrored or nested.
+// Only the flat pattern and lacing settings affect this mesh, never the current pose.
+function laceKey(c:Config) {
+  return c.assemblyMode==='connect' && c.connectLayout==='rimPair' && c.rimLacing
+    ? [c.rimHoleMm,c.rimPitchMm,c.rimInsetMm].join('/') : '';
+}
+
+function prepare(drawing: Drawing, source: SheetMesh & {rim:number[]}, c:Config) {
+  let mesh=source, fixedRim=source.rim;
+  let lace:ReturnType<typeof planRimHoles> | undefined;
+  if (laceKey(c)) {
+    lace=planRimHoles(drawing,c.rimHoleMm,c.rimPitchMm,c.rimInsetMm);
+    if (lace.circles.length) {
+      try {
+        const punched=punchRimHoles(source,lace.circles);
+        mesh=punched;
+        fixedRim=[...punched.rim,...punched.holeRim];
+      } catch {
+        // Never issue a cut pattern that disagrees with the visible joint.
+        lace={...lace,circles:[],skipped:lace.skipped+lace.circles.length,
+          warning:'外圈孔位无法完整成形，预览和图纸均未开孔。请调整孔心边距或孔径。'};
+      }
+    }
+  }
   const {points,faces} = mesh, n=points.length;
   const edges=new Map<number,[number,number]>();
   const indices=faces.slice();
@@ -169,8 +194,10 @@ function prepare(drawing: Drawing, mesh: SheetMesh & {rim: number[]}) {
   }
   const part = newLaserPart('PC1','PANEL',1);
   part.cutPolygons=[drawing.outer]; part.cutHoles=drawing.holes; part.cutPaths=drawing.slits;
-  const flatArea=Math.abs(signedArea(drawing.outer))-drawing.holes.reduce((area,h) => area+Math.abs(signedArea(h)),0);
-  return { ...mesh, part:normalizePart(part), walls, flatArea, bridge:tipSpacing(drawing.slits),
+  part.cutCircles=lace?.circles ?? [];
+  const flatArea=Math.abs(signedArea(drawing.outer))-drawing.holes.reduce((area,h) => area+Math.abs(signedArea(h)),0)
+    -part.cutCircles.reduce((area,h) => area+Math.PI*h.r*h.r,0);
+  return { ...mesh, fixedRim, lace, part:normalizePart(part), walls, flatArea, bridge:tipSpacing(drawing.slits),
     index:2*n+walls.length>65535 ? Uint32Array.from(indices) : Uint16Array.from(indices) };
 }
 
@@ -192,18 +219,18 @@ function sheetFor(c:Config) {
       hit={diameter:d,drawing,mesh:triangulateDrawing(drawing,d)};
       imports.set(source,hit);
     }
-    const anchor=[source.name,source.slitCount,c.pullOffsetX,c.pullOffsetY].join(':');
+    const anchor=[source.name,source.slitCount,c.pullOffsetX,c.pullOffsetY,laceKey(c)].join(':');
     if (!hit.sheet || hit.anchor!==anchor) {
       const u=harmonic(hit.mesh,hit.drawing,{x:c.pullOffsetX*d/2,y:c.pullOffsetY*d/2},d);
       const rim = hit.mesh.boundary.flatMap((loop,i) => loop === 0 ? [i] : []);
-      hit.sheet=prepare(hit.drawing,{...hit.mesh,u,rim}); hit.anchor=anchor;
+      hit.sheet=prepare(hit.drawing,{...hit.mesh,u,rim},c); hit.anchor=anchor;
     }
     return hit.sheet;
   }
-  const key=[d,c.pattern,c.polygonSides,c.ringCount,c.bridgesPerRing,c.bridgeRatio,c.innerHoleRatio].join(':');
+  const key=[d,c.pattern,c.polygonSides,c.ringCount,c.bridgesPerRing,c.bridgeRatio,c.innerHoleRatio,laceKey(c)].join(':');
   if (presetCache?.key===key) return presetCache.sheet;
   const mesh=c.pattern==='spiralCut' ? spiral(c) : ribbons(c);
-  presetCache={key,sheet:prepare(mesh.drawing,mesh)};
+  presetCache={key,sheet:prepare(mesh.drawing,mesh,c)};
   return presetCache.sheet;
 }
 
@@ -274,7 +301,7 @@ function deform(sheet:Prepared,c:Config,material:DesignState['material'],side:0|
   for (let i=0;i<faces.length;i+=3) normal(3*faces[i],3*faces[i+1],3*faces[i+2]);
   // At the bonded edge the two inside skins meet at y=0 even when a nearby
   // strip is lifted asymmetrically or the imported sheet slopes up immediately.
-  if (side) for (const i of sheet.rim) {
+  if (side) for (const i of sheet.fixedRim) {
     normals[3*i]=normals[3*i+2]=0;
     normals[3*i+1]=side;
   }
@@ -326,7 +353,7 @@ export function pickPullCutOffset(c:Config, hit:SheetHit, unitId:'PC1'|'PC2') {
 
 export function isPullCutRimHit(c:Config, hit:SheetHit) {
   const sheet=sheetFor(c);
-  return sheetFaceAtHit(sheet,hit).every((i,k)=>hit.weights[k]<1e-6 || sheet.rim.includes(i));
+  return sheetFaceAtHit(sheet,hit).every((i,k)=>hit.weights[k]<1e-6 || sheet.fixedRim.includes(i));
 }
 
 export function generatePullCut(state:DesignState) {
@@ -334,7 +361,9 @@ export function generatePullCut(state:DesignState) {
   if (c.assemblyMode==='connect' && c.connectLayout==='rimPair') {
     const top=deform(sheet,c,state.material,1), bottom=deform(sheet,c,state.material,-1);
     const {assembly,...parts}=assemblePullCutRim(state,sheet,top.geometry,bottom.geometry);
-    const warnings=[assembly.warning,...top.warnings,...bottom.warnings].filter(Boolean);
+    const {lace}=sheet;
+    if (lace) assembly.rimLace={count:lace.circles.length,pitchMm:lace.pitchMm,skipped:lace.skipped,warning:lace.warning};
+    const warnings=[lace?.warning,assembly.warning,...top.warnings,...bottom.warnings].filter(Boolean);
     if (warnings.length) assembly.warning=warnings.join(' ');
     return {...parts,pullCutAssembly:assembly,controlHandles:[...top.handles,...bottom.handles]};
   }

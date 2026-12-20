@@ -1388,6 +1388,7 @@ export function Viewport3D({
                   : pc.customPattern?.ringEstimate && <span>约 {pc.customPattern.ringEstimate} 圈</span>}
                 {unitConnected && <span>{unitModeName(pc,state.surface.type)} · {unitInfo.unitCount} 片 · {unitInfo.jointCount} 处连接</span>}
                 {rimPair && <span>{unitModeName(pc,state.surface.type)} · 2 片</span>}
+                {rimPair && unitInfo?.rimLace && <span>每片 {unitInfo.rimLace.count} 个穿线孔</span>}
                 <span>{(unitConnected || rimPair) && '每片 '}{output.parts2D[0]?.cutPaths?.length ?? 0} 条缝 · 提拉 {(pc.pullProgress*pc.pullHeight).toFixed(1)} mm</span>
               </>}
               {hinged && <>

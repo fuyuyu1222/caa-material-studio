@@ -98,7 +98,8 @@ const WELCOME_MESSAGE: AgentMessage = {
 
 export default function App() {
   const initialUrl = useMemo(() => parseInitialStudioUrl(), []);
-  const startWithPullCut = import.meta.env.VITE_STUDIO_EXAMPLE === 'rimPair' && !initialUrl.phase;
+  const startWithPullCut = !initialUrl.phase && (import.meta.env.VITE_STUDIO_EXAMPLE === 'rimPair' ||
+    (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('example') === 'rimPair'));
   const [activePhase, setActivePhase] = useState<StudioPhase>(() => initialUrl.phase ?? 'phase1');
   const [importRequest, setImportRequest] = useState<File[] | null>(() =>
     !startWithPullCut && typeof window !== 'undefined' && window.location.protocol === 'file:' ? [] : null);
@@ -130,8 +131,8 @@ export default function App() {
   const [snapshots, setSnapshots] = useState<DesignSnapshot[]>(loadStoredSnapshots);
   const [messages, setMessages] = useState<AgentMessage[]>([startWithPullCut ? {
     ...WELCOME_MESSAGE,
-    content: '试着捏起一条纸带。点左侧「添加控制点」，在模型上点一条纸带，再拖动小球。\n\n想只拉一条，就缩小「影响半径」。转动视角后，还可以在下片加点。点「完成编辑」隐藏小球。',
-    craftAdvice: ['上下两片的外圈保持贴合。局部塑形只改变三维形态，切割图仍按相同的两片排料。', '点「修改单片」可调圈数、桥宽和中心孔。更换图案前请先保存快照。'],
+    content: '左侧可以调整外圈穿线孔的孔径、孔距和边距。打开「切割图纸」，核对上下两片的红色小圆孔。\n\n点「添加控制点」，选一条纸带再拖动小球。缩小「影响半径」可以单独提拉一条。',
+    craftAdvice: ['先把两片同向叠好，核对外圈孔位，再向相反方向提拉。对齐相隔较远的两组孔后逐孔穿线，避免过度收紧。','局部塑形会保留图纸上的孔位。需要原版无孔图纸时，关闭「外圈穿线孔」。'],
   } : WELCOME_MESSAGE]);
   const [isThinking, setIsThinking] = useState(false);
 
@@ -178,7 +179,7 @@ export default function App() {
   const lastRoomState = useRef<XRLiveRoomModelState | null>(null);
   const remoteDesignRef = useRef<DesignState | null>(null);
   const onSyncDesignStateFromLive = useCallback((state: DesignState) => {
-    const next = state.pullCut?.connectionPorts && state.pullCut.snappedUnits
+    const next = state.pullCut?.connectionPorts && state.pullCut.snappedUnits && state.pullCut.rimLacing !== undefined
       ? state : { ...state, pullCut: { ...DEFAULT_DESIGN_STATE.pullCut, ...state.pullCut } };
     remoteDesignRef.current = next;
     setDesignState(next);
@@ -519,7 +520,12 @@ export default function App() {
       setPlaying(false);
       setUnitPlaying(false);
       setPullPlaying(false);
-      setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(snapshot.state))));
+      const saved: DesignState = JSON.parse(JSON.stringify(snapshot.state));
+      // A snapshot saved before rim lacing existed must retain its original cut paths.
+      if (saved.pullCut?.connectLayout === 'rimPair' && saved.pullCut.rimLacing === undefined) {
+        saved.pullCut.rimLacing = false;
+      }
+      setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, saved));
       setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
       showToast(`已恢复快照：${snapshot.name}`);
     },

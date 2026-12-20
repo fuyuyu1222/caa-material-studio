@@ -6,7 +6,7 @@ import type {
 import { meshPart } from './geometry';
 import type { SheetMesh } from './pullCutMesh';
 
-type RimSheet = SheetMesh & { rim: number[]; walls: number[]; part: LaserPart2D };
+type RimSheet = SheetMesh & { rim: number[]; fixedRim?: number[]; walls: number[]; part: LaserPart2D };
 
 // The imported mesh numbers vertices by triangle traversal, not by perimeter.
 // Follow the original directed wall edges, excluding holes and the two slit lips.
@@ -41,7 +41,9 @@ export function assemblePullCutRim(state: DesignState, sheet: RimSheet, top: Buf
   const a = top.getAttribute('position'), b = bottom.getAttribute('position');
   const p = new Vector3(), q = new Vector3();
   let maxGapMm = -1, contact = 0;
-  for (const i of sheet.rim) {
+  // Keep the face outline on the outer loop but include every thread hole in
+  // the alignment measurement, even when just one panel has been sculpted.
+  for (const i of sheet.fixedRim ?? sheet.rim) {
     const gap = p.fromBufferAttribute(a, i + n).distanceTo(q.fromBufferAttribute(b, i + n));
     if (gap > maxGapMm) { maxGapMm = gap; contact = i + n; }
   }

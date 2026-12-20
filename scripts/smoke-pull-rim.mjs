@@ -127,7 +127,8 @@ try {
     single.baseSurfaceGeometry.dispose();
     single.parts3D[0].geometry.dispose();
     for (const pullProgress of [0,.5,1]) {
-      const s = state({...config, pullProgress, pullMode:'doublePull', twistDeg:63,
+      // With lacing switched off the original tooling and mass must be unchanged.
+      const s = state({...config, rimLacing:false, pullProgress, pullMode:'doublePull', twistDeg:63,
         pullOffsetX:.13, pullOffsetY:-.08, showPins:true, pivotMotionDeg:28}, material);
       check(s, o => {
         near(o.stability.estimatedWeightGrams, 2*single.stability.estimatedWeightGrams);
@@ -139,7 +140,7 @@ try {
     }
   }
 
-  check(state({}, {bedWidth:210,bedHeight:210}), o => {
+  check(state({rimLacing:false}, {bedWidth:210,bedHeight:210}), o => {
     const layout = o.nestedLayout;
     assert.equal(layout.sheetCount, 2);
     for (let i=0; i<2; i++) {
@@ -175,7 +176,7 @@ try {
     assert(own[k].every((v,i) => Math.abs(v-both[k][i]) < 1e-4));
   }
   // The brush overlaps the joint but the stock edge itself must stay locked.
-  check(state({controlPoints:[{...pc2,sheetPoint:[.48,0,0]}]}), o => {
+  check(state({rimLacing:false,controlPoints:[{...pc2,sheetPoint:[.48,0,0]}]}), o => {
     const [handle] = o.controlHandles;
     assert(handle.position[1] < handle.basePosition[1]-5);
   });

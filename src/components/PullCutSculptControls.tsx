@@ -12,7 +12,7 @@ const button = 'rounded border border-swiss-line bg-white px-2 py-1 font-semibol
 const axes = ['X', 'Y', 'Z'] as const;
 const colors = ['text-red-600', 'text-green-700', 'text-blue-600'];
 
-function Millimetres({ label, color, value, min, max, scale, change }: {
+export function Millimetres({ label, color, value, min, max, scale, change }: {
   label: string; color?: string; value: number; min: number; max: number; scale: number; change: (v: number) => void;
 }) {
   // Keep the field editable through intermediate values such as "-" and "0.".

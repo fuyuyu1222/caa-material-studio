@@ -32,7 +32,9 @@ try {
       assert.equal(o.assemblySteps.length,a.mode==='single' ? 2 : count);
       assert.deepEqual(o.parts2D.map(p=>p.id),o.parts3D.filter(p=>p.group==='PANEL').map(p=>p.id));
       assert.equal(new Set(o.parts2D.map(p=>p.id)).size,count);
-      assert(o.parts2D.every(p=>p.cutPaths.length>0 && p.cutCircles.length===0));
+      const laced=a.mode==='connect' && a.connectLayout==='rimPair' && state.pullCut.rimLacing;
+      if (laced) assert(a.rimLace.count>0);
+      assert(o.parts2D.every(p=>p.cutPaths.length>0 && p.cutCircles.length===(laced?a.rimLace.count:0)));
       assert(a.maxGapMm<1e-5);
       assert(a.ports.every(p=>[...p.position,...p.normal,...p.tangent].every(Number.isFinite)));
       assert(o.parts3D.every(p=>p.geometry.attributes.position.array.every(Number.isFinite)));

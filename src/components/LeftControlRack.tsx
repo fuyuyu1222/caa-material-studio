@@ -14,7 +14,7 @@ import {
   SURFACE_PRESETS, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS,
 } from '../data/presets';
 import { UnitModelStage, unitModeName, unitSurfaceNames } from './UnitModelStage';
-import { PullCutSculptControls } from './PullCutSculptControls';
+import { Millimetres, PullCutSculptControls } from './PullCutSculptControls';
 import { SNAP_UNIT_LIMIT } from '../engine/unitModel';
 import { parseUnitModelFile, suggestDefaultUnitPorts } from '../engine/unitModelImport';
 import type { UnitModelConfig } from '../types/design';
@@ -605,6 +605,7 @@ function PullCutControls(props: UnitControlProps) {
   const assembly = output.pullCutAssembly;
   const connected = assembly?.mode === 'connect';
   const paired = connected && assembly.connectLayout==='rimPair';
+  const lace = assembly?.rimLace;
   const c=state.pullCut, file=useRef<HTMLInputElement>(null);
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(false);
@@ -647,6 +648,21 @@ function PullCutControls(props: UnitControlProps) {
         <span className="text-swiss-muted">复制一片，沿外圈贴合，向两侧拉展。</span></span>
       <ArrowRight size={15} className="text-swiss-cobalt"/>
     </button>}
+    {paired && <section aria-label="外圈穿线孔" className="space-y-1.5 rounded border border-swiss-line bg-white p-2">
+      <div className="font-semibold">
+        <Toggle label="外圈穿线孔" value={c.rimLacing} change={rimLacing => patch({rimLacing})}/>
+      </div>
+      {c.rimLacing && <>
+        <Millimetres label="孔径" value={c.rimHoleMm} min={0.8} max={5} scale={1} change={rimHoleMm => patch({rimHoleMm})}/>
+        <Millimetres label="目标孔距" value={c.rimPitchMm} min={Math.max(4,c.rimHoleMm+1)} max={60} scale={1} change={rimPitchMm => patch({rimPitchMm})}/>
+        <Millimetres label="孔心边距" value={c.rimInsetMm} min={Math.max(1,Math.ceil(c.rimHoleMm*5+5)/10)} max={12} scale={1} change={rimInsetMm => patch({rimInsetMm})}/>
+        <p aria-live="polite" className="rounded bg-swiss-cobaltSoft px-2 py-1 font-semibold tabular-nums text-swiss-cobalt">
+          每片 {lace?.count ?? 0} 孔{lace && lace.count > 0 && <> · {lace.skipped ? '均分参考孔距' : '均分孔距'} {lace.pitchMm.toFixed(2)} mm</>}
+        </p>
+        <p className="leading-relaxed text-swiss-muted">单位 mm。孔心边距从外轮廓向内量。{lace && lace.count > 0 && '孔沿整圈均分。切割图中的红色小圆是穿线孔，上下片同向叠齐后逐孔穿线。'}</p>
+      </>}
+      {assembly.warning && <p role="status" className="leading-relaxed text-amber-800">{assembly.warning}</p>}
+    </section>}
     {(!connected || paired) && <PullCutSculptControls state={state} output={output} tools={t} onPatchState={onPatchState}/>}
     {connected ? <>
       <div className="flex items-center gap-1 rounded border border-swiss-line bg-white p-2">
@@ -661,7 +677,6 @@ function PullCutControls(props: UnitControlProps) {
           <RimPairIcon/>
           <p className="leading-relaxed">上片 PC1 和下片 PC2 分别向上、向下拉展。两张图纸同向对齐，沿未开缝的外圈固定。</p>
         </div>
-        {assembly.warning && <p role="status" className="text-amber-800">{assembly.warning}</p>}
       </> : <p className="rounded border border-amber-200 bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-950">
         切割图按 {assembly.unitCount} 片排料，保留原切缝。连接位和销钉仅作示意，未自动开孔。请先试装两片，检查转动时是否干涉。
       </p>}

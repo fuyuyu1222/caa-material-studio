@@ -331,7 +331,7 @@ export const UNIT_MODEL_CONNECT_LAYOUTS: {
 
 export const PULLCUT_CONNECT_LAYOUTS: typeof UNIT_MODEL_CONNECT_LAYOUTS = [
   { id: 'rimPair', nameZh: '双片外圈对接', nameEn: 'Rim to rim',
-    noteZh: '两片开口相向，贴合外圈。', noteEn: 'Align the two open rims face to face.' },
+    noteZh: '两片开口相向，可沿外圈穿线。', noteEn: 'Align the two open rims and optionally lace them together.' },
   ...UNIT_MODEL_CONNECT_LAYOUTS,
 ];
 
@@ -428,7 +428,9 @@ function recipe(
       sourceMode: 'preset', pattern: 'concentricCircle', polygonSides: 6, sheetDiameter: 200,
       ringCount: 10, bridgesPerRing: 8, bridgeRatio: .08, innerHoleRatio: .1,
       pullProgress: .78, pullHeight: 130, profileShape: 'dome', twistDeg: 0,
-      pullMode: 'liftCenter', pullOffsetX: 0, pullOffsetY: 0, controlPoints: [], ...overrides?.pullCut,
+      pullMode: 'liftCenter', pullOffsetX: 0, pullOffsetY: 0, controlPoints: [],
+      rimLacing: true, rimHoleMm: 1.6, rimPitchMm: 15, rimInsetMm: 3,
+      ...overrides?.pullCut,
     },
     kerfBend: {
       pattern: overrides?.kerfPattern ?? 'straight',

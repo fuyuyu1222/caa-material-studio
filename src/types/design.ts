@@ -104,6 +104,8 @@ export interface UnitModelAssemblyInfo {
   unitSizeMm: [number, number, number];
   triangleCount: number;
   sourceLabel: string;
+  /** Number of matched hole pairs and the actual equalized pitch on the inset path. */
+  rimLace?: { count: number; pitchMm: number; skipped: number; warning?: string };
   warning?: string;
 }
 
@@ -182,6 +184,11 @@ export interface PullCutConfig extends UnitConnectionConfig {
   pullMode: PullCutPullMode;
   pullOffsetX: number;
   pullOffsetY: number;
+  /** Rim-to-rim only. Dimensions are in the flat cutting pattern, in millimetres. */
+  rimLacing: boolean;
+  rimHoleMm: number;
+  rimPitchMm: number;
+  rimInsetMm: number;
   controlPoints?: PullCutControlPoint[];
   customPattern?: ImportedPullCut2D;
 }

@@ -2,7 +2,7 @@ import type { ControlHandle3D, PullCutControlPoint as Pin } from '../types/desig
 import type { SheetMesh } from './pullCutMesh';
 import { locateSheetPoint, sheetFaceAtHit, type SheetHit } from './pullCutPorts';
 
-type Sheet = SheetMesh & {rim: number[]; walls: number[]};
+type Sheet = SheetMesh & {rim: number[]; fixedRim?: number[]; walls: number[]};
 type XYZ = Pin['offset'];
 type Graph = {to: number; length: number}[][];
 type Field = {
@@ -70,7 +70,7 @@ function prepare(sheet: Sheet, diameter: number, pins: Pin[], lockRim: boolean) 
   const {graph}=entry, {points}=sheet;
   const warnings:string[]=[], fields:Field[]=[];
   const width=.02*diameter;
-  const rim=lockRim ? distances(graph,sheet.rim,()=>0,width) : undefined;
+  const rim=lockRim ? distances(graph,sheet.fixedRim ?? sheet.rim,()=>0,width) : undefined;
   const total=new Float64Array(points.length).fill(1);
   const profiles:Float64Array[]=[];
   pins.forEach(({id,sheetPoint,faceHint,radius},pin) => {

@@ -19,6 +19,7 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
   const lace = origami && state.origami.hingeMode === 'edgeLace';
   const metal = origami && state.origami.hingeMode === 'metalFold';
   const pullCut = state.module === 'pullCut';
+  const rimLace = output.pullCutAssembly?.rimLace;
   const sliderLabel = pullCut ? '板材尺寸' : origami ? '板幅宽' : '整体尺寸';
   const sliderValue = pullCut ? state.pullCut.sheetDiameter : origami ? state.origami.sheetWidth : state.surface.scale;
   const layout = output.nestedLayout;
@@ -64,7 +65,15 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
       {output.origamiAssembly?.fabricationWarning && <p role="alert" className="bg-amber-50 px-5 py-2 text-amber-900">
         {output.origamiAssembly.fabricationWarning}
       </p>}
-      {lace || metal ? (
+      {rimLace?.warning && <p role="alert" className="bg-amber-50 px-5 py-2 text-amber-900">{rimLace.warning}</p>}
+      {rimLace ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-swiss-line bg-swiss-paper px-5 py-2 text-[11px]">
+          <strong>外圈穿线孔　<span className="font-mono text-swiss-cut">CUT · 本板 {holes} 孔</span>
+            {rimLace.count > 0 && <>　每片 {rimLace.count} 孔 · Ø{state.pullCut.rimHoleMm} mm · {rimLace.skipped ? '基础' : '实际'}孔距 {rimLace.pitchMm.toFixed(2)} mm</>}
+          </strong>
+          <span>{rimLace.count > 0 ? '红色小圆为切穿孔。将 PC1 和 PC2 同向叠合，对齐孔位后穿线。' : '本次图纸未生成穿线孔。请返回调整参数。'}</span>
+        </div>
+      ) : lace || metal ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-swiss-line bg-swiss-paper px-5 py-2 text-[11px]">
           <strong>{lace ? '打孔穿线' : '金属折叠 · 点划折痕'}　<span className="font-mono text-swiss-cut">
             CUT · 本板 {holes} 孔{metal && ` · ${slits} 条短缝`}</span></strong>
@@ -151,7 +160,7 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
             <select value={inspected?.id ?? ''} onChange={e => setPart(e.target.value)} className="bg-transparent">
               <option value="">选择编号</option>{placements.map(({ part }) => <option key={part.id} value={part.id}>{part.label}</option>)}
             </select>{inspected && <span>{inspected.width.toFixed(1)} × {inspected.height.toFixed(1)} mm
-              {(lace || metal) && inspected.cutCircles.length > 0 && ` · ${inspected.cutCircles.length} 孔 Ø${+(2*inspected.cutCircles[0].r).toFixed(2)} mm`}
+              {(rimLace || lace || metal) && inspected.cutCircles.length > 0 && ` · ${inspected.cutCircles.length} 孔 Ø${+(2*inspected.cutCircles[0].r).toFixed(2)} mm`}
             </span>}
           </label>}
         </div>
