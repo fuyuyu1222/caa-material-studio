@@ -1,7 +1,12 @@
 ﻿param(
   [string]$ProjectRoot = "",
   [switch]$SetupOnly,
-  [switch]$ForceReinstall
+  [switch]$ForceReinstall,
+  [switch]$SkipUpdate,
+  [switch]$UpdateOnly,
+  [switch]$ForceDeps,
+  [string]$RepoSlug = "fuyuyu1222/caa-material-studio",
+  [string]$Branch = "main"
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,6 +34,7 @@ $ToolsDir = Join-Path $ProjectRoot "tools"
 $NodeDir = Join-Path $ToolsDir "node"
 $PlatformToolsDir = Join-Path $ToolsDir "platform-tools"
 $TmpDir = Join-Path $ToolsDir ".tmp"
+$DepsMarker = Join-Path $ToolsDir ".deps-hash"
 
 function Write-Section([string]$Title) {
   Write-Host ""
@@ -176,7 +182,10 @@ function Get-TextFromUrl([string]$Url) {
   }
 }
 
-function Download-FileWithFallback([string[]]$Urls, [string]$OutFile, [string]$Label, [string]$ExpectedSha256 = "") {
+function Download-FileWithFallback(
+  [string[]]$Urls, [string]$OutFile, [string]$Label, [string]$ExpectedSha256 = "",
+  [int]$MinBytes = 102400, [string]$ArchiveCommit = ""
+) {
   $parent = Split-Path -Parent $OutFile
   if (-not (Test-Path -LiteralPath $parent)) {
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
@@ -194,7 +203,7 @@ function Download-FileWithFallback([string[]]$Urls, [string]$OutFile, [string]$L
       $code = Invoke-NativeStreaming -ExePath $curl.Source -Arguments @(
         "-fL", "--retry", "3", "--retry-delay", "2", "--connect-timeout", "15", "--progress-bar", "-o", $OutFile, $url
       )
-      if ($code -eq 0 -and (Test-Path -LiteralPath $OutFile) -and (Get-Item -LiteralPath $OutFile).Length -gt 102400) {
+      if ($code -eq 0 -and (Test-Path -LiteralPath $OutFile) -and (Get-Item -LiteralPath $OutFile).Length -ge $MinBytes) {
         $ok = $true
       } else {
         $lastErr = "curl.exe 下载失败（退出码 $code）"
@@ -205,7 +214,7 @@ function Download-FileWithFallback([string[]]$Urls, [string]$OutFile, [string]$L
       $ProgressPreference = "SilentlyContinue"
       try {
         Invoke-WebRequest -Uri $url -OutFile $OutFile -UseBasicParsing -TimeoutSec 180
-        if ((Test-Path -LiteralPath $OutFile) -and (Get-Item -LiteralPath $OutFile).Length -gt 102400) {
+        if ((Test-Path -LiteralPath $OutFile) -and (Get-Item -LiteralPath $OutFile).Length -ge $MinBytes) {
           $ok = $true
         }
       } catch {
@@ -215,6 +224,26 @@ function Download-FileWithFallback([string[]]$Urls, [string]$OutFile, [string]$L
       }
     }
     if ($ok) {
+      if ($ArchiveCommit) {
+        # GitHub git-archive ZIPs end with a 40-byte commit comment.
+        $stream = [IO.File]::OpenRead($OutFile)
+        try {
+          if ($stream.ReadByte() -ne 80 -or $stream.ReadByte() -ne 75) {
+            $lastErr = "下载内容不是 ZIP 文件"
+            Write-Warn "$lastErr，正在切换备用源…"
+            continue
+          }
+          $stream.Position = $stream.Length - 40
+          $tail = New-Object byte[] 40
+          [void]$stream.Read($tail, 0, 40)
+          $commit = [Text.Encoding]::ASCII.GetString($tail)
+        } finally { $stream.Dispose() }
+        if ($commit -match '^[0-9a-f]{40}$' -and $commit -ne $ArchiveCommit) {
+          $lastErr = "压缩包版本与 GitHub 提交号不一致"
+          Write-Warn "$lastErr，正在切换备用源…"
+          continue
+        }
+      }
       if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
         $actual = (Get-FileHash -LiteralPath $OutFile -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actual -ne $ExpectedSha256.ToLowerInvariant()) {
@@ -258,6 +287,145 @@ function Unblock-Tree([string]$DirPath) {
   } catch {}
 }
 
+function Get-PackageLockHash {
+  $parts = foreach ($name in "package.json", "package-lock.json") {
+    $file = Join-Path $ProjectRoot $name
+    if (Test-Path -LiteralPath $file -PathType Leaf) {
+      "$name=$((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash)"
+    }
+  }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($parts -join "|"))
+    return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace("-", "")
+  } finally { $sha.Dispose() }
+}
+
+function Get-RemoteLatestCommitSha([string]$RepoSlug, [string]$Branch) {
+  $atom = "https://github.com/$RepoSlug/commits/$Branch.atom"
+  $api = "https://api.github.com/repos/$RepoSlug/commits/$Branch"
+  $curl = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+  $ProgressPreference = "SilentlyContinue"
+  foreach ($url in @($atom, "https://ghfast.top/$atom", $api)) {
+    try {
+      if ($curl) {
+        $res = Invoke-NativeQuiet $curl.Source @("-fsSL", "--connect-timeout", "6", "--max-time", "12", $url)
+        if ($res.ExitCode -ne 0) { continue }
+        $body = $res.Output -join "`n"
+      } else {
+        $body = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 12).Content
+        if ($body -is [byte[]]) { $body = [Text.Encoding]::UTF8.GetString($body) }
+      }
+      if ($url -eq $api) {
+        $commit = ($body | ConvertFrom-Json).sha
+        if ($commit -match '^[0-9a-fA-F]{40}$') { return $commit }
+      } elseif ($body -match 'Grit::Commit/([0-9a-fA-F]{40})') {
+        return $Matches[1]
+      }
+    } catch { continue }
+  }
+  return $null
+}
+
+function Invoke-StudioGit([string[]]$Arguments) {
+  $result = Invoke-NativeQuiet "git.exe" (@("-C", $ProjectRoot) + $Arguments)
+  if ($result.ExitCode -ne 0) { throw "git $($Arguments -join ' ') 失败" }
+  return $result.Output
+}
+
+function Sync-LatestSource {
+  if ($UpdateOnly) { Write-Section "检查 GitHub 工作台更新" }
+  else { Write-Section "步骤 0 / 3 · 检查 GitHub 工作台更新" }
+  $sync = @{ Updated = $false; DepsChanged = $false; BootstrapChanged = $false }
+  if ($SkipUpdate) {
+    Write-Info "已跳过代码同步。"
+    return $sync
+  }
+
+  $beforeDeps = Get-PackageLockHash
+  $beforeScript = (Get-FileHash -LiteralPath $PSCommandPath).Hash
+  $isGit = Test-Path -LiteralPath (Join-Path $ProjectRoot ".git")
+  if ($isGit) {
+    if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+      Write-Warn "检测到 Git 工作区但未安装 Git，已跳过同步以保留本地修改。"
+      return $sync
+    }
+    try {
+      if (Invoke-StudioGit @("status", "--porcelain")) {
+        Write-Warn "检测到本地有未提交修改，已跳过自动同步，保留本地代码。"
+        return $sync
+      }
+      $current = Invoke-StudioGit @("rev-parse", "--abbrev-ref", "HEAD")
+      if ($current -cne $Branch) {
+        Write-Warn "当前分支为 $current，已跳过 $Branch 分支的同步。"
+        return $sync
+      }
+      $old = Invoke-StudioGit @("rev-parse", "HEAD")
+      $null = Invoke-StudioGit @("fetch", "origin", $Branch)
+      $remoteSha = Invoke-StudioGit @("rev-parse", "origin/$Branch")
+      if ($old -eq $remoteSha) {
+        Write-Ok "代码已是最新版本 ($($old.Substring(0,7)))。"
+        return $sync
+      }
+      $null = Invoke-StudioGit @("merge-base", "--is-ancestor", "HEAD", "origin/$Branch")
+    } catch {
+      Write-Warn "无法同步 Git（$($_.Exception.Message)）。请检查网络或分支是否已分叉，将继续使用本地代码。"
+      return $sync
+    }
+  } else {
+    $remoteSha = Get-RemoteLatestCommitSha $RepoSlug $Branch
+    if (-not $remoteSha) {
+      if ($UpdateOnly) { throw "当前无法连接 GitHub，无法检查更新，请检查网络连接后重试。" }
+      Write-Warn "当前无法连接 GitHub（或处于离线环境），将使用本地现有代码继续。"
+      return $sync
+    }
+    $marker = Join-Path $ToolsDir ".studio-commit"
+    if (-not $ForceReinstall -and (Test-Path -LiteralPath $marker) -and [IO.File]::ReadAllText($marker).Trim() -eq $remoteSha) {
+      Write-Ok "本地代码已是最新版本 ($($remoteSha.Substring(0,7)))。"
+      return $sync
+    }
+    $archive = "https://github.com/$RepoSlug/archive/refs/heads/$Branch.zip"
+    $urls = @(
+      "https://codeload.github.com/$RepoSlug/zip/refs/heads/$Branch",
+      $archive, "https://ghfast.top/$archive", "https://gh-proxy.com/$archive"
+    )
+    $zip = Join-Path $TmpDir "repo.zip"
+    $extract = Join-Path $TmpDir "repo-extract"
+    try {
+      Download-FileWithFallback -Urls $urls -OutFile $zip -Label "工作台源码" -MinBytes 10240 -ArchiveCommit $remoteSha
+      Expand-ZipFast $zip $extract
+      $root = Get-ChildItem -LiteralPath $extract -Directory | Where-Object {
+        Test-Path -LiteralPath (Join-Path $_.FullName "package.json") -PathType Leaf
+      } | Select-Object -First 1
+      if (-not $root) { throw "未找到工作台 package.json。" }
+    } catch {
+      if ($UpdateOnly) { throw "更新失败：$($_.Exception.Message)" }
+      Write-Warn "无法下载或解压最新源码，将继续使用本地代码。$($_.Exception.Message)"
+      return $sync
+    }
+  }
+
+  if ($isGit) {
+    try {
+      $null = Invoke-StudioGit @("pull", "--ff-only", "origin", $Branch)
+      $new = Invoke-StudioGit @("rev-parse", "HEAD")
+      Write-Ok "已同步最新代码：$($old.Substring(0,7)) → $($new.Substring(0,7))"
+    } catch {
+      Write-Warn "Git 快进更新失败，将继续使用本地代码。$($_.Exception.Message)"
+      return $sync
+    }
+  } else {
+    & (Join-Path $PSScriptRoot "windows-sync.ps1") -SourceRoot $root.FullName -ProjectRoot $ProjectRoot -RemoteSha $remoteSha
+    Unblock-Tree (Join-Path $ProjectRoot "scripts")
+    Get-ChildItem -LiteralPath $ProjectRoot -Filter "*.bat" -File | Unblock-File -ErrorAction SilentlyContinue
+    Write-Ok "已同步 GitHub 最新代码（$($remoteSha.Substring(0,7))）。"
+  }
+  $sync.Updated = $true
+  $sync.DepsChanged = $beforeDeps -ne (Get-PackageLockHash)
+  $sync.BootstrapChanged = $beforeScript -ne (Get-FileHash -LiteralPath $PSCommandPath).Hash
+  return $sync
+}
+
 function Resolve-NodeDownload([string]$Arch) {
   $mirrors = @(
     "https://cdn.npmmirror.com/binaries/node/latest-v22.x",
@@ -290,7 +458,8 @@ function Resolve-NodeDownload([string]$Arch) {
 }
 
 function Ensure-Node([string]$Arch) {
-  Write-Section "步骤 1 / 3 · 检查并配置 Node.js 运行环境"
+  if ($UpdateOnly) { Write-Section "检查并配置 Node.js 运行环境" }
+  else { Write-Section "步骤 1 / 3 · 检查并配置 Node.js 运行环境" }
 
   $bundledExe = Join-Path $NodeDir "node.exe"
   if (-not $ForceReinstall) {
@@ -438,7 +607,7 @@ function Invoke-NpmInstall($NodeInfo, [string]$Registry) {
   if (-not [string]::IsNullOrWhiteSpace($Registry)) {
     $argsList += "--registry=$Registry"
   }
-  Push-Location $ProjectRoot
+  Push-Location -LiteralPath $ProjectRoot
   try {
     if ($NodeInfo.NpmCli) {
       return Invoke-NativeStreaming -ExePath $NodeInfo.Exe -Arguments (@($NodeInfo.NpmCli) + $argsList)
@@ -449,23 +618,33 @@ function Invoke-NpmInstall($NodeInfo, [string]$Registry) {
   }
 }
 
-function Ensure-Dependencies($NodeInfo, [string]$Arch) {
-  Write-Section "步骤 3 / 3 · 检查并安装工作台依赖 (node_modules)"
+function Test-NeedsInstall([string]$Arch, [bool]$DepsChanged) {
+  return $ForceReinstall -or $ForceDeps -or $DepsChanged -or
+    -not (Test-DependenciesReady -Arch $Arch) -or
+    -not (Test-Path -LiteralPath $DepsMarker) -or
+    [IO.File]::ReadAllText($DepsMarker).Trim() -ne (Get-PackageLockHash)
+}
 
-  if (-not $ForceReinstall -and (Test-DependenciesReady -Arch $Arch)) {
+function Ensure-Dependencies($NodeInfo, [string]$Arch, [bool]$DepsChanged) {
+  if ($UpdateOnly) { Write-Section "检查并安装工作台依赖 (node_modules)" }
+  else { Write-Section "步骤 3 / 3 · 检查并安装工作台依赖 (node_modules)" }
+
+  if (-not (Test-NeedsInstall $Arch $DepsChanged)) {
     Write-Ok "工作台依赖与 Windows 原生组件均已就绪。"
     return
   }
 
   $nodeModulesDir = Join-Path $ProjectRoot "node_modules"
-  $hasOtherOsEsbuild = (Test-Path -LiteralPath (Join-Path $nodeModulesDir "@esbuild")) -and
-    (-not (Test-Path -LiteralPath (Join-Path $nodeModulesDir "@esbuild\win32-$Arch")))
+  $esbuild = Join-Path $nodeModulesDir "@esbuild"
+  $hasOtherOsEsbuild = -not (Test-Path -LiteralPath (Join-Path $esbuild "win32-$Arch")) -and
+    (Get-ChildItem -LiteralPath $esbuild -Directory -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -match '^(darwin|linux|android|freebsd|openbsd|netbsd|sunos|aix)-' })
 
   if ($hasOtherOsEsbuild) {
     Write-Warn "检测到 node_modules 来自 macOS / 其他平台，正在自动重装 Windows 原生依赖…"
     Remove-Item -LiteralPath $nodeModulesDir -Recurse -Force -ErrorAction SilentlyContinue
   } else {
-    Write-Info "首次运行：正在自动安装项目依赖（约 30 秒～2 分钟），请耐心等待…"
+    Write-Info "正在安装或更新项目依赖（约 30 秒～2 分钟），请耐心等待…"
   }
 
   $registries = @("https://registry.npmmirror.com", "https://registry.npmjs.org")
@@ -477,21 +656,13 @@ function Ensure-Dependencies($NodeInfo, [string]$Arch) {
       $installed = $true
       break
     }
-    if ($code -eq 0 -and -not (Test-DependenciesReady -Arch $Arch)) {
-      Write-Warn "检测到平台可选组件未完整写入，正在清理后重试…"
-      Remove-Item -LiteralPath $nodeModulesDir -Recurse -Force -ErrorAction SilentlyContinue
-      $code = Invoke-NpmInstall -NodeInfo $NodeInfo -Registry $reg
-      if ($code -eq 0 -and (Test-DependenciesReady -Arch $Arch)) {
-        $installed = $true
-        break
-      }
-    }
     Write-Warn "当前镜像源安装未完成，尝试切换备用源…"
   }
 
   if (-not $installed) {
     throw "npm 依赖安装失败，请检查网络连接后重新双击本脚本。"
   }
+  [IO.File]::WriteAllText($DepsMarker, (Get-PackageLockHash), [Text.UTF8Encoding]::new($false))
   Write-Ok "项目依赖安装完成。"
 }
 
@@ -511,12 +682,30 @@ try {
     New-Item -ItemType Directory -Path $ToolsDir -Force | Out-Null
   }
 
+  $sync = Sync-LatestSource
+  if ($sync.BootstrapChanged) {
+    Write-Info "启动脚本已更新，正在切换到新版本…"
+    & $PSCommandPath -ProjectRoot $ProjectRoot -SkipUpdate -SetupOnly:$SetupOnly -UpdateOnly:$UpdateOnly `
+      -ForceReinstall:$ForceReinstall -ForceDeps:($ForceDeps -or $sync.DepsChanged) -RepoSlug $RepoSlug -Branch $Branch
+    exit $LASTEXITCODE
+  }
+
   $arch = Get-WindowsArch
   Write-Info "系统架构：Windows $arch"
 
+  if ($UpdateOnly) {
+    if (Test-NeedsInstall $arch $sync.DepsChanged) {
+      $nodeInfo = Ensure-Node -Arch $arch
+      Ensure-Dependencies -NodeInfo $nodeInfo -Arch $arch -DepsChanged $sync.DepsChanged
+    }
+    Clean-Temp
+    Write-Ok "更新检查结束，未启动工作台。"
+    exit 0
+  }
+
   $nodeInfo = Ensure-Node -Arch $arch
   $adbExe = Ensure-PlatformTools
-  Ensure-Dependencies -NodeInfo $nodeInfo -Arch $arch
+  Ensure-Dependencies -NodeInfo $nodeInfo -Arch $arch -DepsChanged $sync.DepsChanged
   Clean-Temp
 
   # Warm up ADB server (non-fatal)
@@ -525,7 +714,7 @@ try {
   Write-Host ""
   Write-Host "============================================================" -ForegroundColor Green
   Write-Host "  所有环境配置已完成！（Node.js + platform-tools + 项目依赖）" -ForegroundColor Green
-  Write-Host "  * 后续再次双击即可秒开，无需重复下载 *" -ForegroundColor Gray
+  Write-Host "  * 后续启动会检查 GitHub 更新，离线时使用已有代码 *" -ForegroundColor Gray
   Write-Host "  * 若 Windows 弹出防火墙提示，点「允许访问」即可 *" -ForegroundColor Gray
   Write-Host "============================================================" -ForegroundColor Green
 

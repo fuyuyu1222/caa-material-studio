@@ -10,11 +10,15 @@ if not exist "%PS_EXE%" (
     where pwsh >nul 2>nul && set "PS_EXE=pwsh" || set "PS_EXE=powershell"
 )
 
-"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "scripts\windows-bootstrap.ps1"
-set "EXIT_CODE=%errorlevel%"
-echo.
-if not "%EXIT_CODE%"=="0" (
-    echo 运行过程中出现错误，请查看上方提示信息。
+rem Parse the whole tail before the updater can replace this batch file.
+setlocal EnableDelayedExpansion
+(
+    "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "scripts\windows-bootstrap.ps1"
+    set "EXIT_CODE=!errorlevel!"
+    echo.
+    if not "!EXIT_CODE!"=="0" (
+        echo 运行过程中出现错误，请查看上方提示信息。
+    )
+    pause
+    exit /b !EXIT_CODE!
 )
-pause
-exit /b %EXIT_CODE%

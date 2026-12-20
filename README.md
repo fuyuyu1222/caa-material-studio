@@ -93,12 +93,16 @@ GLB 按「显示穿线」开关导出装配状态，隐藏线材仍保留上下�
 ## 二、本地开发、Windows 一键自动配置与 PICO 直连
 
 ### Windows 一键自动配置并启动（推荐，免手动装 Node / ADB）
-直接双击根目录的 **`启动工作台_Windows.bat`**（或先双击 **`一键配置环境_Windows.bat`** 仅预装环境）：
-- 自动检测并下载便携版 **Node.js 22 LTS** 到 `tools/node/`（无需管理员权限，优先国内镜像并校验 SHA-256）；
-- 自动下载 **Google Android `platform-tools`（ADB）** 到 `tools/platform-tools/`；
-- 自动安装项目依赖（如文件夹从 macOS 拷贝过来，会自动重装 Windows 原生依赖）；
-- 配置完成后自动启动本地工作台并在浏览器打开 `http://localhost:5173/#phase=2`；
-- 首次需联网约 1～2 分钟，之后每次双击均可离线秒开，且整个文件夹拷到其他同架构 Windows 电脑也能直接离线运行。
+- **新电脑**只需下载或接收一个 [在线一键安装_MaterialStudio_Windows.bat](./在线一键安装_MaterialStudio_Windows.bat)，放在希望安装的位置双击。首次需联网，无需 Git 或拷贝整个项目。脚本在旁边创建 `material-studio/`，自动配置 Node.js（缺少时下载便携版 22 LTS）、Google ADB 和项目依赖，然后打开工作台。在项目根目录运行时会沿用当前目录。
+- **日常启动**双击 `启动工作台_Windows.bat`，浏览器会打开 `http://localhost:5173/#phase=2`。仅预装环境可双击 `一键配置环境_Windows.bat`。两者都会先检查并同步 GitHub 的 `main` 分支。连不上 GitHub 时自动使用本地代码，已配好环境的电脑可离线启动。
+- **只更新**双击 `一键更新工作台_Windows.bat`，按需更新依赖，不启动服务。
+
+同步源码时保留 `tools/`、`node_modules/`、`dist/` 和 `.env.local` 等本地配置。从 macOS 复制来的原生依赖会重新安装。GitHub 直连失败时会尝试第三方镜像。
+
+- **普通文件夹**会覆盖同名源码，并清理 `src/`、`scripts/`、`public/`、`server/`、`api/`、`functions/`、`worker/` 中远端已删除或本地独有的文件。
+- **Git 工作区**只做快进更新。有未提交修改、不在 `main` 分支或未安装 Git 时会跳过同步。
+
+如需跳过源码更新，可运行 `powershell -ExecutionPolicy Bypass -File .\scripts\windows-bootstrap.ps1 -SkipUpdate`。
 
 ### macOS 一键启动
 双击根目录的 **`启动工作台_macOS.command`**（首次若提示未验证开发者，右键点「打开」放行一次）。
