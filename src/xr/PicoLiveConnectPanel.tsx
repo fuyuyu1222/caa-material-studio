@@ -126,17 +126,28 @@ export function PicoConnectToolbar({ bridgeStatus, headsetConnected, onLaunchPic
   </div>;
 }
 
-export type LiveHudSample = Pick<XRLiveTelemetry, 'timestamp' | 'lastAction' | 'toolMode' | 'currentStep' | 'immersive'>;
+type LiveHudSample = Pick<XRLiveTelemetry, 'lastAction' | 'toolMode' | 'currentStep' | 'immersive'>;
 
-export function PicoLiveHudOverlay({ sample, ...mirror }: MirrorControls & { sample: LiveHudSample | null }) {
-  const [expired, setExpired] = useState(false);
+export function PicoLiveHudOverlay({ remoteTelemetryRef, ...mirror }: MirrorControls & {
+  remoteTelemetryRef: React.RefObject<XRLiveTelemetry>;
+}) {
+  const [sample, setSample] = useState<LiveHudSample | null>(null);
   useEffect(() => {
-    setExpired(false);
-    if (!sample) return;
-    const timer = window.setTimeout(() => setExpired(true), 3000);
-    return () => window.clearTimeout(timer);
-  }, [sample]);
-  const live = !!sample && !expired;
+    // The stream clears the ref on timeout/disconnect. Ignore pose and clock changes.
+    let previous: LiveHudSample | null = null;
+    function refresh() {
+      const next = remoteTelemetryRef.current;
+      if (previous?.immersive === next?.immersive && previous?.toolMode === next?.toolMode &&
+          previous?.lastAction === next?.lastAction && previous?.currentStep === next?.currentStep) return;
+      previous = next && { immersive: next.immersive, toolMode: next.toolMode,
+        lastAction: next.lastAction, currentStep: next.currentStep };
+      setSample(previous);
+    }
+    refresh();
+    const timer = window.setInterval(refresh, 350);
+    return () => window.clearInterval(timer);
+  }, [remoteTelemetryRef]);
+  const live = !!sample;
   return <div className="pointer-events-none absolute inset-x-3 bottom-[18%] z-20 flex justify-start text-[11px]">
     <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-white/15 bg-slate-950/85 px-3 py-2 text-white shadow-lg backdrop-blur-md">
       <div className="min-w-0">

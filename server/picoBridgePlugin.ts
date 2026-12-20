@@ -213,14 +213,14 @@ function lanUrls(port: number) {
   return [...urls];
 }
 
-// Share both in-flight work and the result for 350 ms, including failed captures.
-function screenCache<T>(load: (key: string) => Promise<T>) {
+// Start the TTL after settlement so a slow adb process never races another probe.
+function cachedProbe<T>(load: (key: string) => Promise<T>, ttlMs: number) {
   const pending = new Map<string, Promise<T>>();
   return (key: string) => {
     let task = pending.get(key);
     if (!task) {
       task = load(key).finally(() => {
-        setTimeout(() => pending.delete(key), 350).unref();
+        setTimeout(() => pending.delete(key), ttlMs).unref();
       });
       pending.set(key, task);
     }
@@ -232,16 +232,16 @@ const run = promisify(execFile);
 const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
 function createPicoHandler() {
-  const screenDevices = screenCache(listDevices);
-  const capture = screenCache(async serial => {
+  const devices = cachedProbe(listDevices, 3500);
+  const capture = cachedProbe(async serial => {
     const adb = findAdbPath();
     if (!adb) throw new Error(noDeviceMessage);
     const { stdout } = await run(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], {
-      encoding: 'buffer', timeout: 4000, maxBuffer: 32 * 1024 * 1024,
+      encoding: 'buffer', timeout: 4000, maxBuffer: 32 * 1024 * 1024, windowsHide: true,
     });
     if (!stdout.subarray(0, 4).equals(pngHeader)) throw new Error('头显未返回有效的 PNG 图像。');
     return stdout;
-  });
+  }, 350);
 
   return async (req: IncomingMessage, res: ServerResponse, url: URL, room: Room, port: number) => {
     const adb = findAdbPath();
@@ -254,7 +254,7 @@ function createPicoHandler() {
         adbPath: adb,
         port,
         lanUrls: lanUrls(port),
-        devices: adb ? await listDevices(adb).catch(() => []) : [],
+        devices: adb ? await devices(adb).catch(() => []) : [],
         activeRoom: roomName(searchParams.get('room')),
         ...presence(room),
         lastStateRev: room.state?.rev ?? 0,
@@ -266,7 +266,7 @@ function createPicoHandler() {
       if (req.method !== 'GET') throw new HttpError(405, '仅支持 GET 请求。');
       try {
         if (!adb) throw new Error(noDeviceMessage);
-        const target = selectDevice(await screenDevices(adb), searchParams.get('serial') || undefined);
+        const target = selectDevice(await devices(adb), searchParams.get('serial') || undefined);
         if (!target) throw new Error(noDeviceMessage);
         const png = await capture(target.serial);
         res.writeHead(200, { 'Content-Type': 'image/png' });
@@ -285,7 +285,7 @@ function createPicoHandler() {
     if ((body.serial != null && typeof body.serial !== 'string') || (body.url != null && typeof body.url !== 'string')) {
       throw new HttpError(400, '设备序列号和网址须为字符串。');
     }
-    const target = adb && selectDevice(await listDevices(adb).catch(() => []), body.serial);
+    const target = adb && selectDevice(await devices(adb).catch(() => []), body.serial);
     if (!adb || !target) return json(res, { ok: false, error: noDeviceMessage });
     if (pathname === '/api/pico/launch') {
       return json(res, await launchBrowser(adb, target.serial, port, roomName(body.room), body.url));

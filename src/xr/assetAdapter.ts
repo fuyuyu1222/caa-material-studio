@@ -262,8 +262,29 @@ export async function importXRAssetFiles(
   if (manifest) offset.set(0, 0, 0);
   offset.y = -totalBox.min.y;
   if (offset.lengthSq() > 1e-16) {
-    for (const item of parsedMeshes) item.geometry.translate(...offset.toArray());
+    for (const { geometry } of parsedMeshes) {
+      geometry.translate(offset.x, offset.y, offset.z);
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+    }
     totalBox.translate(offset);
+  }
+
+  let autoScaledFromMeters: [number, number, number] | undefined;
+  if (!manifest && settings.fitDeskMeters && settings.fitDeskMeters > 0) {
+    const rawSize = totalBox.getSize(new Vector3());
+    const maxExtent = Math.max(rawSize.x, rawSize.y, rawSize.z);
+    if (maxExtent > 0.65 || (maxExtent > 0 && maxExtent < 0.03)) {
+      const factor = settings.fitDeskMeters / maxExtent;
+      autoScaledFromMeters = [rawSize.x, rawSize.y, rawSize.z];
+      for (const item of parsedMeshes) {
+        item.geometry.scale(factor, factor, factor);
+        item.geometry.computeBoundingBox();
+        item.geometry.computeBoundingSphere();
+      }
+      totalBox.min.multiplyScalar(factor);
+      totalBox.max.multiplyScalar(factor);
+    }
   }
 
   const sceneCenter = totalBox.getCenter(new Vector3());
@@ -368,12 +389,17 @@ export async function importXRAssetFiles(
     designState: manifest?.designState,
   };
 
+  const fmtMeters = (v: number) => (v >= 1 ? `${v.toFixed(1)}m` : `${Math.round(v * 1000)}mm`);
+  const fitNote = autoScaledFromMeters
+    ? `（原 ${autoScaledFromMeters.map(fmtMeters).join('×')} → 已适配桌面 ${finalSizeMm.join('×')}mm）`
+    : '';
+
   return {
     asset,
     designState: manifest?.designState,
     summary: manifest
       ? `已导入 ${modelTitle} + 装配清单（${parts.length} 件 / ${assemblySteps.length} 步）`
-      : `已导入 ${modelTitle} · ${parts.length === 1 ? '仅识别到一个整体' : parts.length + ' 件可独立拆装'}`,
+      : `已导入 ${modelTitle}${fitNote} · ${parts.length === 1 ? '仅识别到一个整体' : parts.length + ' 件可独立拆装'}`,
   };
 }
 

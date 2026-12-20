@@ -13,6 +13,8 @@ export interface ModelImportSettings {
   split?: 'auto' | 'objects' | 'shells';
   unit?: 'mm' | 'cm' | 'm';
   up?: 'Y' | 'Z';
+  /** Auto-scale standalone models larger than 0.65m or smaller than 0.03m to fit this max side (meters). */
+  fitDeskMeters?: number;
 }
 type SourceMesh = {
   name: string;
@@ -162,7 +164,7 @@ export async function readModelMeshes(files: File[], settings: ModelImportSettin
   }
   const cad = format === 'STEP';
   const up = gltf ? 'Y' : settings.up ?? (cad || format === 'STL' ? 'Z' : 'Y');
-  const unit = gltf ? 'm' : cad ? 'mm' : settings.unit ?? 'mm';
+  const unit = cad ? 'mm' : settings.unit ?? (gltf ? 'm' : 'mm');
   const scale = { m: 1, cm: 0.01, mm: 0.001 }[unit];
   const meshes: SourceMesh[] = [];
   let triangles = 0;

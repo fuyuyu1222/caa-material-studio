@@ -230,6 +230,7 @@ export default function App() {
         anchor: last?.anchor, desk: last?.desk, enableDeskPhysics: last?.enableDeskPhysics,
         overlayStyle: last?.overlayStyle, animateInsertion: last?.animateInsertion,
         currentStep: Math.min(last?.currentStep ?? 1, output.assemblySteps.length),
+        checkedPartIds: last?.importedAsset ? [] : last?.checkedPartIds,
         explodedFactor: last?.explodedFactor, partTransforms: last?.importedAsset ? {} : last?.partTransforms,
       });
       if (sent && sent.rev > (lastRoomState.current?.rev ?? 0)) lastRoomState.current = sent;
@@ -297,7 +298,7 @@ export default function App() {
     if (patch.kerfBend?.pivotMotionDeg !== undefined || patch.kerfBend?.assemblyMode || patch.module) setPlaying(false);
     if (patch.unitModel?.pivotMotionDeg !== undefined || patch.unitModel?.assemblyMode || patch.module) setUnitPlaying(false);
     if (patch.pullCut?.pivotMotionDeg !== undefined || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout || patch.module) setPullPlaying(false);
-    if (patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout ||
+    if (patch.surface?.type || patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout ||
         patch.module === 'origami' || (patch.origami?.assemblyMode && patch.origami.assemblyMode !== parameters.origami.assemblyMode) ||
         (patch.origami?.hingeMode && patch.origami.hingeMode !== parameters.origami.hingeMode) ||
         patch.module === 'pullCut' || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout ||

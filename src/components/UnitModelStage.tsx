@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Vector3 } from 'three';
 import { pullCutName, PULLCUT_CONNECT_LAYOUTS, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
-import { findHingePairs, findSameSideEdge, hingeEdgeKey, planUnitColumnCopy, requiredPortCount, selectedUnitPorts, SNAP_UNIT_LIMIT,
-  snapEdgeAvailability, suggestHingePorts } from '../engine/unitModel';
-import { portTangent } from '../engine/unitModelPorts';
+import { findHingePairs, findSameSideEdge, hingeEdgeKey, oppositeHingeIds, planUnitColumnCopy, requiredPortCount, selectedUnitPorts, SNAP_UNIT_LIMIT,
+  snapEdgeAvailability, suggestHingePorts, unrotateUnitPort } from '../engine/unitModel';
 import { pickPullCutPoint } from '../engine/pullCut';
 import type { SheetHit } from '../engine/pullCutPorts';
 import type { PullCutConfig, SurfaceType, UnitConnectionConfig, UnitModelAssemblyInfo, UnitModelConfig, UnitModelPortAnchor3D,
@@ -28,9 +27,8 @@ export function unitModeName(config: UnitModelConfig | PullCutConfig, surface: S
 }
 
 // Parents precede their children. Removing a port or a branch must also remove its descendants.
-function validBranches(units: UnitModelSnappedUnit[], ports: UnitModelPortDef[], rootId: string) {
+function validBranches(units: UnitModelSnappedUnit[], available: Set<string>, rootId: string) {
   const ids = new Set([rootId]);
-  const available = new Set(ports.map(p => p.id));
   return units.filter(u => {
     if (!ids.has(u.parentId) || !available.has(u.parentPortId) || !available.has(u.childPortId)) return false;
     if ((u.parentPortId2 && !available.has(u.parentPortId2)) || (u.childPortId2 && !available.has(u.childPortId2))) return false;
@@ -132,11 +130,12 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   const ports = selectedUnitPorts(config);
   const units = config.snappedUnits;
   const root = assembly?.ports.filter(p => p.unitId === rootId) ?? [];
-  const snapLinkMode = root.length >= 2 ? linkMode : 'single';
+  const realRoot = root.filter(p => !p.isDerived);
+  const snapLinkMode = realRoot.length >= 2 ? linkMode : 'single';
   const twoPoint = snapLinkMode === 'twoPoint';
   const snapping = mode === 'connect' && config.connectLayout === 'snap';
-  const childPort = root.find(p => p.portId === childId)?.portId ?? root[0]?.portId ?? '';
-  const open = assembly?.ports.filter(p => !p.occupied) ?? [];
+  const childPort = realRoot.find(p => p.portId === childId)?.portId ?? realRoot[0]?.portId ?? '';
+  const open = assembly?.ports.filter(p => !p.occupied && !p.isDerived) ?? [];
   const { portsByUnit, blockedEdges, freeByUnit } = useMemo(() => {
     const { portsByUnit, blockedEdges } = snapping && twoPoint && assembly ? snapEdgeAvailability(assembly)
       : { portsByUnit: new Map<string, UnitModelPortAnchor3D[]>(), blockedEdges: new Set<string>() };
@@ -157,7 +156,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     setPendingParentPort(null);
   }, [mode, config.connectLayout, snapLinkMode, config.connectionPorts, units.length]);
   function setSnapLinkMode(next: SnapLinkMode) {
-    if (next === 'twoPoint' && root.length < 2) return;
+    if (next === 'twoPoint' && realRoot.length < 2) return;
     if (!pullCut && next === 'twoPoint' && !twoPoint && !units.length && !config.connectionPorts.length) {
       // The single-point defaults can have unequal spans. Use corner pairs for a fresh strip.
       update({ connectionPorts: suggestHingePorts(config) });
@@ -170,7 +169,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     update({ snappedUnits });
   }
   function prune(remaining: UnitModelSnappedUnit[]) {
-    setUnits(validBranches(remaining, root.map(p => ({ ...p, id: p.portId })), rootId));
+    setUnits(validBranches(remaining, new Set(root.map(p => p.portId)), rootId));
   }
   function removeUnit(id: string) {
     prune(units.filter(u => u.id !== id));
@@ -193,7 +192,13 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   }
   function setPorts(connectionPorts: UnitModelPortDef[], reset = false) {
     setEditingPoints(false);
-    const snappedUnits = reset ? [] : validBranches(units, connectionPorts, rootId);
+    const available = new Set(connectionPorts.map(p => p.id));
+    // The editor has no derived markers. Reconstruct their IDs only while
+    // both original picks still define the same two-point frame.
+    if (connectionPorts.length === 2 && ports.length === 2 && ports.every(p => available.has(p.id))) {
+      for (const id of oppositeHingeIds([...available])) available.add(id);
+    }
+    const snappedUnits = reset ? [] : validBranches(units, available, rootId);
     if (!snappedUnits.some(u => u.id === selectedId)) select('');
     if (reset) setChildPort('');
     update({ connectionPorts, snappedUnits });
@@ -216,8 +221,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   function addCustomPort(position: XYZ, normal: XYZ, hit?: SheetHit) {
     const id = nextPortId();
     if (!id || root.some(p => new Vector3(...p.position).distanceToSquared(new Vector3(...position)) < 1e-12)) return;
-    const n = new Vector3(...normal).normalize();
-    if (!n.lengthSq()) return;
+    if (!new Vector3(...normal).lengthSq()) return;
     const prefix = kind === 'face' ? '自定义面 ' : '自定义点 ';
     let index = 1;
     while (ports.some(p => p.label === prefix + index)) index++;
@@ -228,8 +232,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
       return setPorts([...ports, { id, kind, targetIndex: -1, label: prefix + index, sheetPoint }]);
     }
     setPorts([...ports, { id, kind, targetIndex: -1, label: prefix + index,
-      customPosition: new Vector3(...position).divideScalar(config.targetSizeMm).toArray(),
-      customNormal: n.toArray(), customTangent: portTangent(n).toArray() }]);
+      ...unrotateUnitPort(config,position,normal) }]);
   }
   function attach(anchor?: UnitModelPortAnchor3D) {
     if (!canAttach) return;
@@ -271,7 +274,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     colSide, setColSide, colRollDeg, setColRollDeg, canCopyColumn: !!columnPlan,
     copyColumnCount: columnPlan?.units.length ?? 0, copyColumn, columnGroups, undoColumn, setColumnRoll, setColumnFlip,
     rollDeg, setRollDeg, tiltDeg, setTiltDeg, flip, setFlip, childPort, setChildPort, lastCompose,
-    stage, setCompose, ports, root, setPorts, removePort, toggleCandidate, addCustomPort,
+    stage, setCompose, ports, root, realRoot, setPorts, removePort, toggleCandidate, addCustomPort,
     canAttach, attach, setUnits, removeUnit };
 }
 export type UnitModelTools = ReturnType<typeof useUnitModelTools>;

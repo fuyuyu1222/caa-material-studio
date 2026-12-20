@@ -1,5 +1,6 @@
 import { MathUtils } from 'three';
-import type { DeepPartial, DesignState } from '../types/design';
+import { DEFAULT_DESIGN_STATE, SURFACE_PRESETS } from '../data/presets';
+import type { DeepPartial, DesignState, ModuleType, SurfaceType } from '../types/design';
 import type { XRAnchorTransform } from './types';
 
 export const toolModes = [
@@ -12,6 +13,45 @@ export const modules = [
   ['weaving', '编织'], ['origami', '折纸'], ['kerfBend', '切缝'],
 ] as const;
 export const surfaces = [['mobius', '莫比乌斯'], ['torus', '圆环拱'], ['saddle', '马鞍面']] as const;
+
+export function activeSurface(state: DesignState): SurfaceType | null {
+  switch (state.module) {
+    case 'kerfBend':
+    case 'pullCut': return null;
+    case 'selfLock': return state.selfLock.viewMode === 'surface' ? state.surface.type : null;
+    case 'origami':
+    case 'unitModel': return state[state.module].assemblyMode === 'surface' ? state.surface.type : null;
+    default: return state.surface.type;
+  }
+}
+
+export function buildSurfaceSwitchPatch(state: DesignState, type: SurfaceType): DeepPartial<DesignState> {
+  const { config } = SURFACE_PRESETS.find(preset => preset.type === type)!;
+  const surface = { ...config, controlPoints: config.controlPoints.map(point => ({ ...point })) };
+  return { ...buildEnableControlPointsPatch(state), surface };
+}
+
+// Keep the user's surface dimensions and offsets when enabling deformation.
+export function buildEnableControlPointsPatch(state: DesignState): DeepPartial<DesignState> {
+  switch (state.module) {
+    case 'kerfBend':
+    case 'pullCut': return { module: 'selfLock', selfLock: { viewMode: 'surface' } };
+    case 'selfLock': return { selfLock: { viewMode: 'surface' } };
+    case 'origami': return { origami: { assemblyMode: 'surface' } };
+    case 'unitModel': return { unitModel: { assemblyMode: 'surface' } };
+    default: return {};
+  }
+}
+
+export function buildModuleSwitchPatch(state: DesignState, module: ModuleType): DeepPartial<DesignState> {
+  if (module === 'origami') {
+    const fold = state.origami?.foldProgress;
+    if (!Number.isFinite(fold) || fold < 0 || fold > 1) {
+      return { module, origami: { foldProgress: DEFAULT_DESIGN_STATE.origami.foldProgress } };
+    }
+  }
+  return { module };
+}
 
 // The panel steps are relative to the live value. HTML sliders use finer increments
 // so presets between steps and both ends of a non-divisible range remain accessible.

@@ -58,6 +58,13 @@ export function DesktopSpatialInput(props: SpatialInputProps) {
         props.onDeskPoint('press', drag.start.toArray());
       } else if (target?.kind === 'bar') {
         drag.panel = { ...input.panelOffset };
+      } else if (target?.kind === 'point' && options.showControlPoints) {
+        props.onSelectModel('active');
+        const handle = controlHandles.find(h => h.id === target.id);
+        if (!handle) { drag = null; return; }
+        drag.point = new PointDrag(handle, drag.start, surfaceScale);
+        input.livePoints.set(handle.id, drag.point.preview);
+        onSelectHandle(handle.id);
       } else if (!ui && options.toolMode === 'move-model') {
         const id = target?.kind === 'model' ? target.id : target ? 'active' : props.selectedModelId;
         const anchor = modelAnchor(props, id);
@@ -77,13 +84,6 @@ export function DesktopSpatialInput(props: SpatialInputProps) {
         props.onSelectModel(target.id);
         drag = null;
         return;
-      } else if (target.kind === 'point' && options.showControlPoints) {
-        props.onSelectModel('active');
-        const handle = controlHandles.find(h => h.id === target.id);
-        if (!handle) { drag = null; return; }
-        drag.point = new PointDrag(handle, drag.start, surfaceScale);
-        input.livePoints.set(handle.id, drag.point.preview);
-        onSelectHandle(handle.id);
       } else if (target.kind === 'part') {
         props.onSelectModel('active');
         if (options.toolMode !== 'grab-part') { drag = null; return; }

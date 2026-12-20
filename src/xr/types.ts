@@ -269,7 +269,7 @@ export const DEFAULT_XR_OPTIONS: XRAssemblyOptions = {
   toolMode: 'grab-part',
   showControlPoints: false,
   enableDeskPhysics: true,
-  xrResolutionScale: 1.4,
+  xrResolutionScale: 1.15,
   currentStep: 1,
   focusedPartId: null,
   checkedPartIds: [],

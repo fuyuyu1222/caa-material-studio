@@ -30,6 +30,7 @@ export interface XRLiveTelemetry {
   desk?: XRDeskSurface;
   partTransforms?: Record<string, XRPartTransform>;
   toolMode?: XRToolMode;
+  showControlPoints?: boolean;
   panelTab?: string;
   currentStep?: number;
   explodedFactor?: number;
@@ -44,7 +45,9 @@ export interface XRLiveRoomModelState {
   source: XRLiveRole;
   clientId: string;
   title: string;
+  checkedPartIds?: string[];
   designState?: DesignState;
+  foldPlaying?: boolean;
   materialOverride?: MaterialId | null;
   overlayStyle?: XROverlayStyle;
   currentStep?: number;
@@ -52,6 +55,7 @@ export interface XRLiveRoomModelState {
   animateInsertion?: boolean;
   enableDeskPhysics?: boolean;
   toolMode?: XRToolMode;
+  showControlPoints?: boolean;
   anchor?: XRAnchorTransform;
   desk?: XRDeskSurface;
   partTransforms?: Record<string, XRPartTransform>;

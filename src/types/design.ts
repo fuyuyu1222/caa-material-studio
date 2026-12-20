@@ -69,6 +69,8 @@ export interface UnitModelPortAnchor3D {
   occupied?: boolean;
   selected?: boolean;
   isCustom?: boolean;
+  /** Generated hinge anchor, never a user-selectable port in the unit editor. */
+  isDerived?: boolean;
 }
 
 export interface UnitModelJoint3D {
@@ -133,6 +135,9 @@ export interface UnitModelConfig extends UnitConnectionConfig {
   customMesh?: ImportedUnitMesh3D;
   targetSizeMm: number;
   orientation: UnitModelOrientation;
+  unitRotateX?: number;
+  unitRotateY?: number;
+  unitRotateZ?: number;
   surfaceCols: number;
   surfaceRows: number;
   surfaceUnitScale: number;

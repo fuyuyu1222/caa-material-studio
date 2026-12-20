@@ -90,8 +90,20 @@ GLB 按「显示穿线」开关导出装配状态，隐藏线材仍保留上下�
 
 ---
 
-## 二、本地开发与课堂局域网启动
+## 二、本地开发、Windows 一键自动配置与 PICO 直连
 
+### Windows 一键自动配置并启动（推荐，免手动装 Node / ADB）
+直接双击根目录的 **`启动工作台_Windows.bat`**（或先双击 **`一键配置环境_Windows.bat`** 仅预装环境）：
+- 自动检测并下载便携版 **Node.js 22 LTS** 到 `tools/node/`（无需管理员权限，优先国内镜像并校验 SHA-256）；
+- 自动下载 **Google Android `platform-tools`（ADB）** 到 `tools/platform-tools/`；
+- 自动安装项目依赖（如文件夹从 macOS 拷贝过来，会自动重装 Windows 原生依赖）；
+- 配置完成后自动启动本地工作台并在浏览器打开 `http://localhost:5173/#phase=2`；
+- 首次需联网约 1～2 分钟，之后每次双击均可离线秒开，且整个文件夹拷到其他同架构 Windows 电脑也能直接离线运行。
+
+### macOS 一键启动
+双击根目录的 **`启动工作台_macOS.command`**（首次若提示未验证开发者，右键点「打开」放行一次）。
+
+### 手动命令行启动
 ```bash
 cd material-studio
 npm install        # 首次运行需要，已安装可跳过

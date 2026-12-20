@@ -2,6 +2,48 @@ import { Box3, BufferGeometry, Group, MathUtils, Matrix4, Quaternion, Vector3 } 
 import { applyAnchor, applyAnchorTransformToMatrix, evaluateDeskPlacement } from './deskPhysics';
 import type { XRAnchorTransform, XRDeskSurface, XRPartItem, XRPartTransform } from './types';
 
+function finiteVector(v: Vector3) {
+  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
+export function invertible(matrix: Matrix4) {
+  const det = matrix.determinant();
+  return Number.isFinite(det) && Math.abs(det) > 1e-12;
+}
+
+// Check before normalizing. Three maps a zero quaternion to identity, hiding a bad pose.
+export function normalizePartPose({ position, quaternion }: { position: Vector3; quaternion: Quaternion }) {
+  const lengthSq = quaternion.lengthSq();
+  if (!finiteVector(position) || !Number.isFinite(lengthSq) || lengthSq <= 1e-12 ||
+      !Number.isFinite(quaternion.x) || !Number.isFinite(quaternion.y) ||
+      !Number.isFinite(quaternion.z) || !Number.isFinite(quaternion.w)) {
+    position.setScalar(0);
+    quaternion.identity();
+    return false;
+  }
+  if (Math.abs(lengthSq - 1) > 1e-12) quaternion.normalize();
+  return true;
+}
+
+export function normalizedTransform(value: XRPartTransform): XRPartTransform | null {
+  const p = value?.position, q = value?.quaternion;
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite) ||
+      !Array.isArray(q) || q.length !== 4 || !q.every(Number.isFinite)) return null;
+  const length = Math.hypot(...q);
+  if (!Number.isFinite(length) || length <= 1e-6) return null;
+  if (Math.abs(length - 1) <= 1e-12) return value;
+  return { position: p, quaternion: [q[0] / length, q[1] / length, q[2] / length, q[3] / length] };
+}
+
+export function validPartTransforms(poses: Record<string, XRPartTransform>) {
+  const result: Record<string, XRPartTransform> = Object.create(null);
+  for (const id of Object.keys(poses)) {
+    const pose = normalizedTransform(poses[id]);
+    if (pose) result[id] = pose;
+  }
+  return result;
+}
+
 const GRAVITY = 8.6;
 const HOME_QUAT = new Quaternion();
 const SNAP_ANGLE = MathUtils.degToRad(48);
@@ -219,10 +261,15 @@ export class SpatialPhysicsEngine {
 
   private launchPart(args: PartDrop, slot?: Vector3) {
     const { partId, pivot, localBounds, anchorScale, surface, velocityWorld, angularVelocity } = args;
-    if (!surface.enabled || !pivot.parent) return false;
+    if (!normalizePartPose(pivot) || !surface.enabled || !pivot.parent ||
+        !Number.isFinite(anchorScale) || anchorScale <= 0 || !finiteVector(localBounds.min) || !finiteVector(localBounds.max)
+        || (slot && !finiteVector(slot)) || (velocityWorld && !finiteVector(velocityWorld))
+        || (angularVelocity && !finiteVector(angularVelocity))) return false;
     pivot.updateWorldMatrix(true, false);
+    if (!invertible(pivot.matrixWorld)) return false;
     const pos = new Vector3(), quat = new Quaternion();
     pivot.matrixWorld.decompose(pos, quat, this.scale);
+    if (!normalizePartPose({ position: pos, quaternion: quat })) return false;
     const size = localBounds.getSize(this.corner);
     const radius = MathUtils.clamp(size.length() * anchorScale * 0.45, 0.045, 0.095);
     const fall = falling(surface, velocityWorld, 2, radius);
@@ -249,6 +296,10 @@ export class SpatialPhysicsEngine {
       body.vel.subVectors(slot, pos).setY(0).divideScalar(travelTime)
         .clampLength(0, Math.sqrt(4 - vy * vy)).setY(vy);
     }
+    if (!finiteVector(pos) || !finiteVector(body.vel) || !finiteVector(angVel) || !Number.isFinite(gap)) {
+      this.cancelPart(partId);
+      return false;
+    }
     this.partBodies.set(partId, body);
     return true;
   }
@@ -258,12 +309,15 @@ export class SpatialPhysicsEngine {
     const pose = this.startPose(partId, pivot);
     pose.position.copy(startPos);
     pose.quaternion.copy(startQuat);
+    normalizePartPose(pose);
+    pivot.position.copy(pose.position);
+    pivot.quaternion.copy(pose.quaternion);
     pose.snapFlash = 1;
-    this.partSnaps.set(partId, { ...args, pose, startPos: startPos.clone(), startQuat: startQuat.clone(), age: 0 });
+    this.partSnaps.set(partId, { ...args, pose, startPos: pose.position.clone(), startQuat: pose.quaternion.clone(), age: 0 });
     pulseSnapLock(gamepad);
     if (pivot.parent) {
       const home = pivot.parent.getWorldPosition(this.center);
-      this.emit('snap', home, home.y, 0.085, '#34D399');
+      if (finiteVector(home)) this.emit('snap', home, home.y, 0.085, '#34D399');
     }
   }
 
@@ -376,34 +430,44 @@ export class SpatialPhysicsEngine {
 
   private finishPart(body: PartDropBody | PartSnapBody) {
     const { pivot, partId } = body;
+    normalizePartPose(pivot);
     this.cancelPart(partId);
     body.onCommit(partId, { position: pivot.position.toArray(), quaternion: pivot.quaternion.toArray() });
+  }
+
+  private finishAtHome(body: PartSnapBody | PartDropBody) {
+    body.pivot.position.setScalar(0);
+    body.pivot.quaternion.identity();
+    this.finishPart(body);
   }
 
   private stepPart = (body: PartDropBody) => {
     const { pos, vel, quat, angVel, pivot, pose, surface, partId } = body;
     const parent = pivot.parent;
     if (!parent) { this.cancelPart(partId); return; }
+    parent.updateWorldMatrix(true, false);
+    if (!invertible(parent.matrixWorld) || !finiteVector(vel) || !finiteVector(angVel) ||
+        !normalizePartPose({ position: pos, quaternion: quat })) return this.finishAtHome(body);
     this.advance(body);
     pos.addScaledVector(vel, this.dt);
     const speed = angVel.length();
     if (speed > 0.001) quat.premultiply(this.spin.setFromAxisAngle(this.axis.copy(angVel).divideScalar(speed), speed * this.dt)).normalize();
     const gap = this.lowest(body) - surface.center[1];
+    if (!Number.isFinite(gap)) return this.finishAtHome(body);
     let done = false;
     if (gap <= 0 || body.grounded) {
       pos.y -= gap;
       body.desk.clamp(pos, body.insetX, body.insetZ);
       done = this.contact(body, pos);
     }
-    parent.updateWorldMatrix(true, false);
     this.inverse.copy(parent.matrixWorld).invert();
     this.world.compose(pos, quat, this.scale.setScalar(body.anchorScale)).premultiply(this.inverse)
       .decompose(pose.position, pose.quaternion, this.scale);
-    pose.quaternion.normalize();
     if (!done && body.wobbleAmp) {
       this.spin.setFromAxisAngle(WOBBLE_AXIS, body.wobbleAmp * Math.sin(28 * body.wobbleTime));
       pose.quaternion.multiply(this.spin);
     }
+    if (!normalizePartPose(pose)) return this.finishAtHome(body);
     pivot.position.copy(pose.position);
     pivot.quaternion.copy(pose.quaternion);
     if (done) this.finishPart(body);
@@ -417,13 +481,9 @@ export class SpatialPhysicsEngine {
     const weight = remaining ** 3;
     pose.position.copy(startPos).multiplyScalar(weight);
     pose.quaternion.slerpQuaternions(startQuat, HOME_QUAT, 1 - weight);
+    if (!remaining || !normalizePartPose(pose)) return this.finishAtHome(body);
     pivot.position.copy(pose.position);
     pivot.quaternion.copy(pose.quaternion);
-    if (!remaining) {
-      pivot.position.setScalar(0);
-      pivot.quaternion.identity();
-      this.finishPart(body);
-    }
   };
 
   step(dt: number, getModelGroup: ModelGroup) {

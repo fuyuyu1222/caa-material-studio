@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { Quaternion, Vector3 } from 'three';
 import { MATERIAL_PRESETS } from '../data/presets';
-import type { DesignState, MaterialId, PipelineOutput } from '../types/design';
+import type { ControlHandle3D, DesignState, MaterialId, PipelineOutput } from '../types/design';
 import { buildLiveXRAsset, disposeXRAsset, importXRAssetFiles } from './assetAdapter';
 import { applyAnchorTransformToMatrix, computeAssetLocalBounds, evaluateDeskPlacement } from './deskPhysics';
 import { cloneAssetForPlacement, nextPlacementAnchor, placedLocalBounds } from './multiModel';
@@ -44,10 +44,11 @@ import {
 } from './types';
 import type { ImportedModel } from './liveSyncClient';
 import { ImportedPartsPanel } from './ImportedPartsPanel';
+import type { FoldTarget } from './useSpatialFold';
 import { XRAssemblyViewport } from './XRAssemblyViewport';
-import { modules, surfaces, parameters, parameterPatch, parameterValue, rotationPatch, toolModes } from './workbench';
+import { activeSurface, buildModuleSwitchPatch, buildSurfaceSwitchPatch, modules, surfaces, parameters, parameterPatch, parameterValue, rotationPatch, toolModes } from './workbench';
 import { XRShareModal } from './XRShareModal';
-import { PicoConnectToolbar, PicoLiveHudOverlay, type LiveHudSample } from './PicoLiveConnectPanel';
+import { PicoConnectToolbar, PicoLiveHudOverlay } from './PicoLiveConnectPanel';
 import type { PicoBridgeStatus, XRLiveRole, XRLiveRoomModelState, XRLiveTelemetry, XRLiveViewMirrorMode } from './liveBridgeTypes';
 import {
   connectLiveRoomStream, downloadLiveImportedAssetFiles, fetchLiveRoomState, fetchPicoBridgeStatus,
@@ -55,15 +56,19 @@ import {
 } from './liveSyncClient';
 import type { TelemetryCollectorRef } from './PicoXRInteractionRig';
 
-function FineSlider({ label, value, unit, min, max, step = 1, onChange }: {
+import { normalizedTransform, validPartTransforms } from './physicsEngine';
+
+const NO_HANDLES: ControlHandle3D[] = [];
+
+function FineSlider({ label, value, unit, min, max, step = 1, onChange, onPointerDown }: {
   label: string; value: number; unit: string; min: number; max: number; step?: number;
-  onChange: (value: number) => void;
+  onChange: (value: number) => void; onPointerDown?: () => void;
 }) {
   return (
     <label className="grid grid-cols-[62px_1fr_62px] items-center gap-1.5 text-[11px]">
       <span className="text-swiss-muted">{label}</span>
       <input type="range" className="swiss-slider min-w-0" min={min} max={max} step={step} value={value}
-        onChange={e => onChange(e.target.valueAsNumber)} />
+        onPointerDown={onPointerDown} onChange={e => onChange(e.target.valueAsNumber)} />
       <span className="text-right font-mono font-semibold">{+value.toFixed(2)}{unit}</span>
     </label>
   );
@@ -97,11 +102,16 @@ export function usePicoBridgeStatus(room: string, role: XRLiveRole) {
     if (role !== 'host' || window.location.protocol === 'file:') return;
     let stopped = false;
     let timer: number;
+    let previous = status;
     async function poll() {
       const next = await fetchPicoBridgeStatus(room);
       if (stopped) return;
-      setStatus(next);
-      if (next?.bridgeAvailable) timer = window.setTimeout(poll, 4000);
+      // lastHeadsetSeenAt changes on every pose, even when all status fields are unchanged.
+      if (!equalValue(previous && { ...previous, lastHeadsetSeenAt: null }, next && { ...next, lastHeadsetSeenAt: null })) {
+        previous = next;
+        setStatus(next);
+      }
+      if (next?.bridgeAvailable) timer = window.setTimeout(poll, next.headsetConnected ? 10000 : 5000);
     }
     // Deferring the first check also avoids a duplicate probe in React StrictMode.
     timer = window.setTimeout(poll, 0);
@@ -130,12 +140,16 @@ function roomOptions(state: Partial<XRLiveRoomModelState>): Partial<XRAssemblyOp
   const { currentStep, overlayStyle, explodedFactor, animateInsertion, enableDeskPhysics, anchor, toolMode } = state;
   return {
     ...(currentStep !== undefined && { currentStep }),
+    ...(Array.isArray(state.checkedPartIds) && { checkedPartIds: state.checkedPartIds }),
     ...(overlayStyle && { overlayStyle }),
     ...(explodedFactor !== undefined && { explodedFactor }),
     ...(animateInsertion !== undefined && { animateInsertion }),
     ...(enableDeskPhysics !== undefined && { enableDeskPhysics }),
     ...(anchor && { anchor }),
-    ...(toolMode && { toolMode, showControlPoints: toolMode === 'sculpt' }),
+    ...(toolMode && { toolMode }),
+    ...((state.showControlPoints !== undefined || toolMode) && {
+      showControlPoints: state.showControlPoints ?? toolMode === 'sculpt',
+    }),
   };
 }
 
@@ -143,6 +157,8 @@ type LiveRoomProps = Pick<Phase2WorkspaceProps, 'autoSync' | 'bridgeStatus' | 'c
   'lastRoomState' | 'onNotify' | 'onSyncDesignStateFromLive'> & {
   room: string; role: XRLiveRole;
   options: XRAssemblyOptions;
+  foldTarget: FoldTarget;
+  setFoldTarget: React.Dispatch<React.SetStateAction<FoldTarget>>;
   setOptions: React.Dispatch<React.SetStateAction<XRAssemblyOptions>>;
   desk: XRDeskSurface;
   setDesk: (desk: XRDeskSurface) => void;
@@ -157,7 +173,7 @@ type LiveRoomProps = Pick<Phase2WorkspaceProps, 'autoSync' | 'bridgeStatus' | 'c
 
 function useLiveRoom({
   room, role, clientId, autoSync, bridgeStatus, lastRoomState, onNotify, onSyncDesignStateFromLive,
-  designState, options, setOptions, desk, setDesk, partTransforms, setPartTransforms,
+  designState, options, setOptions, foldTarget, setFoldTarget, desk, setDesk, partTransforms, setPartTransforms,
   importedModel, onChangeImport, materialOverride, setMaterialOverride, setSelectedModelId,
 }: LiveRoomProps) {
   const importedAsset = importedModel?.asset;
@@ -167,7 +183,6 @@ function useLiveRoom({
   const [peerPresent, setPeerPresent] = useState(false);
   const [launchingPico, setLaunchingPico] = useState(false);
   const [mirrorMode, setMirrorMode] = useState<XRLiveViewMirrorMode>('off');
-  const [hud, setHud] = useState<LiveHudSample | null>(null);
   const manualView = useRef(false);
   const remoteTelemetryRef = useRef<XRLiveTelemetry | null>(null);
   const remoteMotionRef = useRef<XRLiveTelemetry | null>(null);
@@ -178,13 +193,15 @@ function useLiveRoom({
   const importedAssetMeta = useRef<AssetMeta | null>(null);
   const [applied, setApplied] = useState(0);
   const applyingRemoteRef = useRef(false);
-  const { overlayStyle, currentStep, explodedFactor, animateInsertion, enableDeskPhysics, toolMode, anchor } = options;
+  const { overlayStyle, currentStep, checkedPartIds, explodedFactor, animateInsertion, enableDeskPhysics, toolMode, showControlPoints, anchor } = options;
+  const foldPlaying = foldTarget === 'play' || foldTarget === 'remote';
+  const drivingFold = foldTarget !== null && foldTarget !== 'remote';
   const model = useMemo<RoomState>(() => ({
     clientId, source: role, title: importedAsset?.title ?? designState.title,
     designState: importedAsset ? undefined : designState, materialOverride, overlayStyle, currentStep,
-    explodedFactor, animateInsertion, enableDeskPhysics, toolMode, anchor, desk, partTransforms,
+    checkedPartIds, explodedFactor, animateInsertion, enableDeskPhysics, toolMode, showControlPoints, foldPlaying, anchor, desk, partTransforms,
   }), [clientId, role, importedAsset, designState, materialOverride, overlayStyle, currentStep,
-    explodedFactor, animateInsertion, enableDeskPhysics, toolMode, anchor, desk, partTransforms]);
+    checkedPartIds, explodedFactor, animateInsertion, enableDeskPhysics, toolMode, showControlPoints, foldPlaying, anchor, desk, partTransforms]);
 
   // The same import may be requested by auto-sync and a USB launch concurrently.
   // Upload once per File pair, and serialize replacements (the room has one asset slot).
@@ -250,8 +267,10 @@ function useLiveRoom({
 
   // Keep the guard through React's batched commit, including parent design changes.
   // A remote event also invalidates any local debounce or unfinished upload.
-  function beginRemote() {
-    applyingRemoteRef.current = true;
+  function beginRemote(confirmPause = false) {
+    // A frame may have crossed the peer's pause in flight. Publish the stopped
+    // pose once after committing it so both peers and the room agree.
+    applyingRemoteRef.current = !confirmPause;
     localDirty.current = false;
     generation.current++;
     setApplied(v => v + 1);
@@ -270,9 +289,15 @@ function useLiveRoom({
       remoteMotionRef.current = null;
     }
     if (!ready || !localDirty.current || (host ? !autoSync : !modelReady)) return;
+    // A trailing debounce alone never fires during continuous fold updates.
+    // Stream committed frames without building up an HTTP request queue.
+    if (drivingFold && !publishing.current) {
+      void publish();
+      return;
+    }
     const timer = window.setTimeout(() => void publish(), host ? 150 : 90);
     return () => window.clearTimeout(timer);
-  }, [model, applied, ready, host, autoSync, modelReady]);
+  }, [model, applied, ready, host, autoSync, modelReady, drivingFold]);
 
   async function launch() {
     if (launchingPico || !host) return;
@@ -303,14 +328,17 @@ function useLiveRoom({
   const receiveTelemetry = useRef<(sample: XRLiveTelemetry) => void>(() => {});
   const newestRev = useRef(0);
   const lastSceneAt = useRef(-Infinity);
-  const lastHudAt = useRef(-Infinity);
   const autoViewed = useRef(false);
   const download = useRef<{ id: string; result: Promise<File[]> } | null>(null);
   useLayoutEffect(() => {
     receiveState.current = async state => {
+      const stopping = foldTarget === 'play' && state.foldPlaying === false
+        && !state.importedAsset && state.designState?.module === designState.module;
       if (state.room !== room || state.clientId === clientId || state.source === role
-        || state.rev <= newestRev.current || (host && state.rev <= (lastRoomState.current?.rev ?? 0))) return;
+        || state.rev <= newestRev.current || (host && !stopping && state.rev <= (lastRoomState.current?.rev ?? 0))) return;
       newestRev.current = state.rev;
+      // Let a pending local pause, slider edit or takeover reach the sender.
+      if (state.foldPlaying && localDirty.current && foldTarget !== 'play' && (!host || autoSync)) return;
       const current = () => alive.current && newestRev.current === state.rev;
       const meta = state.importedAsset;
       if (host && meta && meta.assetId !== importedAssetMeta.current?.assetId) return;
@@ -339,8 +367,10 @@ function useLiveRoom({
         }
       }
       loading.current = false;
-      beginRemote();
+      beginRemote(stopping);
       lastRoomState.current = state;
+      setFoldTarget(prev => state.foldPlaying && !meta && state.designState?.module === designState.module
+        ? prev === 'play' ? 'play' : 'remote' : null);
       if (replacement || (!meta && state.designState && importedAsset)) {
         onChangeImport(replacement ? { asset: replacement } : null);
         setSelectedModelId('active');
@@ -353,8 +383,16 @@ function useLiveRoom({
       }
       if (state.materialOverride !== undefined) setMaterialOverride(state.materialOverride);
       if (state.desk && !equalValue(state.desk, desk)) setDesk(state.desk);
-      if (state.partTransforms && !equalValue(state.partTransforms, partTransforms)) setPartTransforms(state.partTransforms);
+      const returnedFocus = options.focusedPartId && state.partTransforms &&
+        Object.prototype.hasOwnProperty.call(partTransforms, options.focusedPartId) &&
+        !Object.prototype.hasOwnProperty.call(state.partTransforms, options.focusedPartId);
+      if (state.partTransforms && !equalValue(state.partTransforms, partTransforms)) {
+        setPartTransforms(validPartTransforms(state.partTransforms));
+      }
       const patch = roomOptions(state);
+      if (returnedFocus || (options.focusedPartId && patch.checkedPartIds?.includes(options.focusedPartId))) {
+        patch.focusedPartId = null;
+      }
       if (equalValue(patch.anchor, anchor)) delete patch.anchor;
       setOptions(prev => ({ ...prev, ...(replacement && importOptions(replacement)), ...patch,
         ...(state.currentStep !== undefined && state.currentStep !== prev.currentStep && { focusedPartId: null }),
@@ -373,20 +411,19 @@ function useLiveRoom({
           onNotify('已连接 PICO 头显，正在实时显示操作画面');
         }
       }
-      if (now - lastHudAt.current >= 250) {
-        lastHudAt.current = now;
-        const { timestamp, toolMode, lastAction, immersive, currentStep } = sample;
-        setHud({ timestamp, toolMode, lastAction, immersive, currentStep });
-      }
       // Never let a late preview packet overwrite a pending teacher adjustment.
       if (localDirty.current || now < quietUntil.current) return;
-      remoteMotionRef.current = sample.immersive ? sample : null;
+      remoteMotionRef.current = sample.immersive && sample.partTransforms
+        ? { ...sample, partTransforms: validPartTransforms(sample.partTransforms) }
+        : sample.immersive ? sample : null;
       if (now - lastSceneAt.current < 83) return;
       lastSceneAt.current = now;
       const patch: Partial<XRAssemblyOptions> = {};
       if (sample.currentStep !== undefined && sample.currentStep !== currentStep) patch.currentStep = sample.currentStep;
       if (sample.explodedFactor !== undefined && sample.explodedFactor !== explodedFactor) patch.explodedFactor = sample.explodedFactor;
       if (sample.overlayStyle && sample.overlayStyle !== overlayStyle) patch.overlayStyle = sample.overlayStyle;
+      if (sample.showControlPoints !== undefined && sample.showControlPoints !== showControlPoints
+        && !importedAsset && activeSurface(designState)) patch.showControlPoints = sample.showControlPoints;
       const changedDesk = sample.desk && !equalValue(sample.desk, desk);
       if (!changedDesk && !Object.keys(patch).length) return;
       beginRemote();
@@ -436,7 +473,7 @@ function useLiveRoom({
     setMirrorMode(mode);
   }
   return {
-    mirrorMode, chooseView, launch, launchingPico, hud, remoteTelemetryRef, remoteMotionRef, telemetryCollectorRef,
+    mirrorMode, chooseView, launch, launchingPico, remoteTelemetryRef, remoteMotionRef, telemetryCollectorRef,
     liveConnected: connected && peerPresent && modelReady,
     liveStatusLabel: !connected ? '正在连接本地桥接服务…' : !peerPresent
       ? host ? '待连接头显' : '等待电脑工作台连接' : !modelReady ? '正在同步模型…' : undefined,
@@ -465,6 +502,7 @@ export function Phase2Workspace({
   const importedAsset = importedModel?.asset ?? null;
   const [options, setOptions] = useState<XRAssemblyOptions>(() => ({
     ...DEFAULT_XR_OPTIONS,
+    ...((designState.module === 'origami' || designState.module === 'kirigami') && { currentStep: 0 }),
     overlayStyle: initialViewMode === 'rokid' ? 'hologram' : DEFAULT_XR_OPTIONS.overlayStyle,
     ...(previous && roomOptions(previous)),
     ...(importedAsset && importOptions(importedAsset)),
@@ -481,14 +519,21 @@ export function Phase2Workspace({
   const nextModelId = useRef(1);
   const actionRef = useRef<(action: string) => void>(null);
   const [partTransforms, setPartTransforms] = useState<Record<string, XRPartTransform>>(() =>
-    !importedAsset && !previous?.importedAsset && previous?.partTransforms || {});
+    !importedAsset && !previous?.importedAsset && previous?.partTransforms ? validPartTransforms(previous.partTransforms) : {});
   const [selectedHandleId, setSelectedHandleId] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
 
+  const [requestedFold, setFoldTarget] = useState<FoldTarget>(null);
+  const foldModule = !importedAsset && (designState.module === 'origami' || designState.module === 'kirigami')
+    ? designState.module : null;
+  const foldTarget = foldModule ? requestedFold : null;
+  useLayoutEffect(() => { setFoldTarget(null); }, [foldModule]);
+  const foldPlaying = foldTarget === 'play' || foldTarget === 'remote';
+
   const live = useLiveRoom({
     room, role, clientId, autoSync, bridgeStatus, lastRoomState, onNotify, onSyncDesignStateFromLive,
-    designState, options, setOptions, desk, setDesk, partTransforms, setPartTransforms,
+    designState, options, setOptions, foldTarget, setFoldTarget, desk, setDesk, partTransforms, setPartTransforms,
     importedModel, onChangeImport, materialOverride, setMaterialOverride, setSelectedModelId,
   });
 
@@ -521,18 +566,23 @@ export function Phase2Workspace({
     ownedSnapshots.current.clear();
   }, []);
 
-  const canSculpt = activeAsset.source === 'live' && output.controlHandles.length > 0;
+  // The self-lock unit also gets evaluator handles, but only its surface uses them.
+  const canSculpt = activeAsset.source === 'live' && output.controlHandles.length > 0 && !!activeSurface(designState);
   const selectedHandle = canSculpt
     ? output.controlHandles.find((handle) => handle.id === selectedHandleId) ?? output.controlHandles[0]
     : undefined;
   const movedCount = Object.keys(partTransforms).length;
 
   const handleUpdatePartTransform = useCallback((id: string, transform: XRPartTransform) => {
-    const home = transform.position.every((v) => Math.abs(v) < 1e-6)
-      && transform.quaternion.slice(0, 3).every((v) => Math.abs(v) < 1e-6);
-    setPartTransforms((prev) => {
-      const next = { ...prev, [id]: transform };
-      if (home) delete next[id];
+    const pose = normalizedTransform(transform);
+    if (!pose) return;
+    const home = pose.position.every(v => Math.abs(v) < 1e-6)
+      && pose.quaternion.slice(0, 3).every(v => Math.abs(v) < 1e-6);
+    setPartTransforms(prev => {
+      if (!home) return { ...prev, [id]: pose };
+      if (!Object.prototype.hasOwnProperty.call(prev, id)) return prev;
+      const next = { ...prev };
+      delete next[id];
       return next;
     });
   }, []);
@@ -582,7 +632,7 @@ export function Phase2Workspace({
       const nextFocused = prev.focusedPartId && validIds.has(prev.focusedPartId) ? prev.focusedPartId : null;
       const nextChecked = prev.checkedPartIds.filter((id) => validIds.has(id));
       if (
-        !leaveSculpt &&
+        !leaveSculpt && (canSculpt || !prev.showControlPoints) &&
         nextStep === prev.currentStep &&
         nextFocused === prev.focusedPartId &&
         nextChecked.length === prev.checkedPartIds.length
@@ -591,7 +641,8 @@ export function Phase2Workspace({
       }
       return {
         ...prev,
-        ...(leaveSculpt && { toolMode: 'grab-part' as const, showControlPoints: false }),
+        ...(!canSculpt && { showControlPoints: false }),
+        ...(leaveSculpt && { toolMode: 'move-model' as const }),
         currentStep: nextStep,
         focusedPartId: nextFocused,
         checkedPartIds: nextChecked,
@@ -718,10 +769,42 @@ export function Phase2Workspace({
     onNotify('已切回实时同步 Phase 1 当前设计');
   }, [liveAsset, onChangeImport, onNotify]);
 
+  const liveDesign = !importedAsset && selectedModelId === 'active';
+  const surface = liveDesign ? activeSurface(designState) : null;
+  const handleSwitchDesign = useCallback((patch: Parameters<typeof onPatchDesignState>[0], label: string) => {
+    setSelectedModelId('active');
+    if (patch.module && patch.module !== designState.module) setFoldTarget(null);
+    if (importedAsset) {
+      onChangeImport(null);
+      setMaterialOverride(null);
+    }
+    // Old step filters and saved poses can hide a replacement that reuses part IDs.
+    const replacing = importedAsset || (patch.module && patch.module !== designState.module)
+      || (patch.origami?.assemblyMode && patch.origami.assemblyMode !== designState.origami.assemblyMode)
+      || (patch.selfLock?.viewMode && patch.selfLock.viewMode !== designState.selfLock.viewMode)
+      || (patch.unitModel?.assemblyMode && patch.unitModel.assemblyMode !== designState.unitModel.assemblyMode)
+      || (patch.surface?.type && patch.surface.type !== activeSurface(designState));
+    if (replacing) setPartTransforms({});
+    setOptions(prev => ({
+      ...prev, ...(importedAsset && importOptions(liveAsset)),
+      ...(replacing && { checkedPartIds: [] }),
+      currentStep: 0, focusedPartId: null, explodedFactor: 0,
+    }));
+    onPatchDesignState(patch);
+    onNotify('已切换：' + label);
+  }, [designState, importedAsset, liveAsset, onChangeImport, onPatchDesignState, onNotify]);
+
+  const handleSelectPart = useCallback((focusedPartId: string | null) => {
+    setOptions(prev => prev.focusedPartId === focusedPartId ? prev : { ...prev, focusedPartId });
+  }, []);
+
   const handlePartSnapped = useCallback((partId: string) => {
-    // Both controllers can complete a snap in the same frame.
-    setOptions(prev => prev.currentStep === 0 || prev.checkedPartIds.includes(partId) ? prev
-      : { ...prev, checkedPartIds: [...prev.checkedPartIds, partId] });
+    // Both controllers can complete a snap in the same frame, including in overview.
+    setOptions(prev => ({
+      ...prev,
+      focusedPartId: prev.focusedPartId === partId ? null : prev.focusedPartId,
+      checkedPartIds: prev.checkedPartIds.includes(partId) ? prev.checkedPartIds : [...prev.checkedPartIds, partId],
+    }));
     onNotify(`✓ 零件 ${partId} 已磁吸拼接归位`);
   }, [onNotify]);
 
@@ -794,16 +877,17 @@ export function Phase2Workspace({
     }`;
 
   // Desktop adjustments use the same anchor-local pose and normalized offsets as the XR tools.
+  const editPoint = options.showControlPoints && canSculpt;
   const nudge = (axis: number, direction: number) => {
     const mm = direction * 5;
-    if (options.toolMode === 'move-model') {
-      const key = (['xMm', 'yMm', 'zMm'] as const)[axis];
-      handleUpdateSelectedAnchor({ [key]: selectedAnchor[key] + mm });
-    } else if (options.toolMode === 'sculpt' && selectedHandle) {
+    if (editPoint && selectedHandle) {
       const [dx, dy, dz] = selectedHandle.offset;
       const offset = { dx, dy, dz };
       offset[(['dx', 'dy', 'dz'] as const)[axis]] += mm / designState.surface.scale;
       onUpdateControlPoint(selectedHandle.id, offset);
+    } else if (options.toolMode === 'move-model') {
+      const key = (['xMm', 'yMm', 'zMm'] as const)[axis];
+      handleUpdateSelectedAnchor({ [key]: selectedAnchor[key] + mm });
     } else if (options.focusedPartId) {
       const id = options.focusedPartId;
       const current = Object.prototype.hasOwnProperty.call(partTransforms, id) ? partTransforms[id] : undefined;
@@ -926,7 +1010,7 @@ export function Phase2Workspace({
 
           {activeAsset.modelImport ? <ImportedPartsPanel key={activeAsset.parts[0].geometry.uuid}
             asset={activeAsset} transforms={partTransforms} focused={options.focusedPartId}
-            onFocus={focusedPartId => handleChangeOptions({ focusedPartId, currentStep: 0, toolMode: 'grab-part', showControlPoints: false })}
+            onFocus={focusedPartId => handleChangeOptions({ focusedPartId, currentStep: 0, toolMode: 'grab-part' })}
             onAction={action => actionRef.current?.(action)} /> : <>
           {/* Step Navigation Tabs */}
           <div className="border-b border-swiss-line px-3 py-2.5">
@@ -1132,7 +1216,7 @@ export function Phase2Workspace({
             autoSync={autoSync} onAutoSync={onAutoSync} mirrorMode={live.mirrorMode} onMirrorMode={live.chooseView} />
         )}
         {host && !isCleanProjection && (live.mirrorMode !== 'off' || live.liveConnected) && (
-          <PicoLiveHudOverlay sample={live.hud} mirrorMode={live.mirrorMode} onMirrorMode={live.chooseView} />
+          <PicoLiveHudOverlay remoteTelemetryRef={live.remoteTelemetryRef} mirrorMode={live.mirrorMode} onMirrorMode={live.chooseView} />
         )}
         <XRAssemblyViewport
           liveRole={role}
@@ -1146,10 +1230,13 @@ export function Phase2Workspace({
           boundsMeters={activeBounds}
           designState={designState}
           onPatchDesignState={onPatchDesignState}
+          onSwitchDesign={handleSwitchDesign}
           desk={desk}
           onChangeDesk={setDesk}
           onPresetDesk={handleQuickDeskPreset}
           actionRef={actionRef}
+          foldTarget={foldTarget}
+          setFoldTarget={setFoldTarget}
           onPartSnapped={handlePartSnapped}
           onChangeStyle={handleChangeStyle}
           placedModels={placedModels}
@@ -1163,7 +1250,7 @@ export function Phase2Workspace({
           placementReport={selectedPlacementReport}
           selectedWorldBounds={selectedWorldBounds}
           materialOverride={materialOverride}
-          controlHandles={activeAsset.source === 'live' ? output.controlHandles : []}
+          controlHandles={canSculpt ? output.controlHandles : NO_HANDLES}
           selectedHandleId={selectedHandle?.id}
           onSelectHandle={setSelectedHandleId}
           surfaceScale={designState.surface.scale}
@@ -1177,7 +1264,7 @@ export function Phase2Workspace({
           onChangeOptions={handleChangeOptions}
           onChangeAnchor={handleUpdateSelectedAnchor}
           onChangeRokid={handleChangeRokid}
-          onSelectPart={(id) => handleChangeOptions({ focusedPartId: id })}
+          onSelectPart={handleSelectPart}
           onNotify={onNotify}
         />
       </section>
@@ -1326,13 +1413,19 @@ export function Phase2Workspace({
             <strong>空间交互模式</strong>
             <div className="grid grid-cols-2 gap-1">
               {toolModes.map(({ id, label }) => (
-                <button key={id} type="button" disabled={id === 'sculpt' && !canSculpt}
+                <button key={id} type="button" disabled={id === 'sculpt' && !!importedAsset}
                   aria-pressed={options.toolMode === id} className={choiceClass(options.toolMode === id)}
-                  onClick={() => handleChangeOptions({ toolMode: id, showControlPoints: id === 'sculpt' })}>
+                  onClick={() => actionRef.current?.('mode:' + id)}>
                   {label}
                 </button>
               ))}
             </div>
+            <button type="button" className={`${choiceClass(options.showControlPoints)} w-full`}
+              aria-pressed={options.showControlPoints} disabled={!!importedAsset}
+              onClick={() => actionRef.current?.('toggle:control-points')}>
+              空间操控点变形 · {options.showControlPoints ? '开' : '关'}
+            </button>
+            {importedAsset && <p className="text-swiss-muted">导入的静态模型不支持参数操控点，请切回实时设计</p>}
             <div className="space-y-1 rounded bg-swiss-cobaltSoft/60 p-2 leading-relaxed text-swiss-ink">
               {activeAsset.modelImport && options.toolMode === 'grab-part' ? <>
                 <p><strong>桌面</strong> · 拖动零件，滚轮缩放。可用 ← / → 选择零件，在下方微调。</p>
@@ -1343,7 +1436,7 @@ export function Phase2Workspace({
               {options.viewMode === 'desktop' && <p className="text-swiss-cobalt">移动旋转模式下拖动平移，Shift 拖动旋转，Alt 拖动升降。点「空间面板」预览四个标签页。</p>}
               </>}
             </div>
-            {options.toolMode === 'sculpt' && selectedHandle && (
+            {editPoint && selectedHandle && (
               <select aria-label="曲面控制点" value={selectedHandle.id}
                 className="w-full rounded border border-swiss-line bg-white p-1"
                 onChange={(event) => setSelectedHandleId(event.target.value)}>
@@ -1352,16 +1445,15 @@ export function Phase2Workspace({
             )}
             {options.toolMode === 'frame-desk' ? (
               <p className="text-swiss-cobalt">鼠标从一个桌角拖至对角，松开确定。切换工具可取消。</p>
-            ) : options.toolMode === 'grab-part' && !options.focusedPartId ? (
+            ) : !editPoint && options.toolMode === 'grab-part' && !options.focusedPartId ? (
               <p className="text-swiss-muted">点选零件后，可微调位置和旋转角度。</p>
             ) : (
               <>
                 <p className="truncate text-swiss-muted">
-                  {options.toolMode === 'grab-part' ? options.focusedPartId
-                    : options.toolMode === 'sculpt' ? selectedHandle?.id : '整体'} · 每次移动 5 mm
+                  {editPoint ? selectedHandle?.id : options.toolMode === 'grab-part' ? options.focusedPartId : '整体'} · 每次移动 5 mm
                 </p>
                 <div className="flex gap-1">
-                  {['X', 'Y', 'Z', ...(options.toolMode === 'grab-part' ? ['转15°'] : [])].map((axis, i) => (
+                  {['X', 'Y', 'Z', ...(!editPoint && options.toolMode === 'grab-part' ? ['转15°'] : [])].map((axis, i) => (
                     <div key={axis} className="flex flex-1 items-center justify-between rounded border border-swiss-line">
                       <button type="button" aria-label={`${axis} 减少`} className="px-1.5 py-1 text-swiss-cobalt"
                         onClick={() => nudge(i, -1)}>−</button>
@@ -1379,7 +1471,7 @@ export function Phase2Workspace({
                 复位所有零件 <span className="rounded bg-swiss-cobaltSoft px-1 font-mono text-swiss-cobalt">{movedCount}</span>
               </button>
               {canSculpt && (
-                <button type="button" onClick={onResetControlPoints} className={`${choiceClass(false)} flex-1`}>
+                <button type="button" onClick={() => actionRef.current?.('reset:sculpt')} className={`${choiceClass(false)} flex-1`}>
                   重置曲面变形
                 </button>
               )}
@@ -1394,26 +1486,54 @@ export function Phase2Workspace({
             <div className="mt-2.5 space-y-2">
               {(importedAsset || selectedModel) && (
                 <p className="rounded bg-sky-50 px-2 py-1.5 text-sky-900">
-                  参数仅更新 Phase 1 实时设计，导入模型和副模型保持原样。
+                  选择工艺或曲面会切回实时主模型。滑块只调整实时设计，已复制的模型保持不变。
                 </p>
               )}
               <div className="grid grid-cols-6 gap-1">
                 {modules.map(([id, label]) => (
-                  <button key={id} type="button" aria-pressed={designState.module === id}
-                    className={choiceClass(designState.module === id)} onClick={() => onPatchDesignState({ module: id })}>
+                  <button key={id} type="button" aria-pressed={liveDesign && designState.module === id}
+                    className={choiceClass(liveDesign && designState.module === id)}
+                    onClick={() => handleSwitchDesign(buildModuleSwitchPatch(designState, id), id === 'origami' ? '折纸成型' : label)}>
                     {label}
                   </button>
                 ))}
               </div>
               <div className="grid grid-cols-3 gap-1">
                 {surfaces.map(([id, label]) => (
-                  <button key={id} type="button" aria-pressed={designState.surface.type === id}
-                    className={choiceClass(designState.surface.type === id)}
-                    onClick={() => onPatchDesignState({ surface: { type: id } })}>
+                  <button key={id} type="button" aria-pressed={surface === id}
+                    className={choiceClass(surface === id)}
+                    onClick={() => handleSwitchDesign(buildSurfaceSwitchPatch(designState, id), label)}>
                     {label}
                   </button>
                 ))}
               </div>
+              {foldModule && (
+                <section className="space-y-2 rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft/50 p-2">
+                  <strong className="text-xs text-swiss-cobalt">{foldModule === 'origami' ? '折纸空间折展' : '折切空间折展'}</strong>
+                  {foldModule === 'origami' && <div className="grid grid-cols-2 gap-1">
+                    {(['single', 'surface'] as const).map(mode => {
+                      const active = (designState.origami.assemblyMode ?? 'single') === mode;
+                      return <button key={mode} type="button" aria-pressed={active} className={choiceClass(active)}
+                        onClick={() => !active && actionRef.current?.('origami:mode:' + mode)}>
+                        {mode === 'single' ? '单片折纸' : '曲面折纸'}
+                      </button>;
+                    })}
+                  </div>}
+                  <FineSlider label="折叠进度" min={0} max={100} unit="%"
+                    value={Math.round(designState[foldModule].foldProgress * 100)}
+                    onPointerDown={() => setFoldTarget(null)}
+                    onChange={value => {
+                      setFoldTarget(null);
+                      onPatchDesignState({ [foldModule]: { foldProgress: value / 100 } });
+                    }} />
+                  <div className="grid grid-cols-3 gap-1">
+                    {[['unfold', '完全展开'], ['half', '半折 50%'], ['fold', '完全折拢'],
+                      ['step-', '展开 −'], ['play', foldPlaying ? '⏸ 暂停' : '▶ 自动折展'], ['step+', '折拢 +']].map(([key, label]) =>
+                      <button key={key} type="button" className={choiceClass(key === 'play' && foldPlaying)}
+                        onClick={() => actionRef.current?.('origami:fold:' + key)}>{label}</button>)}
+                  </div>
+                </section>
+              )}
               {parameters.map(param => (
                 <FineSlider key={param.key} label={param.key === 'thickness' ? '板材厚度' : param.label}
                   value={parameterValue(designState, param.key)} unit={param.unit}
@@ -1568,9 +1688,9 @@ export function Phase2Workspace({
                 </div>
                 <input
                   type="range"
-                  min={0.5}
-                  max={1.5}
-                  step={0.02}
+                  min={0.15}
+                  max={3}
+                  step={0.05}
                   value={selectedAnchor.scale}
                   onChange={(e) => handleUpdateSelectedAnchor({ scale: parseFloat(e.target.value) })}
                   className="swiss-slider mt-1"
@@ -1668,7 +1788,7 @@ export function Phase2Workspace({
                 <span className="text-swiss-muted">下次进入 MR 生效</span>
               </div>
               <div className="grid grid-cols-4 gap-1">
-                {[1, 1.25, 1.4, 1.5].map((scale) => (
+                {[1, 1.15, 1.3, 1.5].map((scale) => (
                   <button type="button" key={scale} className={choiceClass(options.xrResolutionScale === scale)}
                     aria-pressed={options.xrResolutionScale === scale}
                     onClick={() => handleChangeOptions({ xrResolutionScale: scale })}>

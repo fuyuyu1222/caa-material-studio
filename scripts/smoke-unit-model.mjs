@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { createElement, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Vector3 } from 'three';
+import { Box3, Triangle, Vector3 } from 'three';
 import { createServer } from 'vite';
 
 const vite = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' });
 try {
   const { DEFAULT_DESIGN_STATE: base, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS, SURFACE_PRESETS } = await vite.ssrLoadModule('/src/data/presets.ts');
   const { runDesignPipeline } = await vite.ssrLoadModule('/src/engine/pipeline.ts');
+  const { createSurfaceEvaluator } = await vite.ssrLoadModule('/src/engine/surfaces.ts');
+  const { parseStlBuffer } = await vite.ssrLoadModule('/src/engine/unitModelImport.ts');
   const { findHingePairs, generateUnitModel, getOccupiedHingeEdges, hingeEdgeKey, planUnitColumnCopy,
     SNAP_UNIT_LIMIT } = await vite.ssrLoadModule('/src/engine/unitModel.ts');
   const { applyDesignPatch, askMaterialAgent } = await vite.ssrLoadModule('/src/ai/deepseek.ts');
@@ -42,6 +44,10 @@ try {
     assert(html.includes('① 单元与连接') && html.includes('② 构成与组合'));
     assert.equal(html.includes('曲面形状与调形'), info.mode === 'surface');
     assert.equal(html.includes('导入 STL / STEP 单元模型'), info.mode === 'single');
+    for (const label of ['单元旋转角度', '重置 0°', 'X 轴旋转', 'Y 轴旋转', 'Z 轴旋转', 'Y 平面快捷角']) {
+      assert.equal(html.includes(label), info.mode !== 'connect', info.mode + ' ' + label);
+    }
+    if (info.mode === 'surface') assert.match(html, /min="0.5" max="1.8" step="0.01"[^>]+aria-label="单元尺度"/);
     assert.equal(html.includes('自由转动角'), info.mode === 'connect');
     const snap = info.mode === 'connect' && info.connectLayout === 'snap';
     const twoPoint = snap && tools.snapLinkMode === 'twoPoint';
@@ -90,6 +96,129 @@ try {
     assert.equal(info.unitCount, 60);
   }
   const vec = p => new Vector3(...p);
+  // A saddle tile with an off-center fifth vertex. Exercise the STL importer as well as the poses.
+  const corners = ['-45 -9 -30', '-45 9 30', '45 -9 30', '45 9 -30'];
+  const facets = corners.map((p, i) => ['facet normal 0 1 0', 'outer loop', 'vertex ' + p,
+    'vertex ' + corners[(i + 1) % 4], 'vertex 3 4 1', 'endloop', 'endfacet'].join('\n'));
+  const customMesh = parseStlBuffer('saddle.stl', new TextEncoder().encode(['solid tile', ...facets, 'endsolid tile'].join('\n')).buffer);
+  const tile = { sourceMode: 'custom', customMesh, assemblyMode: 'single', connectorKind: 'point', targetSizeMm: 90 };
+  const angles = { unitRotateX: 31, unitRotateY: -47, unitRotateZ: 23 };
+  const xAxis = new Vector3(1, 0, 0), yAxis = new Vector3(0, 1, 0), zAxis = new Vector3(0, 0, 1);
+  const rad = Math.PI / 180;
+  const rotate = (v, r) => v.clone().applyAxisAngle(zAxis, (r.unitRotateZ ?? 0) * rad)
+    .applyAxisAngle(xAxis, (r.unitRotateX ?? 0) * rad).applyAxisAngle(yAxis, (r.unitRotateY ?? 0) * rad);
+  const near = (a, b, eps = 1e-4) => assert(a.distanceTo(b) < eps, a.toArray() + ' vs ' + b.toArray());
+  const vertex = (g, i) => new Vector3().fromBufferAttribute(g.attributes.position, g.index.getX(i));
+  function generate(unitModel, surface = base.surface, evaluator) {
+    const result = generateUnitModel(applyDesignPatch(base, { module: 'unitModel', unitModel, surface }), evaluator);
+    cases++;
+    return { ...result, info: result.unitModelAssembly, g: result.parts3D[0].geometry,
+      dispose: () => result.parts3D.forEach(p => p.geometry.dispose()) };
+  }
+  function diagonalPorts({ info, g }) {
+    return [0, 6].map((i, k) => {
+      const p = info.candidates.find(p => p.kind === 'point' && vec(p.position).distanceTo(vertex(g, i)) < 1e-5);
+      return { id: 'P' + (k + 1), kind: p.kind, targetIndex: p.targetIndex };
+    });
+  }
+  const original = generate(tile);
+  assert.equal(original.info.sourceLabel, customMesh.name);
+  assert.deepEqual(original.info.unitSizeMm, [90, 18, 60]);
+  const diagonal = diagonalPorts(original);
+  const rotated = generate({ ...tile, ...angles, connectionPorts: diagonal });
+  const spun = Array.from({ length: original.g.index.count }, (_, i) => rotate(vertex(original.g, i), angles));
+  const box = new Box3().setFromPoints(spun), offset = box.getCenter(new Vector3()).setY(box.min.y);
+  spun.forEach((v, i) => near(vertex(rotated.g, i), v.sub(offset)));
+  near(vec(rotated.parts3D[0].centroid), rotate(vec(original.parts3D[0].centroid), angles).sub(offset));
+  near(vec(rotated.info.unitSizeMm), box.getSize(new Vector3()));
+  near(rotated.g.boundingBox.getCenter(new Vector3()).setY(rotated.g.boundingBox.min.y), new Vector3());
+  for (const p of [...rotated.info.candidates, ...rotated.info.ports]) {
+    const ref = original.info.candidates.find(q => q.kind === p.kind && q.targetIndex === p.targetIndex);
+    near(vec(p.position), rotate(vec(ref.position), angles).sub(offset));
+    for (const key of ['normal', 'tangent']) near(vec(p[key]), rotate(vec(ref[key]), angles), 1e-8);
+  }
+  const triangle = g => new Triangle(vertex(g, 0), vertex(g, 1), vertex(g, 2));
+  const hit = triangle(rotated.g);
+  const picked = check({ ...tile, ...angles, connectionPorts: diagonal }).change(t =>
+    t.addCustomPort(hit.getMidpoint(new Vector3()).toArray(), hit.getNormal(new Vector3()).toArray()));
+  assert.deepEqual(picked.connectionPorts.slice(0, 2), diagonal);
+  let maxPickErrorMm = 0;
+  for (const pose of [angles, { unitRotateX: -64, unitRotateY: 90, unitRotateZ: -12 },
+    { unitRotateX: 0, unitRotateY: 0, unitRotateZ: 0, targetSizeMm: 175 }]) {
+    const test = generate({ ...picked, ...pose });
+    const tri = triangle(test.g), anchor = test.info.ports[2];
+    const error = tri.getMidpoint(new Vector3()).distanceTo(vec(anchor.position));
+    assert(error < 1e-4, 'picked point drift ' + error);
+    maxPickErrorMm = Math.max(maxPickErrorMm, error);
+    near(vec(anchor.normal), tri.getNormal(new Vector3()));
+    assert(Math.abs(vec(anchor.normal).dot(vec(anchor.tangent))) < 1e-8);
+    test.dispose();
+  }
+  original.dispose();
+  rotated.dispose();
+
+  // Recover the tile axes from its two diagonals, independently of the selected ports.
+  let surfaceUnits = 0, minSaddleY = 1;
+  for (const { config } of SURFACE_PRESETS) {
+    const evaluator = createSurfaceEvaluator(config);
+    const grid = { ...tile, assemblyMode: 'surface', surfaceCols: 4, surfaceRows: 3, connectionPorts: diagonal };
+    for (const pose of [{}, { unitRotateY: 45 }, { unitRotateY: 90 }, { unitRotateX: 30 }, angles,
+      { orientation: 'zToY', unitRotateY: 45 }, { orientation: 'xToY', unitRotateZ: 20 }]) {
+      const placed = generate({ ...grid, ...pose }, config, evaluator);
+      const [sx,,sz] = placed.info.unitSizeMm;
+      assert.equal(placed.info.unitCount, 12);
+      assert(placed.info.jointCount > 0);
+      const orient = v => pose.orientation === 'zToY' ? v.clone().applyAxisAngle(xAxis, -Math.PI / 2)
+        : pose.orientation === 'xToY' ? v.clone().applyAxisAngle(zAxis, Math.PI / 2) : v;
+      placed.parts3D.forEach(({ geometry }, k) => {
+        const i = k % 4, j = Math.floor(k / 4), u = (i + .5) / 4, v = (j + .5) / 3;
+        const { pos, du, normal } = evaluator.samplePoint(u, v);
+        if (config.type === 'saddle') normal.negate();
+        const U = du.normalize(), V = U.clone().cross(normal);
+        const expected = axis => {
+          const p = rotate(orient(axis), pose);
+          return U.clone().multiplyScalar(p.x).addScaledVector(normal, p.y).addScaledVector(V, p.z);
+        };
+        const ac = vertex(geometry, 6).sub(vertex(geometry, 0)), bd = vertex(geometry, 9).sub(vertex(geometry, 3));
+        const x = ac.clone().add(bd), z = ac.clone().sub(bd), y = z.clone().cross(x).normalize();
+        const pitchU = pos.distanceTo(evaluator.pointAt(u + (i === 3 ? -.25 : .25), v));
+        const pitchV = pos.distanceTo(evaluator.pointAt(u, v + (j === 2 ? -1 : 1) / 3));
+        assert(Math.abs(x.length() / 180 - Math.min(pitchU / sx, pitchV / sz)) < 1e-5);
+        near(x.normalize(), expected(xAxis));
+        near(y, expected(yAxis));
+        near(z.normalize(), expected(zAxis));
+        if (config.type === 'saddle' && !pose.unitRotateX && !pose.orientation) minSaddleY = Math.min(minSaddleY, y.y);
+        surfaceUnits++;
+      });
+      placed.dispose();
+    }
+  }
+  assert(minSaddleY > 0);
+  // At matching U/V pitch a planar 90 × 60 tile must touch both neighbors, even with diagonal ports.
+  const flatMesh = { ...customMesh, origSizeMm: [90, 0, 60], positions: customMesh.positions.map((n, i) => i % 3 === 1 ? 0 : n) };
+  const flat = { ...tile, customMesh: flatMesh, assemblyMode: 'surface', surfaceCols: 3, surfaceRows: 2 };
+  const saddle = SURFACE_PRESETS.find(p => p.type === 'saddle').config;
+  const pointAt = (u, v) => new Vector3(270 * u, 0, 120 * v);
+  const plane = { pointAt, samplePoint: (u, v) => ({ pos: pointAt(u, v), du: xAxis, normal: new Vector3(0, -1, 0) }) };
+  const flatUnit = generate({ ...flat, assemblyMode: 'single' });
+  const flatPorts = diagonalPorts(flatUnit);
+  flatUnit.dispose();
+  const fit = generate({ ...flat, connectionPorts: flatPorts }, saddle, plane);
+  const corner = (unit, index) => vertex(fit.parts3D[unit].geometry, index * 3);
+  const seamErrors = [];
+  for (let i = 0; i < 6; i++) {
+    if (i % 3 < 2) seamErrors.push(corner(i, 3).distanceTo(corner(i + 1, 0)), corner(i, 2).distanceTo(corner(i + 1, 1)));
+    if (i < 3) seamErrors.push(corner(i, 1).distanceTo(corner(i + 3, 0)), corner(i, 2).distanceTo(corner(i + 3, 3)));
+  }
+  const flatSeamMm = Math.max(...seamErrors);
+  assert(flatSeamMm < 1e-5);
+  assert.equal(fit.info.jointCount, 7);
+  fit.dispose();
+  for (const surfaceUnitScale of [.5, 1.8]) {
+    const scaled = generate({ ...flat, surfaceUnitScale }, saddle, plane);
+    near(scaled.g.boundingBox.getSize(new Vector3()), new Vector3(90, 0, 60).multiplyScalar(surfaceUnitScale));
+    scaled.dispose();
+  }
   const connect = { assemblyMode: 'connect', connectorKind: 'point', pivotMotionDeg: 0 };
   const strip = { ...connect, connectLayout: 'hingeStrip', chainCount: 6, preset: 'archedShell' };
   function locked(info, count, flipped = []) {
@@ -184,12 +313,97 @@ try {
     assert(reach(folded.curve).distanceTo(reach(straight)) > 1);
   }
   const manual = [0, 1, 2, 3].map((targetIndex, i) => ({ id: 'P' + (i + 1), kind: 'point', targetIndex }));
-  for (const n of [2, 3]) {
-    const result = check({ ...strip, connectionPorts: manual.slice(0, n), hingeCols: 2 });
-    locked(result.info, 2);
-    assert.match(result.info.warning, /增设至 4 个连接点/);
-    assert.match(result.info.warning, /不足以向该侧整列复制/);
-    assert(result.centers[0].distanceTo(result.centers[1]) > 1);
+  const two = manual.slice(0, 2), three = manual.slice(0, 3);
+  function realSelection({ tools, config, html }, ports) {
+    assert.deepEqual(config.connectionPorts, ports);
+    assert.deepEqual(tools.realRoot.map(p => p.portId).sort(), ports.map(p => p.id).sort());
+    assert(html.includes('· ' + ports.length + ' 个连接点 · 90 mm'));
+    assert(!html.includes('4 个连接点') && !html.includes('当前连接位不足，已采用自动推荐'));
+  }
+  const grid = { ...connect, connectLayout: 'staggeredGrid', connectionPorts: two };
+  const defaultGrid = check({ ...grid, connectionPorts: [] });
+  assert.equal(defaultGrid.tools.realRoot.length, 4);
+  assert(defaultGrid.html.includes('已采用自动推荐'));
+  function scissor(config) {
+    const result = check(config), { info, centers, tools } = result;
+    const { gridRows: rows, gridCols: cols } = result.config, { connectionPorts } = config;
+    realSelection(result, connectionPorts);
+    assert.deepEqual(tools.root.map(p => p.targetIndex), connectionPorts.map(p => p.targetIndex));
+    assert.equal(info.unitCount, rows * cols);
+    assert.equal(info.jointCount, rows * (cols - 1) + cols * (rows - 1));
+    assert(info.maxGapMm < 1e-5);
+    distinct(centers);
+    // Grid gapMm measures horizontal error only. Check all three coordinates.
+    for (const j of info.joints) {
+      near(vec(j.from), vec(j.to), 1e-5);
+      const k = Number(j.unitB.slice(1)) - 1, row = Math.floor(k / cols), col = k % cols;
+      const vertical = k + 1 - Number(j.unitA.slice(1)) === cols;
+      const pin = (row + col) % 2 ? 'P2' : 'P1';
+      assert.deepEqual([j.portA, j.portB], vertical ? [pin, pin] : ['P2', 'P1']);
+    }
+    return result;
+  }
+  for (const [gridRows, gridCols] of [[2, 3], [3, 4]]) {
+    const cfg = { ...grid, gridRows, gridCols };
+    const low = scissor({ ...cfg, pivotMotionDeg: 22 }), high = scissor({ ...cfg, pivotMotionDeg: 45 });
+    assert(low.centers[0].distanceTo(high.centers[0]) > 1);
+  }
+  scissor({ ...grid, connectionPorts: three, pivotMotionDeg: 22 });
+  assert.match(scissor(grid).info.warning, /实际转角限制为 15\.0°/);
+  const pickedGrid = check({ ...grid, assemblyMode: 'single', connectionPorts: [] }, undefined, [
+    t => t.addCustomPort([-45, 0, -18], [-1, 0, 0]), t => t.addCustomPort([45, 0, 26], [1, 0, 0]),
+    t => t.setCompose('connect'),
+  ]);
+  assert(pickedGrid.tools.root.every(p => p.isCustom));
+  scissor({ ...pickedGrid.config, pivotMotionDeg: 45 });
+  scissor({ ...pickedGrid.config, ...angles, pivotMotionDeg: 22 });
+  scissor({ ...pickedGrid.config, unitRotateZ: .00005, pivotMotionDeg: 22 });
+  const backwards = scissor({ ...grid, connectionPorts: two.map((p, i) => ({ ...p, targetIndex: 1 - i })) });
+  assert(backwards.centers.every(c => c.y > 0));
+  for (const { config } of SURFACE_PRESETS) {
+    const result = check({ ...grid, assemblyMode: 'surface', surfaceCols: 5, surfaceRows: 3 }, config);
+    realSelection(result, two);
+    assert.equal(result.info.unitCount, 15);
+    assert.equal(result.info.ports.length, 30);
+  }
+  for (const cfg of [{ assemblyMode: 'single', connectLayout: 'snap' }, { connectLayout: 'chain' }, { connectLayout: 'ring' }]) {
+    assert(!check({ ...grid, ...cfg }).info.ports.some(p => p.isDerived));
+  }
+  const twoStrip = { ...strip, connectionPorts: two, hingeCols: 3, hingeColAngleDeg: 25 };
+  for (const hingeMode of ['curve', 'zigzag']) for (const hingeColSide of [1, -1]) {
+    const result = check({ ...twoStrip, hingeMode, hingeColSide, pivotMotionDeg: 18 });
+    realSelection(result, two);
+    locked(result.info, 18);
+    distinct(result.centers);
+    assert.equal(result.info.warning, undefined);
+    assert.deepEqual(result.info.joints.slice(0, 4).map(j => j.portA), ['P1', 'P2', 'P10', 'P9']);
+    assert(result.info.joints.slice(10).every(j => j.angleDeg === 25));
+  }
+  for (const hingeColAngleDeg of [-120, 120]) {
+    const result = check({ ...twoStrip, hingeColAngleDeg, chainCount: 12, hingeCols: 6 });
+    locked(result.info, 72);
+    assert.equal(result.info.warning, undefined);
+  }
+  const middle = y => two.map((p, i) => ({ ...p, targetIndex: -1, customPosition: [i - .5, y, 0] }));
+  for (const connectionPorts of [middle(0), middle(.225), three]) {
+    const result = check({ ...strip, connectionPorts, chainCount: 4, hingeCols: 2 });
+    realSelection(result, connectionPorts);
+    locked(result.info, 8);
+    distinct(result.centers);
+    assert.equal(result.info.warning, undefined);
+    assert(result.tools.root.filter(p => p.isDerived).every(p => p.targetIndex === -1));
+  }
+  // A seam through the middle of a flat sheet must use its in-plane extent.
+  const planar = generate({ ...flat, ...strip, sourceMode: 'custom', connectionPorts: middle(0), chainCount: 4, hingeCols: 2 });
+  locked(planar.info, 8);
+  distinct(planar.parts3D.slice(0, 8).map(p => vec(p.centroid)));
+  planar.dispose();
+  for (const cfg of [grid, strip]) for (const offset of [0, .000001]) {
+    const tooClose = middle(0);
+    tooClose[1].customPosition[0] = -.5 + offset;
+    const { info } = check({ ...cfg, connectionPorts: tooClose });
+    assert.equal(info.unitCount, 1);
+    assert.match(info.warning, /间距过小/);
   }
   const snapConfig = { ...connect, preset: 'archedShell', connectLayout: 'snap', connectionPorts: manual };
   const enable = t => t.setSnapLinkMode('twoPoint');
@@ -211,6 +425,13 @@ try {
   assert.equal(clicked.tools.selectedId, 'M2');
   assert(clicked.html.includes('M2 双点铰接转角') && clicked.html.includes('+ 双点延伸') && clicked.html.includes('整列复制'));
   const [unit] = clicked.config.snappedUnits;
+  const rotatedStrip = check({ ...strip, ...angles, pivotMotionDeg: 36 });
+  const rotatedSnap = check({ ...clicked.config, ...angles, pivotMotionDeg: -27 });
+  locked(rotatedStrip.info, 6);
+  locked(rotatedSnap.info, 2);
+  assert.deepEqual(rotatedSnap.config.connectionPorts, clicked.config.connectionPorts);
+  assert.deepEqual(rotatedSnap.config.snappedUnits, clicked.config.snappedUnits);
+  const maxHingeGapMm = Math.max(rotatedStrip.info.maxGapMm, rotatedSnap.info.maxGapMm);
   // Same-point docking: clicking P2 & P4 uses P4 & P2 (same two points, upright), NOT P1 & P3.
   assert.deepEqual([unit.parentPortId, unit.parentPortId2, unit.childPortId, unit.childPortId2], ['P2', 'P4', 'P4', 'P2']);
   assert(Math.abs(clicked.centers[0].y - clicked.centers[1].y) < 1e-4, 'upright same-edge copy preserves height');
@@ -300,9 +521,88 @@ try {
   assert.equal(switched.info.unitCount, 2);
   const singlePort = check({ ...snapConfig, connectionPorts: manual.slice(0, 1) }, undefined, [enable]);
   assert.equal(singlePort.tools.snapLinkMode, 'single');
-  const full = check({ ...snapConfig, connectionPorts: manual.slice(0, 2) }, undefined, [enable, t => t.attach()]);
-  locked(full.info, 2);
+  const twoSnap = { ...snapConfig, connectionPorts: two };
+  const attach = t => { assert(t.canAttach); t.attach(); };
+  const singles = check(twoSnap, undefined, [attach, attach, attach, attach]);
+  realSelection(singles, two);
+  assert.equal(singles.info.unitCount, 5);
+  assert(singles.info.maxGapMm < 1e-5);
+  assert(singles.info.joints.every(j => ['P1', 'P2'].includes(j.portA) && ['P1', 'P2'].includes(j.portB)));
+  const dropdown = singles.html.match(/新件端口[\s\S]*?<\/select>/)[0];
+  assert.deepEqual([...dropdown.matchAll(/<option[^>]*value="(P\d+)"/g)].map(m => m[1]), ['P1', 'P2']);
+  assert.equal(singles.change(t => t.attach(t.root[2])), undefined);
+  const extended = check(twoSnap, undefined, [enable, attach, attach, attach]);
+  realSelection(extended, two);
+  locked(extended.info, 4);
+  distinct(extended.centers);
+  assert.equal(extended.tools.canAttach, true);
+  assert.deepEqual(extended.tools.root.filter(p => p.isDerived).map(p => p.portId), ['P9', 'P10']);
+  assert.deepEqual(extended.config.snappedUnits.map(u => u.parentId), ['M1', 'M2', 'M3']);
+  assert.deepEqual(extended.info.joints.slice(0, 4).map(j => j.portA), ['P1', 'P2', 'P10', 'P9']);
+  const copyFour = t => { assert(t.canCopyColumn); assert.equal(t.copyColumnCount, 4); t.copyColumn(); };
+  const copied = check(extended.config, undefined, [
+    enable, copyFour, (t, info) => { locked(info, 8); copyFour(t); },
+    (t, info) => { locked(info, 12); t.setColSide(-1); }, copyFour,
+  ]);
+  realSelection(copied, two);
+  locked(copied.info, 16);
+  distinct(copied.centers);
+  assert.deepEqual(copied.tools.columnGroups, ['C2', 'C3', 'C4']);
+  const rolled = check(copied.config, undefined, [enable, t => t.setColumnRoll('C2', -35)]);
+  locked(rolled.info, 16);
+  assert(rolled.config.snappedUnits.filter(u => u.colGroup === 'C2').every(u => u.rollDeg === -35));
+  const undone = check(rolled.config, undefined, [enable, t => t.undoColumn()]);
+  locked(undone.info, 12);
+  assert.deepEqual(undone.tools.columnGroups, ['C2', 'C3']);
+  const removed = check(undone.config, undefined, [enable, t => t.removeUnit('M4')]);
+  locked(removed.info, 9);
+  assert.equal(removed.tools.columnGroups.length, 2);
+  const editor = check({ ...removed.config, assemblyMode: 'single' });
+  assert.equal(editor.tools.root.length, 2);
+  assert.deepEqual(editor.change(t => t.setPorts(two)).snappedUnits, removed.config.snappedUnits);
+  assert.deepEqual(editor.change(t => t.setPorts(three)).snappedUnits.map(u => u.id), ['M2']);
+  assert.deepEqual(editor.change(t => t.removePort('P2')).snappedUnits, []);
+  assert.deepEqual(editor.change(t => t.setPorts([])).snappedUnits, []);
+  assert.deepEqual(editor.change(t => t.setPorts(two, true)).snappedUnits, []);
+  // Click the real seam, then its generated opposite edge on M2.
+  const click = (id, port) => (t, info) => t.attach(info.ports.find(p => p.unitId === id && p.portId === port));
+  for (const flip of [false, true]) {
+    const result = check(twoSnap, undefined, [enable, t => t.setFlip(flip), click('M1', 'P1'), click('M1', 'P2'),
+      click('M2', 'P9'), click('M2', 'P10')]);
+    locked(result.info, 3, flip ? ['M2', 'M3'] : []);
+    distinct(result.centers);
+    assert.deepEqual(result.info.joints.map(j => j.portA), ['P1', 'P2', 'P9', 'P10']);
+    assert.equal(result.tools.copyColumnCount, 3);
+  }
+  const originalMid = check({ ...twoSnap, connectionPorts: middle(.225), assemblyMode: 'single' });
+  const midSnap = check({ ...twoSnap, connectionPorts: middle(.225) }, undefined, [enable, attach, attach]);
+  locked(midSnap.info, 3);
+  assert.equal(midSnap.tools.copyColumnCount, 3);
+  for (const [i, p] of midSnap.tools.realRoot.entries()) {
+    near(vec(p.position).sub(midSnap.centers[0]), vec(originalMid.tools.root[i].position).sub(originalMid.centers[0]));
+  }
+  const vertical = check({ ...extended.config, unitRotateZ: 90, pivotMotionDeg: 22 }, undefined,
+    [enable, copyFour, t => t.setColSide(-1), copyFour]);
+  locked(vertical.info, 12);
+  distinct(vertical.centers);
+  const specialIds = two.map((p, i) => ({ ...p, id: 'P' + (9 + i) }));
+  const extra = check({ ...twoSnap, connectionPorts: specialIds }, undefined, [enable, attach, attach]);
+  locked(extra.info, 3);
+  assert.deepEqual(extra.tools.root.map(p => p.portId), ['P9', 'P10', 'P11', 'P12']);
+  const duplicate = { ...extended.config.snappedUnits[1], id: 'M5' };
+  const sanitized = applyDesignPatch(base, { unitModel: { ...extended.config,
+    snappedUnits: [...extended.config.snappedUnits, duplicate] } });
+  assert.deepEqual(sanitized.unitModel.snappedUnits, extended.config.snappedUnits);
+  let full = extended;
+  while (full.info.unitCount < SNAP_UNIT_LIMIT) {
+    const n = Math.min(12, SNAP_UNIT_LIMIT - full.info.unitCount);
+    const count = full.info.unitCount + n;
+    full = check(full.config, undefined, [enable, ...Array(n).fill(attach)]);
+    locked(full.info, count);
+  }
+  distinct(full.centers);
   assert.equal(full.tools.canAttach, false);
+  assert.equal(full.tools.canCopyColumn, false);
   const mismatch = check({ ...snapConfig, snappedUnits: [
     { ...unit, childPortId: 'P1', childPortId2: 'P2' },
     { ...unit, id: 'M3', parentId: 'M2', parentPortId: 'P3', parentPortId2: 'P4', childPortId: 'P1', childPortId2: 'P2' },
@@ -343,6 +643,31 @@ try {
   const colPrompt = await askMaterialAgent('双点铰接延伸整列复制 3 列', base, {}, [], { mode: 'passcode', passcode: '' });
   assert.equal(colPrompt.patch.unitModel.connectLayout, 'hingeStrip');
   assert.equal(colPrompt.patch.unitModel.hingeCols, 3);
+  for (const sign of [-1, 1]) {
+    const value = sign * 300;
+    const { unitModel: clamped } = applyDesignPatch(base, { unitModel: {
+      unitRotateX: value, unitRotateY: value, unitRotateZ: value, surfaceUnitScale: value,
+    } });
+    assert.deepEqual([clamped.unitRotateX, clamped.unitRotateY, clamped.unitRotateZ], Array(3).fill(sign * 180));
+    assert.equal(clamped.surfaceUnitScale, sign > 0 ? 1.8 : .5);
+  }
+  const offline = (prompt, state) => askMaterialAgent(prompt, state, {}, [], { mode: 'passcode', passcode: '' });
+  for (const assemblyMode of ['single', 'surface', 'connect']) {
+    const state = applyDesignPatch(base, { module: 'unitModel', unitModel: { ...rotatedSnap.config, assemblyMode } });
+    for (const [prompt, expected] of [
+      ['绕X轴旋转 -220°，绕 y 轴旋转 +45 度，绕Z轴旋转 200°', { unitRotateX: -180, unitRotateY: 45, unitRotateZ: 180 }],
+      ['单元旋转 -90°', { unitRotateY: -90 }],
+      ['单件绕Z轴旋转 30°', { unitRotateZ: 30 }],
+      ['重置旋转', { unitRotateX: 0, unitRotateY: 0, unitRotateZ: 0 }],
+    ]) {
+      const { patch, engineSource } = await offline(prompt, state);
+      assert.equal(engineSource, 'local');
+      assert.deepEqual(patch.unitModel, expected);
+      assert.deepEqual(applyDesignPatch(state, patch).unitModel, { ...state.unitModel, ...expected });
+    }
+    const mixed = await offline('绕X轴旋转 25°，联动 -40°', state);
+    assert.deepEqual(mixed.patch.unitModel, { unitRotateX: 25, pivotMotionDeg: -40 });
+  }
   // Coincident ports alone cannot distinguish external docking from same-side docking.
   for (const connectorKind of ['point', 'face']) {
     const root = check({ preset: 'octaPod', assemblyMode: 'connect', connectLayout: 'snap', connectorKind });
@@ -372,6 +697,7 @@ try {
   assert.equal(snap.change(t => t.attach()), undefined);
   assert.deepEqual(snap.change(t => t.removeUnit('M2')).snappedUnits, []);
   console.log('PASS unitModel rack SSR, hinge kinematics, same-point snap and column copy', { cases, surfaces: 3, layouts: 5, presets: 4, snapLimit: 48 });
+  console.log('PASS unit rotation, surface frames and offline commands', { surfaceUnits, minSaddleY, flatSeamMm, maxPickErrorMm, maxHingeGapMm });
 } finally {
   await vite.close();
 }

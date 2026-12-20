@@ -2,7 +2,7 @@ import { useCallback, useRef } from 'react';
 import { Box3, Group, Intersection, MathUtils, Mesh, Quaternion, Raycaster, Vector3 } from 'three';
 import type { ControlHandle3D } from '../types/design';
 import { applyAnchor, evaluateDeskPlacement } from './deskPhysics';
-import { evaluatePartSnap, getEffectiveDeskSurface, getPartPivotBounds, pulseHaptic, SpatialPhysicsEngine } from './physicsEngine';
+import { evaluatePartSnap, getEffectiveDeskSurface, getPartPivotBounds, normalizePartPose, pulseHaptic, SpatialPhysicsEngine } from './physicsEngine';
 import { placedLocalBounds } from './multiModel';
 import type { XRDeskSurface, XRPlacedModel, XRAnchorTransform, XRAssemblyOptions, XRDesignCallbacks, XRPartItem, XRPartTransform } from './types';
 
@@ -40,10 +40,12 @@ export type Target = {
 };
 
 export function partPose(group: Group) {
+  normalizePartPose(group);
   return { position: group.position.clone(), quaternion: group.quaternion.clone(), snap: false, near: false, wasSnap: false, worldDist: 0, angleRad: 0 };
 }
 
 export function poseValue(pose: ReturnType<typeof partPose>): XRPartTransform {
+  normalizePartPose(pose);
   return { position: pose.position.toArray(), quaternion: pose.quaternion.toArray() };
 }
 
@@ -70,6 +72,10 @@ export class VelocityTracker {
 }
 
 export function updatePartSnap(pose: ReturnType<typeof partPose>, scale: number, gamepad?: XRInputSource['gamepad'], radius?: number) {
+  if (!normalizePartPose(pose) || !Number.isFinite(scale) || scale <= 0) {
+    pose.near = pose.snap = pose.wasSnap = false;
+    return;
+  }
   evaluatePartSnap(pose.position, pose.quaternion, scale, pose, radius);
   if (pose.snap && !pose.wasSnap) pulseHaptic(gamepad, 0.30, 22);
   pose.wasSnap = pose.snap;
@@ -78,6 +84,12 @@ export function updatePartSnap(pose: ReturnType<typeof partPose>, scale: number,
 export function releasePart(props: SpatialInputProps, partId: string, pivot: Group, pose: ReturnType<typeof partPose>,
   velocityWorld: Vector3, cancelled: boolean, gamepad?: XRInputSource['gamepad']) {
   const { input, options, onUpdatePartTransform, onPartSnapped } = props;
+  if (!normalizePartPose(pose)) {
+    pivot.position.setScalar(0);
+    pivot.quaternion.identity();
+    onUpdatePartTransform(partId, poseValue(pose));
+    return;
+  }
   if (!cancelled && pose.snap) {
     // Start from the visible magnetic preview, including its rotation.
     input.physics.snapPartHome({ partId, pivot, startPos: pivot.position, startQuat: pivot.quaternion, gamepad,

@@ -416,6 +416,7 @@ function recipe(
     },
     unitModel: {
       sourceMode: 'preset', preset: 'archedShell', targetSizeMm: 90, orientation: 'orig',
+      unitRotateX: 0, unitRotateY: 0, unitRotateZ: 0,
       assemblyMode: 'single', connectLayout: 'staggeredGrid', connectorKind: 'face',
       hingeMode: 'curve', hingePairIndex: 0,
       hingeCols: 1, hingeColAngleDeg: 0, hingeColSide: 1,

@@ -5,7 +5,7 @@ import { MATERIAL_PRESETS } from '../data/presets';
 import type { DesignState } from '../types/design';
 import type { XRAssemblyOptions, XRDeskPlacementReport, XRDeskSurface, XRPlacedModel } from './types';
 import type { SpatialInput } from './spatialInput';
-import { modules, parameters, parameterValue, surfaces } from './workbench';
+import { activeSurface, modules, parameters, parameterValue, surfaces } from './workbench';
 
 export type PanelTab = 'operate' | 'look' | 'params' | 'desk' | 'models';
 
@@ -137,7 +137,7 @@ function paint(texture: CanvasTexture, props: TileProps, hover: boolean) {
 // Allocate only after commit. A changing label, selection or hover repaints the same
 // canvas. The plain backing plate needs much less resolution than the text tiles.
 const Tile = memo(function Tile(props: TileProps) {
-  const { input, x, y, w, h, action, disabled } = props;
+  const { input, x, y, w, h, variant, action, label, active, disabled, dot, tint, detail, size } = props;
   const material = useRef<MeshBasicMaterial>(null);
   const hovered = useRef(false);
   const glass = props.variant === 'glass', bar = action === 'drag';
@@ -145,8 +145,8 @@ const Tile = memo(function Tile(props: TileProps) {
   useLayoutEffect(() => {
     const mat = material.current!;
     const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(w * (glass ? 1 : 4));
-    canvas.height = Math.ceil(h * (glass ? 1 : 4));
+    canvas.width = Math.ceil(w * (glass ? 1 : 2));
+    canvas.height = Math.ceil(h * (glass ? 1 : 2));
     const texture = new CanvasTexture(canvas);
     texture.colorSpace = SRGBColorSpace;
     texture.magFilter = LinearFilter;
@@ -159,10 +159,12 @@ const Tile = memo(function Tile(props: TileProps) {
     };
   }, [w, h, glass]);
   useLayoutEffect(() => {
+    if (!action || disabled) hovered.current = false;
     paint(material.current!.map as CanvasTexture, props, hovered.current);
-  }, [props]);
+  }, [w, h, variant, action, label, active, disabled, dot, tint, detail, size]);
   useFrame(() => {
-    const next = !!action && !disabled && input.hovered.has(key);
+    if (!action || disabled) return;
+    const next = input.hovered.has(key);
     if (next !== hovered.current && material.current?.map) {
       hovered.current = next;
       paint(material.current.map as CanvasTexture, props, next);
@@ -177,14 +179,14 @@ const Tile = memo(function Tile(props: TileProps) {
   );
 });
 
-export function SpatialControlPanel3D({ input, options, material, total, moved, canScatter, immersive, canSculpt, collapsed, direct,
+export const SpatialControlPanel3D = memo(function SpatialControlPanel3D({ input, options, material, total, moved, canScatter, immersive, canSculpt, collapsed, direct, foldPlaying,
   panelTab, designState, desk, placedModels, selectedModelId, placementReport, framingStarted, imported,
   showHelp = false, liveConnected = false, liveStatusLabel, lastActionHint }: {
   input: SpatialInput; options: XRAssemblyOptions; material: string; total: number; moved: number; canScatter: boolean;
   immersive: boolean; canSculpt: boolean; collapsed: boolean; panelTab: PanelTab; designState: DesignState;
   desk: XRDeskSurface; placedModels: XRPlacedModel[]; selectedModelId: string;
   placementReport: XRDeskPlacementReport; framingStarted: boolean; imported: boolean;
-  direct: boolean;
+  direct: boolean; foldPlaying: boolean;
   showHelp?: boolean; liveConnected?: boolean; liveStatusLabel?: string; lastActionHint?: string;
 }) {
   const root = useRef<Group>(null);
@@ -207,6 +209,11 @@ export function SpatialControlPanel3D({ input, options, material, total, moved, 
     panel.scale.setScalar(scale / 0.001);
   });
 
+  const liveDesign = !imported && selectedModelId === 'active';
+  const origami = liveDesign && designState.module === 'origami';
+  const folding = origami || (liveDesign && designState.module === 'kirigami');
+  const percent = Math.round((origami ? designState.origami : designState.kirigami).foldProgress * 100);
+  const surface = liveDesign ? activeSurface(designState) : null;
   const tab = panelTab === 'models' ? 'desk' : panelTab;
   const step = options.currentStep;
   const selected = placedModels.find(m => m.id === selectedModelId);
@@ -243,6 +250,11 @@ export function SpatialControlPanel3D({ input, options, material, total, moved, 
   }
   const section = (y: number, label: string, size?: number) =>
     <Tile input={input} variant="section" x={W / 2} y={y} w={contentWidth} h={18} label={label} size={size} />;
+  const foldRow = (y: number, h: number) => <>
+    <Tile input={input} action="origami:fold:step-" label="展开 −" x={64} y={y} w={108} h={h} />
+    <Tile input={input} label={`${origami ? '折纸' : '折切'}进度 ${percent}%`} tint={cyan} x={210} y={y} w={172} h={h} />
+    <Tile input={input} action="origami:fold:step+" label="折拢 +" x={356} y={y} w={108} h={h} />
+  </>;
   const snap = { action: 'desk:snap', disabled: !desk.enabled, tint: mint };
   const height = collapsed ? 48 : H;
 
@@ -279,10 +291,10 @@ export function SpatialControlPanel3D({ input, options, material, total, moved, 
 
             {!showHelp && tab === 'operate' && <>
               <Tile input={input} variant="tip" x={W / 2} y={120} w={contentWidth} h={54}
-                label={framing && framingStarted ? '正在框桌面：请点对角 B' : guideTitle} detail={guideDetail} />
+                label={framing && framingStarted ? '正在框桌面：请点对角 B' : guideTitle} detail={imported && !framing ? '导入的静态模型不支持参数操控点，请切回实时设计' : guideDetail} />
               {section(164, '① 选择操作工具')}
               {row(200, 40, tools.map(([id, label]) => ({
-                action: 'mode:' + id, label, active: options.toolMode === id, disabled: id === 'sculpt' && !canSculpt,
+                action: 'mode:' + id, label, active: options.toolMode === id, disabled: id === 'sculpt' && imported,
               })))}
               {section(237, '② 快捷摆放')}
               {row(273, 40, [
@@ -292,7 +304,15 @@ export function SpatialControlPanel3D({ input, options, material, total, moved, 
                 { ...snap, label: '落到桌面' },
                 { action: 'reset:anchor', label: '拉回眼前' },
               ])}
-              {direct ? <>
+              {folding ? <>
+                {section(310, origami ? '③ 折纸空间折展' : '③ 折切空间折展')}
+                {row(345, 38, [
+                  { action: 'origami:fold:unfold', label: '完全展开 0%' },
+                  { action: 'origami:fold:play', label: foldPlaying ? '暂停折展' : '自动折展', active: foldPlaying, tint: mint },
+                  { action: 'origami:fold:fold', label: '完全折拢 100%' },
+                ])}
+                {foldRow(389, 38)}
+              </> : direct ? <>
                 {section(310, '③ 虚拟装配')}
                 {row(345, 38, [
                   { action: 'parts:separate', label: '全部拆开', disabled: !canScatter },
@@ -314,8 +334,10 @@ export function SpatialControlPanel3D({ input, options, material, total, moved, 
                 { action: 'reset:parts', label: `零件归位(${moved})` },
               ])}
               </>}
-              {options.toolMode === 'sculpt' && row(434, 36, [
-                { action: 'reset:sculpt', label: '重置曲面控制点', disabled: !canSculpt, tint: amber },
+              {row(434, 36, [
+                { action: 'toggle:control-points', label: options.showControlPoints ? '操控点：开' : '操控点：关',
+                  active: options.showControlPoints, disabled: imported, tint: cyan },
+                { action: 'reset:sculpt', label: '重置变形', disabled: !canSculpt, tint: amber },
               ])}
             </>}
 
@@ -341,15 +363,23 @@ export function SpatialControlPanel3D({ input, options, material, total, moved, 
             {!showHelp && tab === 'params' && <>
               {section(98, '① 结构工艺')}
               {[0, 3].map((start, i) => row(126 + i * 34, 30, modules.slice(start, start + 3).map(([id, label]) => ({
-                action: 'design:mod:' + id, label, active: id === designState.module,
+                action: 'design:mod:' + id, label, active: liveDesign && id === designState.module,
               }))))}
               {section(189, '② 基础曲面')}
               {row(217, 30, surfaces.map(([id, label]) => ({
-                action: 'design:surf:' + id, label, active: id === designState.surface.type,
+                action: 'design:surf:' + id, label, active: id === surface,
               })))}
               {section(246, '③ 尺寸与形态（修改实时同步电脑）')}
-              {parameters.map(({ key, label, unit, min, max }, i) => {
-                const y = 274 + i * 33;
+              {folding && <>
+                {row(274, 29, [
+                  ...(origami ? [{ action: 'origami:mode:toggle', label: surface ? '曲面折纸 → 单片折纸' : '单片折纸 → 曲面折纸',
+                    tint: cyan, weight: 2 }] : []),
+                  { action: 'origami:fold:half', label: '半折 50%' },
+                ])}
+                {foldRow(307, 29)}
+              </>}
+              {parameters.filter(p => !folding || (p.key !== 'twist' && p.key !== 'waveAmp')).map(({ key, label, unit, min, max }, i) => {
+                const y = (folding ? 340 : 274) + i * 33;
                 const value = parameterValue(designState, key);
                 const integerTwist = key === 'twist' && designState.surface.type === 'mobius';
                 return <group key={key}>
@@ -410,4 +440,4 @@ export function SpatialControlPanel3D({ input, options, material, total, moved, 
       </group>
     </group>
   );
-}
+});

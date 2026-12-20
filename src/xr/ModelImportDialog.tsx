@@ -12,7 +12,7 @@ export function ModelImportDialog({ initialFiles, onClose, onImport, syncing }: 
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [settings, setSettings] = useState<ModelImportSettings>({});
+  const [settings, setSettings] = useState<ModelImportSettings>({ fitDeskMeters: 0.36 });
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -77,10 +77,11 @@ export function ModelImportDialog({ initialFiles, onClose, onImport, syncing }: 
               <option value="auto">自动识别</option><option value="objects">保留原对象</option><option value="shells">按独立网格</option>
             </select>
           </label>
-          <label>OBJ / STL 单位
-            <select className={select} value={settings.unit ?? 'mm'}
-              onChange={e => setSettings({ ...settings, unit: e.target.value as ModelImportSettings['unit'] })}>
-              <option value="mm">毫米 mm</option><option value="cm">厘米 cm</option><option value="m">米 m</option>
+          <label>模型单位
+            <select className={select} value={settings.unit ?? ''}
+              title="默认：GLB/glTF 按米，OBJ/STL/STEP 按毫米；若 GLB 导出时单位不对，可手动改选。"
+              onChange={e => setSettings({ ...settings, unit: (e.target.value || undefined) as ModelImportSettings['unit'] })}>
+              <option value="">自动（默认）</option><option value="mm">毫米 mm</option><option value="cm">厘米 cm</option><option value="m">米 m</option>
             </select>
           </label>
           <label>向上轴
@@ -90,6 +91,15 @@ export function ModelImportDialog({ initialFiles, onClose, onImport, syncing }: 
             </select>
           </label>
         </div>
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-swiss-line bg-swiss-paper/70 px-3 py-2 text-swiss-ink">
+          <input type="checkbox" className="h-4 w-4 accent-swiss-cobalt"
+            checked={Boolean(settings.fitDeskMeters)}
+            onChange={e => setSettings({ ...settings, fitDeskMeters: e.target.checked ? 0.36 : undefined })} />
+          <span className="leading-snug">
+            <strong>自动适配桌面尺寸</strong>
+            <span className="ml-1 text-swiss-muted">（大于 65 cm 或小于 3 cm 时自动缩放到约 36 cm 并贴地，正常桌面模型保持 1:1）</span>
+          </span>
+        </label>
         <div className="space-y-1 leading-relaxed text-swiss-muted">
           <p>推荐使用保留零件的 STEP 装配体或 GLB。多份 STL 请按同一装配原点导出后一起选择。glTF 请同时选择配套 BIN。</p>
           <p>{settings.split === 'objects' ? '每个实体、模型对象或 STL 文件作为一件，保留内部细节。'

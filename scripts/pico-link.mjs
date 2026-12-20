@@ -2,53 +2,105 @@
 import { execFile } from 'node:child_process';
 import { accessSync, constants, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join, posix, resolve, win32 } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
 /** @typedef {import('../src/xr/liveBridgeTypes').PicoUsbDevice} PicoUsbDevice */
 /** @typedef {import('../src/xr/liveBridgeTypes').PicoLaunchResult} PicoLaunchResult */
 
 const run = promisify(execFile);
+const bundledTools = fileURLToPath(new URL('../tools/platform-tools/', import.meta.url));
 export const noDeviceMessage = '未检测到通过 USB 连接的 PICO 头显，请检查数据线并在头显内允许 USB 调试。';
 
 /** @type {string | undefined} */
 let cachedAdb;
 
-/** @param {string} path */
-function executable(path) {
+/**
+ * @param {string} path
+ * @param {boolean} windows
+ */
+function executable(path, windows) {
   try {
-    accessSync(path, constants.X_OK);
+    accessSync(path, windows ? constants.F_OK : constants.X_OK);
     return statSync(path).isFile();
   } catch {
     return false;
   }
 }
 
-// Shared with the Vite plugin. Only successful lookups are cached.
-export function findAdbPath() {
-  if (cachedAdb && executable(cachedAdb)) return cachedAdb;
+/** @param {string} [value] */
+function unquote(value = '') {
+  return value.trim().replace(/^(['"])(.*)\1$/, '$2');
+}
 
-  const candidates = [
-    process.env.ADB_PATH,
-    ...(process.env.PATH || '').split(delimiter).filter(Boolean).map(dir => join(dir, 'adb')),
-    '/opt/homebrew/bin/adb',
-    '/usr/local/bin/adb',
-    join(homedir(), 'Library/Android/sdk/platform-tools/adb'),
-  ];
-  for (const path of candidates) {
-    if (path && executable(path)) return cachedAdb = resolve(path);
+/** @param {boolean} windows */
+function* adbCandidates(windows) {
+  const adbName = windows ? 'adb.exe' : 'adb';
+  const env = process.env;
+  const configured = unquote(env.ADB_PATH);
+  if (configured) {
+    yield configured;
+    yield join(configured, adbName);
+  }
+  for (const root of [env.ANDROID_HOME, env.ANDROID_SDK_ROOT].map(unquote)) {
+    if (root) yield join(root, 'platform-tools', adbName);
+  }
+  yield join(bundledTools, adbName);
+
+  const delimiter = windows ? win32.delimiter : posix.delimiter;
+  for (const dir of (env.PATH || '').split(delimiter).map(unquote)) {
+    if (dir) yield join(dir, adbName);
   }
 
-  const unity = join(homedir(), 'unity');
-  try {
-    const versions = readdirSync(unity).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
-    for (const version of versions) {
-      const path = join(unity, version, 'PlaybackEngines/AndroidPlayer/SDK/platform-tools/adb');
-      if (executable(path)) return cachedAdb = path;
+  const home = homedir();
+  if (windows) {
+    const local = unquote(env.LOCALAPPDATA);
+    if (local) yield join(local, 'Android/Sdk/platform-tools', adbName);
+    yield join(home, 'AppData/Local/Android/Sdk/platform-tools', adbName);
+    yield join(unquote(env.USERPROFILE) || home, 'scoop/shims', adbName);
+    yield join('C:/ProgramData/chocolatey/bin', adbName);
+    yield join('C:/Android/platform-tools', adbName);
+    yield join('C:/platform-tools', adbName);
+    yield join('C:/adb', adbName);
+  } else {
+    yield '/opt/homebrew/bin/adb';
+    yield '/usr/local/bin/adb';
+    yield join(home, 'Library/Android/sdk/platform-tools/adb');
+    yield join(home, 'Android/Sdk/platform-tools/adb');
+  }
+
+  const editors = windows
+    ? ['C:/Program Files/Unity/Hub/Editor', 'D:/Program Files/Unity/Hub/Editor']
+    : [join(home, 'unity')];
+  const unityAdb = join(windows ? 'Editor/Data' : '', 'PlaybackEngines/AndroidPlayer/SDK/platform-tools', adbName);
+  for (const root of editors) {
+    let versions;
+    try {
+      versions = readdirSync(root).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+    } catch {
+      continue; // Unity and each drive are optional.
     }
-  } catch {
-    // Unity is optional.
+    for (const version of versions) {
+      yield join(root, version, unityAdb);
+    }
+  }
+  if (windows) yield join('C:/Program Files/Unity', unityAdb);
+}
+
+/**
+ * Cache successful host lookups for Vite polling. Explicit platform probes are independent.
+ * @param {NodeJS.Platform} [platform]
+ */
+export function findAdbPath(platform) {
+  const windows = (platform ?? process.platform) === 'win32';
+  if (!platform && cachedAdb && executable(cachedAdb, windows)) return cachedAdb;
+
+  for (const path of adbCandidates(windows)) {
+    if (!executable(path, windows)) continue;
+    const absolute = resolve(path);
+    if (!platform) cachedAdb = absolute;
+    return absolute;
   }
   return undefined;
 }
@@ -58,7 +110,7 @@ export function findAdbPath() {
  * @returns {Promise<PicoUsbDevice[]>}
  */
 export async function listDevices(adb) {
-  const { stdout } = await run(adb, ['devices', '-l'], { timeout: 2500 });
+  const { stdout } = await run(adb, ['devices', '-l'], { timeout: 2500, windowsHide: true });
   const devices = [];
   for (const line of stdout.split(/\r?\n/)) {
     const [serial, state, ...fields] = line.trim().split(/\s+/);
@@ -88,7 +140,7 @@ export function selectDevice(devices, serial) {
  * @param {string[]} args
  */
 export async function deviceCommand(adb, serial, args) {
-  const { stdout, stderr } = await run(adb, ['-s', serial, ...args], { timeout: 5000 });
+  const { stdout, stderr } = await run(adb, ['-s', serial, ...args], { timeout: 5000, windowsHide: true });
   // Some Android versions report failed activity starts with exit code 0.
   const output = [stdout, stderr].join('\n').trim();
   if (/^\s*(?:error\b|failure\b|exception\b|securityexception\b|no activities found)/im.test(output)) {
@@ -122,8 +174,8 @@ export async function launchBrowser(adb, serial, port, room, customUrl) {
     ));
     result.permissionsGranted = grants.every(grant => grant.status === 'fulfilled');
 
-    // adb joins shell arguments on Android. Quote there too, including URL fragments with '&'.
-    const quotedUrl = '"' + url.replace(/["\\$`]/g, '\\$&') + '"';
+    // adb joins arguments for Android's shell. Keep the entire URL in one literal argument.
+    const quotedUrl = "'" + url.replace(/'/g, "'\\''") + "'";
     const view = ['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', quotedUrl];
     const detail = await deviceCommand(adb, serial, [
       ...view, '-n', 'com.pico.browser/com.google.android.apps.chrome.Main',
@@ -145,7 +197,9 @@ async function main() {
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口须为 1 到 65535 之间的整数。');
   const adb = findAdbPath();
-  if (!adb) throw new Error('未找到 adb。请安装 Android SDK Platform-Tools 或设置 ADB_PATH。');
+  if (!adb) {
+    throw new Error('未找到 adb。请设置 ADB_PATH 指向可执行文件或其所在目录，或将 platform-tools 中的 adb（Windows 为 adb.exe）及配套文件放入 material-studio/tools/platform-tools/。');
+  }
   console.log(`使用 ADB：${adb}`);
   const devices = await listDevices(adb);
   console.log(`检测到 ${devices.length} 台设备`);

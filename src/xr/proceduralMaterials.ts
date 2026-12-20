@@ -102,7 +102,7 @@ function makeMaps(id: MaterialId) {
 function makeFinish(id: MaterialId) {
   const preset = MATERIAL_PRESETS[id];
   const base = {
-    ...makeMaps(id), metalness: preset.metalness, roughness: preset.roughness, opacity: 1,
+    ...makeMaps(id), metalness: preset.metalness, roughness: preset.roughness, opacity: preset.opacity ?? 1,
     envMapIntensity: 1, clearcoat: 0, clearcoatRoughness: 0.4, sheen: 0,
     // Three aliases reflectivity to IOR. Feed this strength to specularIntensity to preserve PMMA's IOR.
     reflectivity: 1, ior: 1.5, bumpScale: 0.00035,
@@ -121,7 +121,7 @@ function makeFinish(id: MaterialId) {
       return { ...base, roughness: 0.9, bumpScale: 0.0008 };
     case 'acrylic':
       return { ...base, clearcoat: 1, clearcoatRoughness: 0.05, roughness: 0.12,
-        reflectivity: 0.9, ior: 1.49, opacity: 0.62, envMapIntensity: 1.35, bumpScale: 0.00004 };
+        reflectivity: 0.9, ior: 1.49, envMapIntensity: 1.35, bumpScale: 0.00004 };
     case 'polypropylene':
       return { ...base, sheen: 0.35, clearcoat: 0.18, roughness: 0.48, opacity: 0.82 };
   }
@@ -209,7 +209,11 @@ function usableUVs(geometry: BufferGeometry, repeats: number) {
 export function ensurePlanarBoxUVs(geometry: BufferGeometry, unitScale: number): BufferGeometry {
   return projected(geometry, unitScale, () => {
     const repeats = unitScale / TILE_METERS;
-    if (!geometry.attributes.position || usableUVs(geometry, repeats)) return geometry;
+    if (!geometry.attributes.position || usableUVs(geometry, repeats)) {
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+      return geometry;
+    }
     // Split shared vertices at projection seams and retain the original shading normals.
     const result = geometry.index ? geometry.toNonIndexed() : geometry.clone();
     const p = result.attributes.position;
@@ -229,6 +233,8 @@ export function ensurePlanarBoxUVs(geometry: BufferGeometry, unitScale: number):
     }
     result.setAttribute('uv', new Float32BufferAttribute(uv, 2));
     if (!result.attributes.normal) result.computeVertexNormals();
+    result.computeBoundingBox();
+    result.computeBoundingSphere();
     return result;
   });
 }

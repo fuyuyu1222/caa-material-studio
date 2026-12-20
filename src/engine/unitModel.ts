@@ -1,4 +1,4 @@
-import { BufferGeometry, Float32BufferAttribute, Matrix4, Quaternion, Vector3 } from 'three';
+import { BufferGeometry, Euler, Float32BufferAttribute, Matrix4, Quaternion, Vector3 } from 'three';
 import type { DesignState, ImportedUnitMesh3D, LaserPart2D, Part3DMeshData, PullCutConfig, UnitModelAssemblyInfo,
   UnitModelConfig, UnitModelConnectLayout, UnitModelJoint3D, UnitModelPortAnchor3D as Anchor, UnitModelPortDef, UnitModelSnappedUnit } from '../types/design';
 import { bounded, meshPart, newLaserPart } from './geometry';
@@ -59,9 +59,13 @@ function prepareBase(cfg: UnitModelConfig, target: number) {
     geometry.translate(-center.x,-box.min.y,-center.z);
     geometry.scale(target/span,target/span,target/span);
   }
+  geometry.computeBoundingBox();
+  const size = geometry.boundingBox!.getSize(new Vector3()).toArray();
   const candidates = extractUnitModelCandidates(geometry,mesh.brepFaces);
-  if (!candidates.length && custom) return prepareBase({...cfg,sourceMode:'preset'},target);
-  const size = box.getSize(new Vector3()).toArray();
+  if (!candidates.length && custom) {
+    geometry.dispose();
+    return prepareBase({...cfg,sourceMode:'preset'},target);
+  }
   // Preserve smooth vault skins but split normals across the sharp patch boundaries.
   if (!custom && mesh.brepFaces && mesh.indices) {
     const vertices: number[] = [], indices: number[] = [];
@@ -84,26 +88,68 @@ function prepareBase(cfg: UnitModelConfig, target: number) {
   return { mesh, custom, size, candidates, part:meshPart('M1','UNIT',1,geometry) };
 }
 
-type Base = ReturnType<typeof prepareBase>;
-let cached: { key: string; ref?: ImportedUnitMesh3D; base: Base } | undefined;
+interface UnitRotation {
+  unitTransform: Matrix4;
+  originalCandidates: Anchor[];
+}
+type Base = ReturnType<typeof prepareBase> & { rotation?: UnitRotation };
+let cached: { key: string; ref?: ImportedUnitMesh3D; base: Base;
+  rotated?: { rx: number; ry: number; rz: number; unit: Base } } | undefined;
+
+// Keep one rotated copy. Only changing the source, orientation or size re-extracts ports.
 function baseUnit(cfg: UnitModelConfig, target: number) {
   const key = [cfg.sourceMode,cfg.preset,target,cfg.orientation].join('/');
   if (cached?.key !== key || cached.ref !== cfg.customMesh) {
+    cached?.rotated?.unit.part.geometry.dispose();
     cached?.base.part.geometry.dispose();
     cached = {key,ref:cfg.customMesh,base:prepareBase(cfg,target)};
   }
-  return cached.base;
+  const {base,rotated} = cached;
+  const rx = bounded(cfg.unitRotateX ?? 0,-180,180,0);
+  const ry = bounded(cfg.unitRotateY ?? 0,-180,180,0);
+  const rz = bounded(cfg.unitRotateZ ?? 0,-180,180,0);
+  if (!rx && !ry && !rz) return base;
+  if (rotated && rotated.rx === rx && rotated.ry === ry && rotated.rz === rz) return rotated.unit;
+  rotated?.unit.part.geometry.dispose();
+
+  // Y is the outer rotation, so it always spins about the surface normal.
+  const unitTransform = new Matrix4().makeRotationFromEuler(new Euler(rx*rad,ry*rad,rz*rad,'YXZ'))
+    .multiply(new Matrix4().makeTranslation(0,-base.size[1]/2,0));
+  const geometry = base.part.geometry.clone().applyMatrix4(unitTransform);
+  const box = geometry.boundingBox!, center = box.getCenter(new Vector3());
+  const shift = new Matrix4().makeTranslation(-center.x,-box.min.y,-center.z);
+  geometry.applyMatrix4(shift);
+  unitTransform.premultiply(shift);
+  const part = {...base.part,geometry,centroid:vec(base.part.centroid).applyMatrix4(unitTransform).toArray()};
+  const unit = {...base,part,size:box.getSize(new Vector3()).toArray(),
+    candidates:base.candidates.map(p => transformAnchor(p,unitTransform,'M1')),
+    rotation:{unitTransform,originalCandidates:base.candidates}};
+  cached.rotated = {rx,ry,rz,unit};
+  return unit;
+}
+
+export function unrotateUnitPort(cfg: UnitModelConfig, position: XYZ, normal: XYZ) {
+  const target = bounded(cfg.targetSizeMm,25,220,90);
+  const {rotation} = baseUnit(cfg,target);
+  const p = vec(position), n = vec(normal).normalize(), tangent = portTangent(n);
+  if (rotation) {
+    const inverse = rotation.unitTransform.clone().invert();
+    p.applyMatrix4(inverse);
+    n.transformDirection(inverse);
+    tangent.transformDirection(inverse);
+  }
+  return {customPosition:p.divideScalar(target).toArray(),customNormal:n.toArray(),customTangent:tangent.toArray()};
 }
 
 export function suggestHingePorts(cfg: UnitModelConfig) {
   const base = baseUnit(cfg,bounded(cfg.targetSizeMm,25,220,90));
-  return suggestDefaultUnitPorts(base.candidates,cfg.connectorKind,'hingeStrip');
+  return suggestDefaultUnitPorts(base.rotation?.originalCandidates ?? base.candidates,cfg.connectorKind,'hingeStrip');
 }
 
 type PickedPort = (def: UnitModelPortDef) => Anchor | undefined;
 
 export function requiredPortCount(layout: UnitModelConnectLayout | 'single' | 'surface') {
-  return layout === 'single' || layout === 'rimPair' ? 0 : layout === 'staggeredGrid' ? 4 : layout === 'snap' ? 1 : 2;
+  return layout === 'single' || layout === 'rimPair' ? 0 : layout === 'snap' ? 1 : 2;
 }
 
 export function selectedUnitPorts(cfg: UnitModelConfig | PullCutConfig) {
@@ -115,9 +161,11 @@ export function selectedUnitPorts(cfg: UnitModelConfig | PullCutConfig) {
   return selected;
 }
 
-export function resolveUnitModelPorts(cfg: UnitModelConfig | PullCutConfig, candidates: Anchor[], pickedPort?: PickedPort): Anchor[] {
+export function resolveUnitModelPorts(cfg: UnitModelConfig | PullCutConfig, candidates: Anchor[],
+  pickedPort?: PickedPort, rotation?: UnitRotation): Anchor[] {
   const kind = cfg.connectorKind;
-  function resolve(defs: UnitModelPortDef[]) {
+  const layout = cfg.assemblyMode === 'connect' ? cfg.connectLayout : cfg.assemblyMode;
+  function resolve(defs: UnitModelPortDef[], keepCoincident = false) {
     const ports: Anchor[] = [];
     for (const def of defs) {
       if (!def || def.kind !== kind || !def.id || ports.some(p => p.portId === def.id)) continue;
@@ -130,17 +178,19 @@ export function resolveUnitModelPorts(cfg: UnitModelConfig | PullCutConfig, cand
         anchor = {kind, targetIndex:-1, unitId:'M1', portId:def.id, label:def.label ?? def.id, isCustom:true,
           position:vec(def.customPosition).multiplyScalar(target).toArray(),normal:n.toArray(),
           tangent:portTangent(n,validXYZ(def.customTangent) ? vec(def.customTangent) : up).toArray()};
+        if (rotation) anchor = transformAnchor(anchor,rotation.unitTransform,'M1');
       }
-      if (!anchor || ports.some(p => vec(p.position).distanceToSquared(vec(anchor!.position)) < 1e-12)) continue;
+      if (!anchor || (!keepCoincident && ports.some(p => vec(p.position).distanceToSquared(vec(anchor!.position)) < 1e-12))) continue;
       ports.push({...anchor,portId:def.id,label:def.label ?? anchor.label,selected:true});
     }
     return ports;
   }
-  const layout = cfg.assemblyMode === 'connect' ? cfg.connectLayout : cfg.assemblyMode;
-  const ports = resolve(selectedUnitPorts(cfg));
+  const selected = selectedUnitPorts(cfg);
+  // Let the layout report an explicit zero-length chord instead of replacing it with defaults.
+  const ports = resolve(selected,selected.length === 2 && (layout === 'staggeredGrid' || layout === 'hingeStrip'));
   if (ports.length >= requiredPortCount(layout)) return ports;
   return resolve('sheetDiameter' in cfg ? suggestPullCutPorts(cfg,cfg.connectLayout)
-    : suggestDefaultUnitPorts(candidates,kind,layout));
+    : suggestDefaultUnitPorts(rotation?.originalCandidates ?? candidates,kind,layout));
 }
 
 function footprint(id: string, step: number, scale: number, base: Base): LaserPart2D {
@@ -151,33 +201,6 @@ function footprint(id: string, step: number, scale: number, base: Base): LaserPa
   const text = id+' '+base.mesh.name+' '+[x,y,z].map(n => n.toFixed(1)).join('×')+' mm';
   p.engraveTexts.push({x:w/2,y:h/2,text,size:Math.min(3,.8*w/text.length,h/3)});
   return p;
-}
-
-function surfaceFrame(local: Anchor[], size: XYZ) {
-  const pts = local.map(p => vec(p.position));
-  const center = pts.reduce((s,p) => s.add(p),new Vector3()).divideScalar(pts.length);
-  const u = new Vector3(), v = new Vector3();
-  for (let i=0; i<pts.length; i++) for (let j=i+1; j<pts.length; j++) {
-    if (pts[i].distanceToSquared(pts[j]) > u.lengthSq()) u.subVectors(pts[j],pts[i]);
-  }
-  u.normalize();
-  for (const p of pts) {
-    const d = p.clone().sub(center).projectOnPlane(u);
-    if (d.lengthSq() > v.lengthSq()) v.copy(d);
-  }
-  const mean = local.reduce((sum,p) => sum.add(vec(p.normal)),new Vector3());
-  const n = u.clone().cross(v);
-  if (n.lengthSq() < 1e-10) n.copy(portTangent(u,mean.lengthSq() > 1e-8 ? mean : up));
-  if (n.dot(Math.abs(n.dot(mean)) > 1e-6 ? mean : up) < 0) n.negate();
-  n.normalize();
-  v.crossVectors(n,u).normalize();
-  function span(axis: Vector3) {
-    const extent = pts.map(p => p.dot(axis));
-    const distance = Math.max(...extent)-Math.min(...extent);
-    return distance > 1e-5 ? distance :
-      Math.max(.01,Math.abs(axis.x)*size[0]+Math.abs(axis.y)*size[1]+Math.abs(axis.z)*size[2]);
-  }
-  return { center, inverse:portBasis(n,u).transpose(), spanU:span(u), spanV:span(v) };
 }
 
 interface Pose {
@@ -208,6 +231,9 @@ export function findHingePairs(ports: Anchor[]) {
       (sameEdge ? ' 沿边延伸' : ' · '+ports[b1].portId+'·'+ports[b2].portId);
     return {a1,a2,b1,b2,label,sameEdge};
   }
+  // A generated frame always starts with the chosen edge and its parallel
+  // companion. A third pick can coincide with a corner or sit off the frame.
+  if (ports[2]?.isDerived && ports[3]?.isDerived) return [pair(0,1,2,3),pair(0,2,1,3)];
   const ranked = [];
   for (let i=0; i<edges.length; i++) for (let j=i+1; j<edges.length; j++) {
     let a = edges[i], b = edges[j];
@@ -346,6 +372,17 @@ export function planUnitColumnCopy(assembly: UnitModelAssemblyInfo, snappedUnits
     }
   }
   const {colDir,targetSide} = columnFrame(root,portsByUnit.get(base[base.length-1]) ?? root,options.side);
+  if (root.some(p => p.isDerived)) {
+    // The first hinge is the lateral axis, even if the frame is vertical and
+    // a world-up cross product would point outside the plane of the ports.
+    const pins = assembly.joints.filter(j => j.unitA === rootId && j.unitB === base[1] && j.hingeGroupId);
+    const a = pins[0]?.from ?? root[0].position, b = pins[1]?.from ?? root[1].position;
+    const forward = vec(a).lerp(vec(b),.5).sub(portCenter(root));
+    if (forward.lengthSq() > 1e-10) {
+      colDir.copy(forward).normalize();
+      targetSide.subVectors(vec(a),vec(b)).normalize().multiplyScalar(options.side);
+    }
+  }
   let matched: HingeEdge[] = [];
   for (const ids of [...groups.values()].reverse().concat([base])) {
     const edges: HingeEdge[] = [];
@@ -367,6 +404,58 @@ export function planUnitColumnCopy(assembly: UnitModelAssemblyInfo, snappedUnits
   return {units,colGroup,sourceIds:units.map(u => u.parentId)};
 }
 
+function hingeOutward(a: Anchor, b: Anchor, axis: Vector3, mid: Vector3, centroid: Vector3) {
+  const delta = mid.clone().sub(centroid), out = new Vector3();
+  if (Math.abs(axis.y) < .7) out.set(delta.x,0,delta.z).projectOnPlane(axis);
+  if (out.lengthSq() < 1e-6) out.copy(delta).projectOnPlane(axis);
+  if (out.lengthSq() < 1e-6) out.addVectors(vec(a.normal),vec(b.normal)).projectOnPlane(axis);
+  return out.lengthSq() < 1e-6 ? portTangent(axis) : out.normalize();
+}
+
+export function oppositeHingeIds(existingIds: string[]) {
+  const ids: string[] = [];
+  for (let i=9;ids.length<2;i++) if (!existingIds.includes('P'+i)) ids.push('P'+i);
+  return ids;
+}
+
+function deriveOppositeHingePorts(base: AssemblySource, ports: Anchor[], a: Anchor, b: Anchor, strip: boolean) {
+  const axis = vec(b.position).sub(vec(a.position)).normalize();
+  const mid = vec(a.position).lerp(vec(b.position),.5);
+  let out = hingeOutward(a,b,axis,mid,vec(base.part.centroid));
+  const positions = base.part.geometry.getAttribute('position'), vertex = new Vector3();
+  function extent() {
+    let min = Infinity, max = -Infinity;
+    for (let i=0;i<positions.count;i++) {
+      const d = vertex.fromBufferAttribute(positions,i).dot(out);
+      min = Math.min(min,d);
+      max = Math.max(max,d);
+    }
+    return {span:max-min,far:mid.dot(out)-min,near:max-mid.dot(out)};
+  }
+  let bounds = extent();
+  // A planar mesh can have zero thickness along the normal of a central chord.
+  if (bounds.span < 1e-3) {
+    out = new Vector3().crossVectors(axis,out).normalize();
+    bounds = extent();
+  }
+  const {span,far,near} = bounds;
+  const boundary = near <= .25*span && far > 1e-3;
+  const ids = ports.map(p => p.portId);
+  function shifted(distance: number, label: string) {
+    const next = oppositeHingeIds(ids);
+    ids.push(...next);
+    return [a,b].map((p,i): Anchor => ({
+      unitId:p.unitId,portId:next[i],kind:p.kind,targetIndex:-1,isDerived:true,label:label+p.portId,
+      position:vec(p.position).addScaledVector(out,distance).toArray(),normal:p.normal,tangent:p.tangent,
+    }));
+  }
+  // Snap must keep both clicked positions. A strip cutting through the body
+  // needs two outside seams, with the original picks retained for editing.
+  const back = shifted(boundary || strip ? -far : -Math.max(far,span*.5),'对边 ');
+  const front = strip && !boundary ? shifted(near,'外缘 ') : [a,b];
+  return [...front,...back,...ports.filter(p => !front.includes(p))];
+}
+
 function computeTwoPointDockingMatrix(parentPose: Pose, a1: Anchor, a2: Anchor, a1Local: Anchor, a2Local: Anchor,
   b1Local: Anchor, b2Local: Anchor, allLocalPorts: Anchor[], baseCentroid: Vector3, hingeDeg: number, flip: boolean) {
   const matchedB1 = flip ? b2Local : b1Local, matchedB2 = flip ? b1Local : b2Local;
@@ -386,15 +475,9 @@ function computeTwoPointDockingMatrix(parentPose: Pose, a1: Anchor, a2: Anchor, 
     // The mesh centroid can be above the port plane (e.g. an arch). Orient in
     // that plane so reversing the two endpoints preserves the upright normal.
     const others = allLocalPorts.filter(p => p !== a1Local && p !== a2Local);
-    const outLocal = new Vector3();
+    let outLocal = new Vector3();
     if (others.length) outLocal.subVectors(midLocal,portCenter(others)).projectOnPlane(localAxis);
-    if (outLocal.lengthSq() < 1e-6) {
-      const delta = midLocal.clone().sub(baseCentroid);
-      if (Math.abs(localAxis.y) < .7) outLocal.set(delta.x,0,delta.z).projectOnPlane(localAxis);
-      if (outLocal.lengthSq() < 1e-6) outLocal.copy(delta).projectOnPlane(localAxis);
-    }
-    if (outLocal.lengthSq() < 1e-6) outLocal.addVectors(vec(a1Local.normal),vec(a2Local.normal)).projectOnPlane(localAxis);
-    if (outLocal.lengthSq() < 1e-6) outLocal.copy(portTangent(localAxis));
+    if (outLocal.lengthSq() < 1e-6) outLocal = hingeOutward(a1Local,a2Local,localAxis,midLocal,baseCentroid);
     outLocal.normalize();
     xA = outLocal.clone().transformDirection(parentPose.matrix).projectOnPlane(eA).normalize();
     xB = outLocal.clone().negate().projectOnPlane(eB).normalize();
@@ -434,6 +517,7 @@ export function generateUnitModel(state: DesignState, evaluator?: SurfaceEvaluat
 interface AssemblySource {
   part: Part3DMeshData;
   candidates: Anchor[];
+  rotation?: UnitRotation;
   size: XYZ;
   target: number;
   sourceLabel: string;
@@ -449,11 +533,27 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
   const mode = cfg.assemblyMode, layout = cfg.connectLayout;
   const {target,triangleCount,sourceLabel,warnings = []} = base;
   const rootId = base.part.id, prefix = rootId.slice(0,-1);
-  const local = resolveUnitModelPorts(cfg,base.candidates,base.pickedPort);
+  let local = resolveUnitModelPorts(cfg,base.candidates,base.pickedPort,base.rotation);
   const strip = mode === 'connect' && layout === 'hingeStrip';
   const motion = strip ? bounded(cfg.pivotMotionDeg,-120,120,0) : bounded(cfg.pivotMotionDeg,-65,65,0);
-  const pairs = strip ? findHingePairs(local) : [];
-  const activeIdx = integer(cfg.hingePairIndex ?? 0,0,Math.max(0,pairs.length-1));
+  let pairs = strip ? findHingePairs(local) : [];
+  let activeIdx = integer(cfg.hingePairIndex ?? 0,0,Math.max(0,pairs.length-1));
+  let pair = pairs[activeIdx];
+  const derivedStrip = strip && pair?.sameEdge;
+  if (derivedStrip) {
+    local = deriveOppositeHingePorts(base,local,local[pair.a1],local[pair.a2],true);
+    const framePairs = findHingePairs(local);
+    // Keep the user's choice among multiple three-point edges stable.
+    if (pairs.length === 1) {
+      pairs = framePairs;
+      activeIdx = integer(cfg.hingePairIndex ?? 0,0,pairs.length-1);
+      pair = pairs[activeIdx];
+    } else pair = framePairs[0];
+  } else if (mode === 'connect' && layout === 'snap' && local.length === 2 &&
+      vec(local[0].position).distanceTo(vec(local[1].position)) >= 1e-3) {
+    local = deriveOppositeHingePorts(base,local,local[0],local[1],false);
+  }
+  const dockingPorts = derivedStrip ? local.slice(0,4) : local;
   const poses: Pose[] = [], joints: UnitModelJoint3D[] = [];
   function place(matrix: Matrix4, depth = 0, id = prefix+(poses.length+1), scale = 1) {
     const pose = {id,matrix,depth,scale,ports:local.map(p => transformAnchor(p,matrix,id))};
@@ -487,7 +587,7 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
     id: string, hingeDeg: number, flip = false) {
     // place() preserves local port order in every pose.
     const result = computeTwoPointDockingMatrix(parent,a1,a2,local[parent.ports.indexOf(a1)],
-      local[parent.ports.indexOf(a2)],b1,b2,local,vec(base.part.centroid),hingeDeg,flip);
+      local[parent.ports.indexOf(a2)],b1,b2,dockingPorts,vec(base.part.centroid),hingeDeg,flip);
     if (!result) return null;
     const {matrix,axis,matchedB1,matchedB2,spanDiffMm} = result;
     const pose = place(matrix,parent.depth+1,id), group = 'H'+nextHingeId++;
@@ -507,12 +607,15 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
   }
 
   const count = integer(cfg.chainCount,layout === 'ring' ? 3 : 2,12);
-  if (mode === 'single' || local.length < (layout === 'snap' && mode === 'connect' ? 1 : 2)) {
+  if (mode === 'single' || (mode === 'connect' && local.length < (layout === 'snap' ? 1 : 2))) {
     place(new Matrix4());
     if (mode !== 'single') warnings.push('可用连接位置不足，请在单元表面补充连接位置。');
   } else if (mode === 'surface') {
     const surface = evaluator ?? createSurfaceEvaluator(state.surface);
-    const frame = surfaceFrame(local,base.size);
+    // Use the single-unit axes for placement. Ports only determine neighbor links.
+    const center = new Vector3(0,base.size[1]/2,0);
+    const inverse = portBasis(up,right).transpose();
+    const spanU = Math.max(.01,base.size[0]), spanV = Math.max(.01,base.size[2]);
     let cols = integer(cfg.surfaceCols,3,12), rows = integer(cfg.surfaceRows,2,8);
     const budget = Math.max(6,Math.floor(800000/triangleCount));
     if (cols*rows > budget) {
@@ -524,21 +627,22 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
     }
     // The frame spans already include target size. Fit at the default 90 mm so
     // the size control still changes the tile footprint at a fixed surface pitch.
-    const factor = bounded(cfg.surfaceUnitScale,.65,1.35,1) * target/90;
+    const factor = bounded(cfg.surfaceUnitScale,.5,1.8,1) * target/90;
     for (let j=0;j<rows;j++) for (let i=0;i<cols;i++) {
       const u = (i+.5)/cols, v = (j+.5)/rows;
       const sample = surface.samplePoint(u,v);
       const pitchU = sample.pos.distanceTo(surface.pointAt(u+(i+1<cols ? 1 : -1)/cols,v));
       const pitchV = sample.pos.distanceTo(surface.pointAt(u,v+(j+1<rows ? 1 : -1)/rows));
-      const scale = Math.max(.001,Math.min(pitchU/frame.spanU,pitchV/frame.spanV)*factor);
-      const matrix = portBasis(sample.normal,sample.du).multiply(frame.inverse).scale(new Vector3(scale,scale,scale));
-      matrix.setPosition(sample.pos.clone().sub(frame.center.clone().applyMatrix4(matrix)));
+      const scale = Math.max(.001,Math.min(pitchU/spanU,pitchV/spanV)*factor);
+      const normal = state.surface.type === 'saddle' ? sample.normal.clone().negate() : sample.normal;
+      const matrix = portBasis(normal,sample.du).multiply(inverse).scale(new Vector3(scale,scale,scale));
+      matrix.setPosition(sample.pos.clone().sub(center.clone().applyMatrix4(matrix)));
       place(matrix,j,undefined,scale);
     }
     const linked = new Set<number>();
     surfaceNeighbors(state,cols,rows,(i,j) => {
       const key = Math.min(i,j)*poses.length+Math.max(i,j);
-      if (linked.has(key)) return;
+      if (linked.has(key) || !poses[i].ports.length || !poses[j].ports.length) return;
       linked.add(key);
       let best = Infinity, a = poses[i].ports[0], b = poses[j].ports[0];
       for (const p of poses[i].ports) for (const q of poses[j].ports) {
@@ -575,6 +679,40 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
       if (left) joint(left.ports[li],pose.ports[lj],2*angle/rad,up,true);
       if (below) joint(below.ports[bi],pose.ports[bj],2*angle/rad,up,true);
     }
+  } else if (layout === 'staggeredGrid' && local.length >= 2) {
+    const primary = local.length === 3 ? findHingePairs(local)[0] : undefined;
+    const idx0 = primary?.a1 ?? 0, idx1 = primary?.a2 ?? 1;
+    const start = vec(local[idx0].position), chord = vec(local[idx1].position).sub(start);
+    const length = chord.length();
+    if (length < 1e-3) {
+      place(new Matrix4());
+      warnings.push('连接点间距过小，请重新选择连接点。');
+    } else {
+      // yaw() increases the XZ heading, so undo it before alternating the
+      // scissor angle. This also keeps an antiparallel horizontal chord upright.
+      const horizontal = Math.abs(chord.y) < 1e-4;
+      const level = horizontal ? yaw(-Math.atan2(chord.z,chord.x))
+        : new Quaternion().setFromUnitVectors(chord.clone().normalize(),right);
+      const angle = Math.max(15*rad,motion*rad);
+      if (angle > motion*rad+1e-8) warnings.push('为防止网格翻转，实际转角限制为 '+(angle/rad).toFixed(1)+'°。');
+      const rows = integer(cfg.gridRows,2,4), cols = integer(cfg.gridCols,2,4);
+      // Preserve any sub-tolerance height difference when using pure yaw.
+      const span = horizontal ? Math.hypot(chord.x,chord.z) : length;
+      const dx = span*Math.cos(angle), dy = horizontal ? chord.y : 0, dz = span*Math.sin(angle);
+      for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) {
+        const sign = (r+c)%2 ? -1 : 1;
+        const q = yaw(sign*angle).multiply(level);
+        const origin = new Vector3(c*dx,c*dy,(r+(sign < 0 ? 1 : 0))*dz);
+        const offset = origin.sub(start.clone().applyQuaternion(q));
+        const i = poses.length;
+        const pose = place(new Matrix4().makeRotationFromQuaternion(q).setPosition(offset));
+        if (c) joint(poses[i-1].ports[idx1],pose.ports[idx0],2*angle/rad,up,true);
+        if (r) {
+          const meeting = sign < 0 ? idx1 : idx0;
+          joint(poses[i-cols].ports[meeting],pose.ports[meeting],2*angle/rad,up,true);
+        }
+      }
+    }
   } else if (layout === 'ring') {
     // Each parity of an even ring sums to zero independently. Odd rings retain
     // regular headings and roll the body about its own chord.
@@ -597,12 +735,9 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
   } else {
     place(new Matrix4());
     if (strip) {
-      const pair = pairs[activeIdx];
       if (!pair) warnings.push('双点间距过小，请重新选择连接点。');
       else {
-        if (pair.sameEdge && count > 2) warnings.push('当前连接点不足 4 个，已按 2 件双点对折预览；增设至 4 个连接点可连续延伸。');
-        const effectiveCount = pair.sameEdge ? 2 : count;
-        for (let i=1;i<effectiveCount;i++) {
+        for (let i=1;i<count;i++) {
           const prev = poses[i-1], angle = cfg.hingeMode === 'zigzag' && i%2 === 0 ? -motion : motion;
           // Each new unit turns half a turn. Reverse the opposite edge on
           // even steps to keep the hinge axis pointing in the same direction.
@@ -611,18 +746,25 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
         }
         const hingeCols = integer(cfg.hingeCols ?? 1,1,6);
         const colAngle = bounded(cfg.hingeColAngleDeg ?? 0,-120,120,0);
-        const maxUnits = Math.max(effectiveCount,Math.floor(800000/triangleCount));
+        const maxUnits = Math.max(count,Math.floor(800000/triangleCount));
         if (hingeCols > 1) {
           let prevCol = poses.slice();
-          const {colDir,targetSide} = columnFrame(prevCol[0].ports,prevCol[prevCol.length-1].ports,
-            cfg.hingeColSide === -1 ? -1 : 1);
+          const side = cfg.hingeColSide === -1 ? -1 : 1;
+          const {colDir,targetSide} = columnFrame(prevCol[0].ports,prevCol[prevCol.length-1].ports,side);
           for (let c=1;c<hingeCols;c++) {
             if (poses.length+prevCol.length > maxUnits) {
               warnings.push('模型面数较多，双点铰接延伸已限制为 '+c+' 列。');
               break;
             }
             // Check the whole column before placing any of its units.
-            const edges = prevCol.map(prev => findSameSideEdge(prev.ports,occupiedEdges,colDir,targetSide));
+            const edges = prevCol.map((prev,i): HingeEdge | null => {
+              if (!derivedStrip) return findSameSideEdge(prev.ports,occupiedEdges,colDir,targetSide);
+              // A half-turn exchanges the two sides on every row and column.
+              // Follow the frame even when a fold turns back past 90 degrees.
+              const reversed = (i+c-1)%2 === 1;
+              const [a,b] = reversed === (side === 1) ? [pair.a2,pair.b2] : [pair.a1,pair.b1];
+              return reversed ? [prev.ports[a],prev.ports[b]] : [prev.ports[b],prev.ports[a]];
+            });
             if (edges.some(edge => !edge)) {
               warnings.push('当前连接点不足以向该侧整列复制，请在单元两侧补充连接点。');
               break;
@@ -647,7 +789,7 @@ export function assembleUnits(state: DesignState, cfg: UnitModelConfig | PullCut
               occupiedSinglePorts.has(parent.id+':'+a.portId) || occupiedSinglePorts.has(parent.id+':'+a2.portId)) continue;
           const angle = bounded(u.rollDeg,-180,180,0)+(u.colGroup ? 0 : parent.depth%2 ? -motion : motion);
           dockTwoPoint(parent,a,a2,b,b2,u.id,angle,!!u.flip);
-        } else if (!a.occupied) {
+        } else if (!a.occupied && !a.isDerived && !b.isDerived) {
           dock(parent,a,b,u.id,u.rollDeg,u.tiltDeg,u.flip);
           occupiedSinglePorts.add(parent.id+':'+a.portId);
           occupiedSinglePorts.add(u.id+':'+b.portId);

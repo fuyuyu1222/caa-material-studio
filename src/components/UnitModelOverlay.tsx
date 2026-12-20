@@ -119,17 +119,19 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
     const offsets = new Map<Anchor, Vector3>();
     if (!twoPoint) return offsets;
     const centers = new Map<string, Vector3>();
+    const countByUnit = new Map<string, number>();
     for (const p of assembly.ports) {
       if (!centers.has(p.unitId)) centers.set(p.unitId, new Vector3());
       centers.get(p.unitId)!.add(new Vector3(...p.position));
+      countByUnit.set(p.unitId, (countByUnit.get(p.unitId) ?? 0) + 1);
     }
-    for (const center of centers.values()) center.divideScalar(tools.root.length);
+    for (const [id, center] of centers) center.divideScalar(countByUnit.get(id)!);
     for (const p of assembly.ports) if (p.occupied) {
       const offset = centers.get(p.unitId)!.clone().sub(new Vector3(...p.position));
       offsets.set(p, offset.setLength(Math.min(radius * 2.15, offset.length() * .3)));
     }
     return offsets;
-  }, [assembly.ports, tools.root.length, twoPoint, radius]);
+  }, [assembly.ports, twoPoint, radius]);
 
   function events(key: string, action?: () => void) {
     if (picking) return {};
@@ -150,12 +152,13 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
 
   function portHint(p: Anchor, blocked: boolean) {
     if (!snap) return p.label;
-    const name = p.unitId + ' · ' + p.portId;
+    const label = p.portId + (p.isDerived ? '（自动对边）' : '');
+    const name = p.unitId + ' · ' + label;
     if (!twoPoint) return name + (tools.canAttach ? ' · 点击挂接' : ' · 已达上限');
     if (blocked) return pending?.unitId === p.unitId ? '该双点边已连接' : '该点无可用双点边';
     if (!tools.canAttach) return name + ' · 已达上限';
     if (!pending) return name + ' · 点击选第 1 点';
-    return pending.unitId === p.unitId ? '第 2 点 (' + p.portId + ') · 同位双点复制' : '切换第 1 点到 ' + name;
+    return pending.unitId === p.unitId ? '第 2 点 (' + label + ') · 同位双点复制' : '切换第 1 点到 ' + name;
   }
 
   function marker(p: Anchor, selected?: Anchor) {
@@ -222,6 +225,6 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
         {hot && !j.hingeGroupId && <Badge color={cobalt} text={j.portA + ' ↔ ' + j.portB + ' · 转角 ' + Math.round(j.angleDeg) + '°'}/>}
       </group>;
     })}
-    {snap && assembly.ports.filter(p => twoPoint ? tools.freeByUnit.has(p.unitId) : !p.occupied).map(p => marker(p))}
+    {snap && assembly.ports.filter(p => twoPoint ? tools.freeByUnit.has(p.unitId) : !p.occupied && !p.isDerived).map(p => marker(p))}
   </>;
 }

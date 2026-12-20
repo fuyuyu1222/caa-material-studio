@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { BoxGeometry, Mesh, Quaternion, Vector3 } from 'three';
+import { Box3, BoxGeometry, Mesh, Quaternion, Vector3 } from 'three';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import { createServer } from 'vite';
 
@@ -23,11 +23,70 @@ const assets = [];
 try {
   const { importXRAssetFiles } = await vite.ssrLoadModule('/src/xr/assetAdapter.ts');
   const { computeAssetLocalBounds } = await vite.ssrLoadModule('/src/xr/deskPhysics.ts');
-  const { evaluatePartSnap } = await vite.ssrLoadModule('/src/xr/physicsEngine.ts');
+  const { evaluatePartSnap, normalizePartPose } = await vite.ssrLoadModule('/src/xr/physicsEngine.ts');
   const { disassemblySlots, assemblyViewBounds } = await vite.ssrLoadModule('/src/xr/disassembly.ts');
   const { runDesignPipeline } = await vite.ssrLoadModule('/src/engine/pipeline.ts');
   const { DEFAULT_DESIGN_STATE } = await vite.ssrLoadModule('/src/data/presets.ts');
   const { buildXRManifest, exportAssemblyFile } = await vite.ssrLoadModule('/src/exporters/xrExport.ts');
+
+  const { applyDesignPatch } = await vite.ssrLoadModule('/src/ai/deepseek.ts');
+  const { activeSurface, buildModuleSwitchPatch, buildSurfaceSwitchPatch, buildEnableControlPointsPatch }
+    = await vite.ssrLoadModule('/src/xr/workbench.ts');
+
+  function checkDesign(state) {
+    const output = runDesignPipeline(state);
+    try {
+      assert(output.parts3D.length > 0, state.module);
+      const bounds = new Box3();
+      for (const { geometry } of output.parts3D) {
+        assert(geometry.attributes.position.count >= 3);
+        geometry.computeBoundingBox();
+        assert(!geometry.boundingBox.isEmpty());
+        bounds.union(geometry.boundingBox);
+      }
+      assert([...bounds.min.toArray(), ...bounds.max.toArray()].every(Number.isFinite));
+      if (activeSurface(state)) assert(output.controlHandles.length > 0, state.module);
+      return bounds.getSize(new Vector3()).toArray();
+    } finally {
+      output.baseSurfaceGeometry.dispose();
+      for (const part of output.parts3D) part.geometry.dispose();
+    }
+  }
+
+  const unit = DEFAULT_DESIGN_STATE;
+  assert.equal(unit.module, 'selfLock');
+  assert.equal(unit.selfLock.viewMode, 'unit');
+  const origami = applyDesignPatch(unit, buildModuleSwitchPatch(unit, 'origami'));
+  assert.equal(origami.module, 'origami');
+  assert.equal(activeSurface(origami), null);
+  checkDesign(origami);
+  for (const base of [unit, origami, applyDesignPatch(unit, { module: 'kerfBend' })]) {
+    const mobius = applyDesignPatch(base, buildSurfaceSwitchPatch(base, 'mobius'));
+    assert.equal(activeSurface(mobius), 'mobius');
+    assert.equal(mobius.module, base.module === 'kerfBend' ? 'selfLock' : base.module);
+    checkDesign(mobius);
+  }
+  for (const base of [unit, origami, applyDesignPatch(unit, { module: 'unitModel' })]) {
+    const surface = applyDesignPatch(base, buildEnableControlPointsPatch(base));
+    assert.equal(surface.module, base.module);
+    assert.equal(activeSurface(surface), base.surface.type);
+    assert.deepEqual(surface.surface.controlPoints, base.surface.controlPoints);
+    checkDesign(surface);
+  }
+  for (const assemblyMode of ['single', 'surface']) {
+    const sizes = [0, 0.5, 1].map(foldProgress =>
+      checkDesign(applyDesignPatch(origami, { origami: { assemblyMode, foldProgress } })));
+    assert.equal(new Set(sizes.map(size => JSON.stringify(size))).size, 3, assemblyMode);
+  }
+  for (const pose of [
+    { position: new Vector3(NaN, 2, 3), quaternion: new Quaternion() },
+    { position: new Vector3(1, 2, 3), quaternion: new Quaternion(NaN, 0, 0, 1) },
+    { position: new Vector3(1, 2, 3), quaternion: new Quaternion(0, 0, 0, 0) },
+  ]) {
+    assert.equal(normalizePartPose(pose), false);
+    assert.deepEqual(pose.position.toArray(), [0, 0, 0]);
+    assert.deepEqual(pose.quaternion.toArray(), [0, 0, 0, 1]);
+  }
 
   async function load(files, n, settings) {
     const { asset } = await importXRAssetFiles(files, settings);
@@ -130,7 +189,7 @@ try {
   await assert.rejects(importXRAssetFiles([new File(['foo'], 'broken.stl')]), /STL/);
   await assert.rejects(importXRAssetFiles([obj,raw]), /一次/);
   await assert.rejects(importXRAssetFiles([new File(['nothing'], 'bad.xyz')]), /STEP/);
-  console.log('XR assembly checks passed for CAD, meshes, part layout, snap, GLB round trip and XR manifests.');
+  console.log('XR assembly checks passed for module and surface switching, handles, folding, pose recovery, CAD, meshes, part layout, snap, GLB round trip and XR manifests.');
 } finally {
   for (const asset of assets) for (const part of asset.parts) part.geometry.dispose();
   await vite.close();
