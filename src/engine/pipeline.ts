@@ -101,6 +101,11 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
       const links = model.joints.filter(j => j.unitB === id && j.unitB !== model.rootId);
       if (step === model.unitCount && model.connectLayout === 'ring') links.push(...model.joints.filter(j => j.unitB === model.rootId));
       if (state.module === 'pullCut') {
+        if (model.connectLayout === 'rimPair') {
+          return step === 1
+            ? {step,partIds,title:'上片 PC1 · 向上拉展',description:'按图切两片，保留切缝之间的桥。平放 PC1 的外圈，向上提起中心，逐条调整纸带。'}
+            : {step,partIds,title:'下片 PC2 · 外圈对接',description:'保持两张切割图方向一致，向下拉展 PC2。两片开口相向，先对齐外圈上相对的两处，再沿整圈贴合。试合后在外圈固定，避开活动切缝。'};
+        }
         return {step,partIds,title:step === 1 ? '切割、拉展与定位 '+id : '连接拉花片 '+id,
           description:step === 1 ? '按图切出 '+model.unitCount+' 片拉花，保留连接桥。逐片拉展并定位 '+id+'，核对连接位置。' :
             '对齐 '+links.map(j => j.unitA+' '+j.portA+' ↔ '+j.unitB+' '+j.portB).join('、')+
@@ -340,7 +345,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'unitModelAssembly' | 'pullCutAssembly' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfAssembly' | 'kerfPhysics' | 'interlockingGrid'>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'unitModelAssembly' | 'pullCutAssembly' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfAssembly' | 'kerfPhysics' | 'interlockingGrid'> & Partial<Pick<PipelineOutput,'controlHandles'>>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
@@ -417,7 +422,13 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
       crease.p2[1] -= floorShift;
     }
   }
-  const controlHandles = evaluator?.controlHandles() ?? [];
+  const controlHandles = generated.controlHandles ?? evaluator?.controlHandles() ?? [];
+  if (floorShift && generated.controlHandles) {
+    for (const h of controlHandles) {
+      h.position[1] -= floorShift;
+      h.basePosition[1] -= floorShift;
+    }
+  }
 
   return {
     baseSurfaceGeometry,

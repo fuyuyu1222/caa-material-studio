@@ -13,7 +13,7 @@ import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
 import { TopInstrumentBar } from './components/TopInstrumentBar';
 import { Viewport3D } from './components/Viewport3D';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, PULLCUT_RIM_EXAMPLE, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
 import { runDesignPipeline } from './engine/pipeline';
 import { exportLayoutToDXF } from './exporters/dxf';
 import { exportLayoutToSVG } from './exporters/svg';
@@ -98,12 +98,14 @@ const WELCOME_MESSAGE: AgentMessage = {
 
 export default function App() {
   const initialUrl = useMemo(() => parseInitialStudioUrl(), []);
+  const startWithPullCut = import.meta.env.VITE_STUDIO_EXAMPLE === 'rimPair' && !initialUrl.phase;
   const [activePhase, setActivePhase] = useState<StudioPhase>(() => initialUrl.phase ?? 'phase1');
   const [importRequest, setImportRequest] = useState<File[] | null>(() =>
-    typeof window !== 'undefined' && window.location.protocol === 'file:' ? [] : null);
+    !startWithPullCut && typeof window !== 'undefined' && window.location.protocol === 'file:' ? [] : null);
   const [importedModel, setImportedModel] = useState<ImportedModel | null>(null);
   useEffect(() => () => disposeXRAsset(importedModel?.asset ?? null), [importedModel]);
   const [parameters, setDesignState] = useState<DesignState>(() => {
+    if (startWithPullCut) return structuredClone(PULLCUT_RIM_EXAMPLE);
     const base: DesignState = {
       ...DEFAULT_DESIGN_STATE,
       surface: {
@@ -119,14 +121,18 @@ export default function App() {
     showControlPoints: true,
     showPartLabels: false,
     wireframeCompare: false,
-    showStabilityOverlay: true,
+    showStabilityOverlay: !startWithPullCut,
     explodedFactor: 0,
     assemblyStep: 0,
   });
 
   const [deepseekSettings, setDeepseekSettings] = useState<DeepSeekSettings>(loadStoredSettings);
   const [snapshots, setSnapshots] = useState<DesignSnapshot[]>(loadStoredSnapshots);
-  const [messages, setMessages] = useState<AgentMessage[]>([WELCOME_MESSAGE]);
+  const [messages, setMessages] = useState<AgentMessage[]>([startWithPullCut ? {
+    ...WELCOME_MESSAGE,
+    content: '试着捏起一条纸带。点左侧「添加控制点」，在模型上点一条纸带，再拖动小球。\n\n想只拉一条，就缩小「影响半径」。转动视角后，还可以在下片加点。点「完成编辑」隐藏小球。',
+    craftAdvice: ['上下两片的外圈保持贴合。局部塑形只改变三维形态，切割图仍按相同的两片排料。', '点「修改单片」可调圈数、桥宽和中心孔。更换图案前请先保存快照。'],
+  } : WELCOME_MESSAGE]);
   const [isThinking, setIsThinking] = useState(false);
 
   const [blueprintOpen, setBlueprintOpen] = useState(false);

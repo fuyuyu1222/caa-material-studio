@@ -7,7 +7,7 @@ export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 
 export type UnitModelSourceMode = 'preset' | 'custom';
 export type UnitModelPreset = 'archedShell' | 'octaPod' | 'tetArch' | 'starBlock';
 export type UnitModelAssemblyMode = 'single' | 'surface' | 'connect';
-export type UnitModelConnectLayout = 'staggeredGrid' | 'chain' | 'ring' | 'hingeStrip' | 'snap';
+export type UnitModelConnectLayout = 'staggeredGrid' | 'chain' | 'ring' | 'hingeStrip' | 'snap' | 'rimPair';
 export type UnitModelHingeMode = 'curve' | 'zigzag';
 export type UnitModelConnectorKind = 'face' | 'point';
 export type UnitModelOrientation = 'orig' | 'zToY' | 'xToY';
@@ -141,6 +141,18 @@ export type PullCutPattern = 'concentricCircle' | 'polygonRing' | 'spiralCut' | 
 export type PullCutProfile = 'dome' | 'cone' | 'lantern' | 'funnel' | 'wave';
 export type PullCutPullMode = 'liftCenter' | 'doublePull';
 
+export interface PullCutControlPoint {
+  id: string;
+  unitId: 'PC1' | 'PC2';
+  /** Material X/Y divided by the stock diameter and the original lift coordinate. */
+  sheetPoint: [number, number, number];
+  /** Neutral triangle indices distinguish coincident slit lips on unchanged stock. */
+  faceHint?: [number, number, number];
+  /** World XYZ displacement and influence distance, in sheet diameters. */
+  offset: [number, number, number];
+  radius: number;
+}
+
 export interface ImportedPullCut2D {
   inferredOutline?: boolean;
   name: string;
@@ -170,6 +182,7 @@ export interface PullCutConfig extends UnitConnectionConfig {
   pullMode: PullCutPullMode;
   pullOffsetX: number;
   pullOffsetY: number;
+  controlPoints?: PullCutControlPoint[];
   customPattern?: ImportedPullCut2D;
 }
 

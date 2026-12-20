@@ -329,6 +329,12 @@ export const UNIT_MODEL_CONNECT_LAYOUTS: {
     noteZh: '选择空闲端口逐件搭接，最多 48 件。', noteEn: 'Attach up to 48 units at available ports.' },
 ];
 
+export const PULLCUT_CONNECT_LAYOUTS: typeof UNIT_MODEL_CONNECT_LAYOUTS = [
+  { id: 'rimPair', nameZh: '双片外圈对接', nameEn: 'Rim to rim',
+    noteZh: '两片开口相向，贴合外圈。', noteEn: 'Align the two open rims face to face.' },
+  ...UNIT_MODEL_CONNECT_LAYOUTS,
+];
+
 function recipe(
   title: string,
   type: SurfaceType,
@@ -422,7 +428,7 @@ function recipe(
       sourceMode: 'preset', pattern: 'concentricCircle', polygonSides: 6, sheetDiameter: 200,
       ringCount: 10, bridgesPerRing: 8, bridgeRatio: .08, innerHoleRatio: .1,
       pullProgress: .78, pullHeight: 130, profileShape: 'dome', twistDeg: 0,
-      pullMode: 'liftCenter', pullOffsetX: 0, pullOffsetY: 0, ...overrides?.pullCut,
+      pullMode: 'liftCenter', pullOffsetX: 0, pullOffsetY: 0, controlPoints: [], ...overrides?.pullCut,
     },
     kerfBend: {
       pattern: overrides?.kerfPattern ?? 'straight',
@@ -447,6 +453,11 @@ function recipe(
   };
 }
 
+export const PULLCUT_RIM_EXAMPLE = recipe('拉花组合 · 双片外圈对接', 'torus', 'pullCut', 'cardboard', {
+  thickness: .5, pullCut: { assemblyMode: 'connect', connectLayout: 'rimPair', ringCount: 13,
+    bridgesPerRing: 6, pullHeight: 132, pullProgress: .9, pivotMotionDeg: 0 },
+});
+
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪拼片 · 桦木单件', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
   recipe('单元构成 · 莫比乌斯拱壳', 'mobius', 'unitModel', 'aluminum', {
@@ -463,6 +474,7 @@ export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('拉花组合 · 六片辐射环', 'torus', 'pullCut', 'cardboard', {
     thickness: .7, pullCut: { assemblyMode: 'connect', connectLayout: 'ring', chainCount: 6, pivotMotionDeg: 0 },
   }),
+  PULLCUT_RIM_EXAMPLE,
   recipe('铰接弯板 · 可动金属壳', 'torus', 'kerfBend', 'aluminum', {
     thickness: 1, kerfPattern:'cross', kerfSheetShape:'rounded', kerfWidth:160, kerfHeight:110,
     kerfZones:[{id:'Z1',centerX:.5,centerY:.5,angleDeg:0,zoneWidth:.56,bendAngleDeg:135}],

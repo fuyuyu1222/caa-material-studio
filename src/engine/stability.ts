@@ -114,7 +114,9 @@ function craftWarnings(
     }[mode]);
   } else if (module === 'pullCut') {
     warnings.unshift('先用薄牛皮卡纸、PP 或薄木皮试样。预览不计算断裂与回弹，提拉后可能需要支架定形。');
-    if (sheetCount>1) warnings.unshift('连接位与销钉仅作定位示意，图纸未增加安装孔。先试装两片，确认转动时不干涉，再确定固定方式。');
+    if (sheetCount>1) warnings.unshift(state.pullCut.connectLayout==='rimPair'
+      ? '上、下片共用同一切割图形。保持图案同向，分别向上、向下拉展。先试合，再沿未开缝的外圈固定。'
+      : '连接位与销钉仅作定位示意，图纸未增加安装孔。先试装两片，确认转动时不干涉，再确定固定方式。');
     if (bridgeMm !== undefined && bridgeMm < Math.max(.8,2*material.thickness)) {
       warnings.unshift(`最近的切缝端点相距约 ${bridgeMm.toFixed(2)} mm。建议先按两倍板厚留桥并考虑切缝损耗，试切后检查桥端。`);
     }
@@ -165,8 +167,7 @@ export function evaluateStability(
   const bounds = new Box3(), vertex = new Vector3(), moment = new Vector3();
   let sheetArea = 0;
   for (const { geometry, centroid } of sheets) {
-    // Each pull-cut copy has the same deformation. Its centroid has already
-    // followed the rigid assembly transform and floor translation.
+    // Each panel keeps its own deformed centroid but consumes the flat stock area.
     const stock = geometry.userData.flatAreaMm2;
     if (state.module === 'pullCut' && geometry.boundingBox && Number.isFinite(stock) && stock > 0) {
       bounds.union(geometry.boundingBox);

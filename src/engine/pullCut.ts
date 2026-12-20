@@ -2,7 +2,9 @@ import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
 import type { DesignState, ImportedPullCut2D, Point2D as P, PullCutConfig as Config } from '../types/design';
 import { pullCutName } from '../data/presets';
 import { assembleUnits } from './unitModel';
-import { pullCutPorts, sheetPointAtHit, type SheetHit } from './pullCutPorts';
+import { pullCutPorts, sheetFaceAtHit, sheetPointAtHit, type SheetHit } from './pullCutPorts';
+import { samplePullCutOffset, sculptPullCut } from './pullCutSculpt';
+import { assemblePullCutRim } from './pullCutRim';
 import { meshPart, newLaserPart, normalizePart, signedArea } from './geometry';
 import { harmonic, triangulateDrawing, type Drawing, type SheetMesh } from './pullCutMesh';
 
@@ -207,17 +209,39 @@ function sheetFor(c:Config) {
 
 export function preparePullCutImport(c:Config) { sheetFor(c); }
 
-function deform(sheet:Prepared,c:Config,thickness:number) {
+// Reflect the lower panel about the joint plane. Preserve vertex IDs for picking
+// on both skins and the cut walls, but reverse every triangle's winding.
+const reversed = new WeakMap<Prepared,Prepared['index']>();
+function lowerIndex(sheet:Prepared) {
+  let index=reversed.get(sheet);
+  if (!index) {
+    index=sheet.index.slice();
+    for (let i=0;i<index.length;i+=3) {
+      index[i+1]=sheet.index[i+2];
+      index[i+2]=sheet.index[i+1];
+    }
+    reversed.set(sheet,index);
+  }
+  return index;
+}
+
+function deform(sheet:Prepared,c:Config,material:DesignState['material'],side:0|1|-1=0) {
+  const {thickness}=material;
   const {points,u,faces,index,walls}=sheet, n=points.length;
   const positions=new Float32Array((2*n+walls.length)*3), normals=new Float32Array(positions.length);
   const H=c.pullHeight*c.pullProgress, R=c.sheetDiameter/2;
   const cx=c.pullOffsetX*R, cy=c.pullOffsetY*R;
   const custom=c.sourceMode==='custom' && c.customPattern;
   const coil=!custom && c.pattern==='spiralCut';
+  const closedGrid=!!side && !custom && c.pattern==='linearGrid';
   const angle=c.twistDeg*tau/360*c.pullProgress;
-  const double=c.pullMode==='doublePull';
+  const double=!side && c.pullMode==='doublePull';
   for (let i=0;i<n;i++) {
-    const t=u[i], f=profile(t,c.profileShape), p=points[i];
+    const p=points[i];
+    // The grid normally rises across the entire middle row. Ease its lift
+    // down near the short ends as well to keep all four edges in the seam.
+    const end=closedGrid ? clamp((1-Math.abs(p.x/R))*2) : 1;
+    const t=u[i]*end*end*(3-2*end), f=profile(t,c.profileShape);
     const x=p.x-(custom?cx:0), y=p.y-(custom?cy:0);
     const rot=angle*(double?t-.5:t), cs=Math.cos(rot), sn=Math.sin(rot);
     const slope=H/(R*(coil?2.2:1));
@@ -225,11 +249,16 @@ function deform(sheet:Prepared,c:Config,thickness:number) {
     const scale=1-contraction+(c.profileShape==='lantern'?.17*Math.sin(Math.PI*t)*c.pullProgress:0);
     const shift=custom ? 1 : t*c.pullProgress;
     positions[3*i]=(x*cs-y*sn)*scale+cx*shift;
-    positions[3*i+1]=H*(double?f-.5:f);
+    positions[3*i+1]=side ? side*(H*f+thickness/2) : H*(double?f-.5:f);
     positions[3*i+2]=-((x*sn+y*cs)*scale+cy*shift);
   }
+  const controls=c.controlPoints?.filter(p=>p.unitId===(side===-1?'PC2':'PC1'));
+  const {handles,warnings}=controls?.length
+    ? sculptPullCut(sheet,c.sheetDiameter,positions,controls,!!side)
+    : {handles:[],warnings:[]};
   // Area-weighted smooth neutral normals. Index order is CCW in the X,-Z plane.
   function normal(a:number,b:number,d:number,wall=false) {
+    if (side===-1) [b,d]=[d,b];
     const x=positions[b]-positions[a],y=positions[b+1]-positions[a+1],z=positions[b+2]-positions[a+2];
     const X=positions[d]-positions[a],Y=positions[d+1]-positions[a+1],Z=positions[d+2]-positions[a+2];
     const nx=y*Z-z*Y,ny=z*X-x*Z,nz=x*Y-y*X;
@@ -243,6 +272,12 @@ function deform(sheet:Prepared,c:Config,thickness:number) {
     }
   }
   for (let i=0;i<faces.length;i+=3) normal(3*faces[i],3*faces[i+1],3*faces[i+2]);
+  // At the bonded edge the two inside skins meet at y=0 even when a nearby
+  // strip is lifted asymmetrically or the imported sheet slopes up immediately.
+  if (side) for (const i of sheet.rim) {
+    normals[3*i]=normals[3*i+2]=0;
+    normals[3*i+1]=side;
+  }
   for (let i=0;i<3*n;i+=3) {
     const len=Math.sqrt(normals[i]**2+normals[i+1]**2+normals[i+2]**2)||1;
     for (let j=i;j<i+3;j++) {
@@ -260,21 +295,50 @@ function deform(sheet:Prepared,c:Config,thickness:number) {
   const geometry=new BufferGeometry();
   geometry.setAttribute('position',new BufferAttribute(positions,3));
   geometry.setAttribute('normal',new BufferAttribute(normals,3));
-  geometry.setIndex(new BufferAttribute(index,1));
+  if (material.id==='cardboard') {
+    // The two skins and cut walls have disjoint vertices. Darken the inside
+    // and laser edges so overlapping narrow strips remain legible.
+    const colors=new Uint8Array(positions.length);
+    colors.fill(215,0,3*n).fill(side ? 90 : 160,3*n,6*n).fill(35,6*n);
+    geometry.setAttribute('color',new BufferAttribute(colors,3,true));
+  }
+  geometry.setIndex(new BufferAttribute(side===-1 ? lowerIndex(sheet) : index,1));
   geometry.userData.flatAreaMm2=sheet.flatArea;
   geometry.userData.bridgeMm=sheet.bridge;
   geometry.userData.sheetTopology={skinVertices:n,faceIndices:faces.length};
   geometry.computeBoundingBox();
-  return geometry;
+  return {geometry,handles,warnings};
 }
 
 export function pickPullCutPoint(c:Config, hit:SheetHit) {
   return sheetPointAtHit(sheetFor(c),c.sheetDiameter,hit);
 }
 
+export function pickPullCutFace(c:Config, hit:SheetHit) {
+  return sheetFaceAtHit(sheetFor(c),hit);
+}
+
+export function pickPullCutOffset(c:Config, hit:SheetHit, unitId:'PC1'|'PC2') {
+  const controls=c.controlPoints?.filter(p=>p.unitId===unitId) ?? [];
+  return samplePullCutOffset(sheetFor(c),c.sheetDiameter,controls,
+    c.assemblyMode==='connect' && c.connectLayout==='rimPair',hit);
+}
+
+export function isPullCutRimHit(c:Config, hit:SheetHit) {
+  const sheet=sheetFor(c);
+  return sheetFaceAtHit(sheet,hit).every((i,k)=>hit.weights[k]<1e-6 || sheet.rim.includes(i));
+}
+
 export function generatePullCut(state:DesignState) {
   const c=state.pullCut, sheet=sheetFor(c);
-  const geometry=deform(sheet,c,state.material.thickness);
+  if (c.assemblyMode==='connect' && c.connectLayout==='rimPair') {
+    const top=deform(sheet,c,state.material,1), bottom=deform(sheet,c,state.material,-1);
+    const {assembly,...parts}=assemblePullCutRim(state,sheet,top.geometry,bottom.geometry);
+    const warnings=[assembly.warning,...top.warnings,...bottom.warnings].filter(Boolean);
+    if (warnings.length) assembly.warning=warnings.join(' ');
+    return {...parts,pullCutAssembly:assembly,controlHandles:[...top.handles,...bottom.handles]};
+  }
+  const {geometry,handles,warnings}=deform(sheet,c,state.material);
   const part=meshPart(sheet.part.id,'PANEL',1,geometry);
   const {assembly,...parts}=assembleUnits(state,c,{
     part, target:c.sheetDiameter, size:geometry.boundingBox!.getSize(new Vector3()).toArray(),
@@ -283,5 +347,6 @@ export function generatePullCut(state:DesignState) {
     laserPart:(id,stepIndex) => ({...sheet.part,id,label:id,stepIndex}),
   });
   geometry.dispose();
-  return {...parts,pullCutAssembly:assembly};
+  if (warnings.length) assembly.warning=[assembly.warning,...warnings].filter(Boolean).join(' ');
+  return {...parts,pullCutAssembly:assembly,controlHandles:c.assemblyMode==='single'?handles:[]};
 }

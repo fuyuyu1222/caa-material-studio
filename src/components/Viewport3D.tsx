@@ -1,5 +1,8 @@
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/design';
 import { UnitModelStage, unitModeName, type UnitModelTools } from './UnitModelStage';
+import { DEFAULT_PULL_RADIUS, MAX_PULL_POINTS } from './PullCutSculptControls';
+import { isPullCutRimHit, pickPullCutFace, pickPullCutOffset, pickPullCutPoint } from '../engine/pullCut';
+import type { SheetHit } from '../engine/pullCutPorts';
 import { UnitModelOverlay } from './UnitModelOverlay';
 import { KerfStage } from './KerfStage';
 import { KerfHingeOverlay } from './KerfHingeOverlay';
@@ -11,7 +14,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
 import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
-import { Box3, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
+import { Box3, type Camera, Color, DoubleSide, Group, MathUtils, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
 import { pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS } from '../data/presets';
 import type {
@@ -21,6 +24,7 @@ import type {
   MaterialPreset,
   ModuleTierSummary,
   Part3DMeshData,
+  PullCutControlPoint,
   StabilityMetrics,
   ViewportOptions,
 } from '../types/design';
@@ -28,6 +32,11 @@ import type { Viewport3DProps } from '../types/ui';
 
 const cobalt = '#2546F0';
 const handleOrange = '#F97316';
+const gripCursor = 'url("data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="23" height="23" viewBox="0 0 23 23">' +
+  '<circle cx="11.5" cy="11.5" r="8" stroke="white" stroke-width="4" fill="none"/>' +
+  '<circle cx="11.5" cy="11.5" r="8" stroke="#2546F0" stroke-width="2" fill="none"/>' +
+  '<path d="M11.5 7v9 M7 11.5h9" stroke="#2546F0" stroke-width="2"/></svg>') + '") 11 11, crosshair';
 const stabilityColors = { stable: '#15803D', marginal: '#B77908', unstable: '#DC2626' };
 const panel = 'rounded border border-swiss-line bg-white/95';
 const directions = { ISO: [1, 0.78, 1.12], FRONT: [0, 0, 1], TOP: [0, 1, 0.00001] } as const;
@@ -66,16 +75,32 @@ function CameraRig({
   preset,
   orbitEnabled,
   resetKey,
+  dragBaseY,
 }: {
   bounds: Box3;
   preset: { name: CameraPreset; seq: number };
   orbitEnabled: boolean;
   resetKey: string;
+  dragBaseY?: number;
 }) {
   const controls = useRef<OrbitController>(null);
   const { camera, size, invalidate } = useThree();
   const boundsRef = useRef(bounds);
   boundsRef.current = bounds;
+
+  // Grounding translates every part when a grip becomes the lowest point.
+  // Track just that translation, keeping the seam still under the pointer.
+  const previousBaseY = useRef<number>();
+  useLayoutEffect(() => {
+    const prior = previousBaseY.current;
+    previousBaseY.current = dragBaseY;
+    if (prior === undefined || dragBaseY === undefined || !controls.current) return;
+    const shift = dragBaseY - prior;
+    camera.position.y += shift;
+    controls.current.target.y += shift;
+    controls.current.update();
+    invalidate();
+  }, [camera, dragBaseY, invalidate]);
 
   useLayoutEffect(() => {
     if (!controls.current) return;
@@ -159,6 +184,7 @@ function KerfCutOverlay({
 
 function StudioPart({
   part,
+  sculpting,
   creases,
   kerfCuts,
   pickUnit,
@@ -169,6 +195,7 @@ function StudioPart({
   activeTier,
 }: {
   part: Part3DMeshData;
+  sculpting?: boolean;
   creases?: OrigamiCrease3D[];
   kerfCuts?: KerfCutSegment3D[];
   pickUnit?: UnitModelTools['addCustomPort'];
@@ -179,12 +206,12 @@ function StudioPart({
   activeTier: string | null;
 }) {
   const group = useRef<Group>(null);
-  const { invalidate } = useThree();
+  const { invalidate, gl } = useThree();
   const target = useMemo(() => new Vector3(...part.explodeDir).multiplyScalar(viewport.explodedFactor * 70),
     [part.explodeDir, viewport.explodedFactor]);
   useFrame((_, dt) => {
     const pos = group.current!.position;
-    if (pos.distanceToSquared(target) > 0.0001) {
+    if (!pickUnit && pos.distanceToSquared(target) > 0.0001) {
       pos.lerp(target, 1 - Math.exp(-12 * Math.min(dt, 0.1)));
       invalidate();
     } else pos.copy(target);
@@ -201,14 +228,15 @@ function StudioPart({
     (part.group === 'STRIP' && part.stepIndex === 2) ||
     (part.group === 'UNIT' && index % 2 === 1);
 
+  const kraftPaper = material.id === 'cardboard' && part.geometry.hasAttribute('color');
   const tint = useMemo(() => {
     if (hardware) return new Color(hardware.color);
     if (colorBySize && part.tierColor) {
       return new Color(part.tierColor);
     }
-    const mix = part.group === 'UNIT' ? (secondary ? 0.28 : 0) : secondary ? 0.48 : 0;
+    const mix = kraftPaper ? 0.54 : part.group === 'UNIT' ? (secondary ? 0.28 : 0) : secondary ? 0.48 : 0;
     return new Color(part.accentTint ?? material.color).lerp(new Color(material.secondaryColor), mix);
-  }, [part.accentTint, part.tierColor, part.group, material, secondary, hardware?.color, colorBySize]);
+  }, [part.accentTint, part.tierColor, part.group, material, secondary, hardware?.color, colorBySize, kraftPaper]);
 
   const current = viewport.assemblyStep > 0 && viewport.assemblyStep === step;
   const future = viewport.assemblyStep > 0 && step > viewport.assemblyStep;
@@ -231,15 +259,22 @@ function StudioPart({
       ? <MetalFoldOverlay creases={creases}/> : <CreaseOverlay creases={creases}/>)}
     {kerfCuts && kerfCuts.length > 0 && <group matrixAutoUpdate={false} matrix={part.kerfPose?.matrix}>
       <KerfCutOverlay segments={kerfCuts} material={material} opacity={future || isDimmedByTier ? 0.18 : 0.92} /></group>}
-    <mesh geometry={part.geometry} onClick={pickUnit ? e => {
-      e.stopPropagation();
-      if (e.delta > 4 || !e.face) return;
-      const normal = e.face.normal.clone().transformDirection(e.object.matrixWorld);
-      const {a,b,c} = e.face;
-      pickUnit(e.point.toArray(), normal.toArray(), e.barycoord
-        ? {vertices:[a,b,c],weights:e.barycoord.toArray()} : undefined);
-    } : undefined}>
-      <meshStandardMaterial color={tint} metalness={metalness}
+    <mesh geometry={part.geometry}
+      onPointerMove={sculpting ? e => {
+        if (!e.buttons && !e.intersections.some(i => i.object.userData.controlHandle)) gl.domElement.style.cursor = gripCursor;
+      } : undefined}
+      onPointerOut={sculpting ? () => {
+        if (gl.domElement.style.cursor.includes('crosshair')) gl.domElement.style.cursor = 'auto';
+      } : undefined}
+      onClick={pickUnit ? e => {
+        e.stopPropagation();
+        if (e.delta > 4 || !e.face || e.intersections.some(i => i.object.userData.controlHandle)) return;
+        const normal = e.face.normal.clone().transformDirection(e.object.matrixWorld);
+        const {a,b,c} = e.face;
+        pickUnit(e.point.toArray(), normal.toArray(), e.barycoord
+          ? {vertices:[a,b,c],weights:e.barycoord.toArray()} : undefined);
+      } : undefined}>
+      <meshStandardMaterial color={tint} metalness={metalness} vertexColors={kraftPaper} envMapIntensity={kraftPaper ? .23 : 1}
         roughness={roughness} side={DoubleSide} opacity={alpha}
         emissive={isHighlightedTier ? tint : current ? cobalt : '#000000'}
         emissiveIntensity={isHighlightedTier ? 0.2 : 0.13}
@@ -286,7 +321,27 @@ function Support({ metrics }: { metrics: StabilityMetrics }) {
   </>;
 }
 
+// Keep a paper control point easy to pick when the sheet is zoomed out, and
+// small enough to see individual strips when zoomed in for detailed work.
+function HandleAnchor({ position, fixedSize, children }: {
+  position: ControlHandle3D['position']; fixedSize: boolean; children: React.ReactNode;
+}) {
+  const group = useRef<Group>(null);
+  useFrame(({ camera, viewport }) => {
+    if (fixedSize && group.current) {
+      const { factor } = viewport.getCurrentViewport(camera, group.current.position);
+      group.current.scale.setScalar(1 / factor);
+    }
+  }, -0.5); // After OrbitControls and before the text labels project onto the screen.
+  return <group ref={group} position={position}>{children}</group>;
+}
+
 interface DragState {
+  startCamera: Camera;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
   id: string;
   axis: GizmoAxis;
   axisVec: Vector3;
@@ -297,6 +352,7 @@ interface DragState {
 
 function ControlHandlesLayer({
   handles,
+  sculpt = false,
   scale,
   selectedId,
   onSelect,
@@ -304,13 +360,14 @@ function ControlHandlesLayer({
   onUpdateControlPoint,
 }: {
   handles: ControlHandle3D[];
+  sculpt?: boolean;
   scale: number;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   onDragChange: (dragging: { id: string; axis: GizmoAxis } | null) => void;
   onUpdateControlPoint: (id: string, offset: { dx: number; dy: number; dz: number }) => void;
 }) {
-  const { camera, gl, invalidate } = useThree();
+  const { camera, gl, invalidate, controls } = useThree();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [hoveredAxis, setHoveredAxis] = useState<'x' | 'y' | 'z' | null>(null);
   const [dragging, setDragging] = useState<{ id: string; axis: GizmoAxis } | null>(null);
@@ -318,23 +375,41 @@ function ControlHandlesLayer({
   const raycaster = useMemo(() => new Raycaster(), []);
   const ndc = useMemo(() => new Vector2(), []);
   const hit = useMemo(() => new Vector3(), []);
+  // Looking directly along an axis projects it onto the free-drag sphere.
+  // Keep that axis editable via the numerical fields and restore it on orbit.
+  const [endOnAxis, setEndOnAxis] = useState<GizmoAxis>();
+  const viewDirection = useMemo(() => new Vector3(), []);
+  useFrame(() => {
+    if (!sculpt || !selectedId || dragRef.current) return;
+    camera.getWorldDirection(viewDirection);
+    const endOn = AXIS_SPECS.find(({ axis }) => Math.abs(viewDirection[axis]) > .975)?.axis;
+    if (endOn !== endOnAxis) setEndOnAxis(endOn);
+  });
+  // The parent supplies a fresh patch callback with every geometry rebuild.
+  // Keep the drag listeners attached until the gesture finishes.
+  const update = useRef(onUpdateControlPoint);
+  useLayoutEffect(() => { update.current = onUpdateControlPoint; });
 
   useEffect(() => {
     const dom = gl.domElement;
     function onPointerMove(e: PointerEvent) {
       const drag = dragRef.current;
-      if (!drag) return;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 3) return;
+      drag.moved = true;
       const rect = dom.getBoundingClientRect();
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(ndc, camera);
+      // Screen travel is measured in the initial frame, even if grounding
+      // the lower panel moves the live camera while dragging.
+      raycaster.setFromCamera(ndc, drag.startCamera);
       if (raycaster.ray.intersectPlane(drag.plane, hit)) {
         const delta = hit.clone().sub(drag.startHit);
         const inv = 1 / Math.max(50, scale);
         const clamp = (v: number) => Math.max(-0.35, Math.min(0.35, Number(v.toFixed(4))));
 
         if (drag.axis === 'free') {
-          onUpdateControlPoint(drag.id, {
+          update.current(drag.id, {
             dx: clamp(drag.startOffset[0] + delta.x * inv),
             dy: clamp(drag.startOffset[1] + delta.y * inv),
             dz: clamp(drag.startOffset[2] + delta.z * inv),
@@ -342,7 +417,7 @@ function ControlHandlesLayer({
         } else {
           // Project pointer movement strictly onto the active manipulation axis
           const travel = delta.dot(drag.axisVec) * inv;
-          onUpdateControlPoint(drag.id, {
+          update.current(drag.id, {
             dx: drag.axis === 'x' ? clamp(drag.startOffset[0] + travel) : drag.startOffset[0],
             dy: drag.axis === 'y' ? clamp(drag.startOffset[1] + travel) : drag.startOffset[1],
             dz: drag.axis === 'z' ? clamp(drag.startOffset[2] + travel) : drag.startOffset[2],
@@ -351,9 +426,10 @@ function ControlHandlesLayer({
         invalidate();
       }
     }
-    function onPointerUp() {
-      if (!dragRef.current) return;
+    function onPointerUp(e?: PointerEvent | FocusEvent) {
+      if (!dragRef.current || (e && 'pointerId' in e && e.pointerId !== dragRef.current.pointerId)) return;
       dragRef.current = null;
+      if (controls) (controls as OrbitController).enabled = true;
       setDragging(null);
       onDragChange(null);
       dom.style.cursor = 'auto';
@@ -362,15 +438,21 @@ function ControlHandlesLayer({
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('blur', onPointerUp);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('blur', onPointerUp);
+      onPointerUp();
+      dom.style.cursor = 'auto';
     };
-  }, [camera, gl, hit, invalidate, ndc, onDragChange, onUpdateControlPoint, raycaster, scale]);
+  }, [camera, controls, gl, hit, invalidate, ndc, onDragChange, raycaster, scale]);
 
   function startDrag(handle: ControlHandle3D, axis: GizmoAxis, e: ThreeEvent<PointerEvent>) {
     e.stopPropagation();
+    if (dragRef.current || e.button !== 0 || !e.isPrimary) return;
+    if (controls) (controls as OrbitController).enabled = false;
     onSelect(handle.id);
     const pos = new Vector3(...handle.position);
     const camDir = new Vector3();
@@ -398,6 +480,8 @@ function ControlHandlesLayer({
     const startHit = new Vector3();
     if (!e.ray.intersectPlane(plane, startHit)) startHit.copy(pos);
     dragRef.current = {
+      startCamera: sculpt ? camera.clone() : camera,
+      pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false,
       id: handle.id,
       axis,
       axisVec,
@@ -412,12 +496,12 @@ function ControlHandlesLayer({
     invalidate();
   }
 
-  const sphereRadius = Math.max(4.6, scale * 0.022);
-  const axisLen = Math.max(36, scale * 0.19);
+  const sphereRadius = sculpt ? 7 : Math.max(4.6, scale * 0.022);
+  const axisLen = sculpt ? 53 : Math.max(36, scale * 0.19);
   const shaftRadius = Math.max(1.2, sphereRadius * 0.25);
   const coneRadius = Math.max(3.2, sphereRadius * 0.68);
   const coneHeight = Math.max(9.5, axisLen * 0.24);
-  const hitRadius = Math.max(5.5, sphereRadius * 1.15);
+  const hitRadius = sculpt ? 7 : Math.max(5.5, sphereRadius * 1.15);
 
   return (
     <group>
@@ -426,24 +510,25 @@ function ControlHandlesLayer({
         const isDragging = dragging?.id === h.id;
         const isHovered = hoveredId === h.id;
         const moved = Math.abs(h.offset[0]) + Math.abs(h.offset[1]) + Math.abs(h.offset[2]) > 0.001;
-        const activeColor = isDragging ? '#EA580C' : isSelected ? '#F97316' : moved ? handleOrange : isHovered ? '#3B82F6' : cobalt;
+        const activeColor = sculpt && !isSelected ? cobalt : isDragging ? '#EA580C' : isSelected ? '#F97316' : moved ? handleOrange : isHovered ? '#3B82F6' : cobalt;
 
         return (
           <group key={h.id}>
             {moved && (
               <>
                 <Line points={[h.basePosition, h.position]} color={handleOrange} lineWidth={1.4} dashed dashSize={4} gapSize={3} depthTest={false} renderOrder={9} />
-                <mesh position={h.basePosition} renderOrder={9}>
+                <mesh position={h.basePosition} scale={sculpt ? scale / 300 : 1} renderOrder={9}>
                   <sphereGeometry args={[sphereRadius * 0.42, 12, 10]} />
                   <meshBasicMaterial color={handleOrange} transparent opacity={0.55} depthTest={false} />
                 </mesh>
               </>
             )}
 
+            <HandleAnchor position={h.position} fixedSize={sculpt}>
             {/* Central clickable / free-draggable control point sphere */}
             <mesh
-              position={h.position}
-              renderOrder={11}
+              userData={{ controlHandle: true, controlBall: true }}
+              renderOrder={sculpt ? 15 : 11}
               onPointerOver={(e) => {
                 e.stopPropagation();
                 setHoveredId(h.id);
@@ -464,20 +549,22 @@ function ControlHandlesLayer({
                 emissiveIntensity={isDragging ? 0.55 : isSelected || isHovered ? 0.38 : 0.2}
                 roughness={0.25}
                 metalness={0.1}
+                transparent={sculpt}
                 depthTest={false}
               />
             </mesh>
 
             {/* Outer halo ring for legibility */}
-            <mesh position={h.position} renderOrder={10}>
+            <mesh renderOrder={sculpt ? 14 : 10}>
               <sphereGeometry args={[sphereRadius * (isSelected ? 1.55 : isHovered ? 1.35 : 1.26), 18, 14]} />
               <meshBasicMaterial color="#ffffff" transparent opacity={isSelected ? 0.55 : isHovered ? 0.45 : 0.25} depthTest={false} />
             </mesh>
 
             {/* 3D RGB XYZ Manipulation Axes shown when this control point is clicked/selected */}
             {isSelected && (
-              <group position={h.position}>
+              <group>
                 {AXIS_SPECS.map((spec) => {
+                  if (spec.axis === endOnAxis) return null;
                   const axisActive =
                     (isDragging && dragging?.axis === spec.axis) || hoveredAxis === spec.axis;
                   const c = axisActive ? spec.hoverColor : spec.color;
@@ -490,10 +577,12 @@ function ControlHandlesLayer({
                     <group key={spec.axis}>
                       {/* Invisible wider hit cylinder for effortless axis grabbing */}
                       <mesh
-                        position={dir.clone().multiplyScalar(axisLen * 0.58)}
+                        userData={{ controlHandle: true }}
+                        position={dir.clone().multiplyScalar(sculpt ? (axisLen + coneHeight + 18) / 2 : axisLen * 0.58)}
                         rotation={spec.rotation}
                         renderOrder={13}
                         onPointerOver={(e) => {
+                          if (sculpt && e.intersections.some(i => i.object.userData.controlBall)) return;
                           e.stopPropagation();
                           setHoveredAxis(spec.axis);
                           if (!dragRef.current) gl.domElement.style.cursor = 'pointer';
@@ -504,22 +593,26 @@ function ControlHandlesLayer({
                           if (!dragRef.current) gl.domElement.style.cursor = 'auto';
                           invalidate();
                         }}
-                        onPointerDown={(e) => startDrag(h, spec.axis, e)}
+                        onPointerDown={(e) => {
+                          // An axis pointing at the camera can cover the central sphere.
+                          if (sculpt && e.intersections.some(i => i.object.userData.controlBall)) return;
+                          startDrag(h, spec.axis, e);
+                        }}
                       >
-                        <cylinderGeometry args={[hitRadius, hitRadius, axisLen + coneHeight, 10]} />
+                        <cylinderGeometry args={[hitRadius, hitRadius, axisLen + coneHeight - (sculpt ? 18 : 0), 10]} />
                         <meshBasicMaterial transparent opacity={0} depthWrite={false} depthTest={false} />
                       </mesh>
 
                       {/* Visible axis shaft */}
                       <mesh position={shaftCenter} rotation={spec.rotation} renderOrder={12}>
                         <cylinderGeometry args={[shaftRadius * (axisActive ? 1.45 : 1), shaftRadius * (axisActive ? 1.45 : 1), axisLen, 12]} />
-                        <meshBasicMaterial color={c} depthTest={false} />
+                        <meshBasicMaterial color={c} transparent={sculpt} depthTest={false} />
                       </mesh>
 
                       {/* Visible arrowhead cone */}
                       <mesh position={conePos} rotation={spec.rotation} renderOrder={12}>
                         <coneGeometry args={[coneRadius * (axisActive ? 1.25 : 1), coneHeight, 14]} />
-                        <meshBasicMaterial color={c} depthTest={false} />
+                        <meshBasicMaterial color={c} transparent={sculpt} depthTest={false} />
                       </mesh>
 
                       {/* Axis letter badge */}
@@ -537,8 +630,13 @@ function ControlHandlesLayer({
               </group>
             )}
 
-            {(isHovered || isDragging || isSelected) && (
-              <Html position={[h.position[0], h.position[1] + sphereRadius * 2.4, h.position[2]]} center style={{ pointerEvents: 'none' }}>
+            {sculpt && (isHovered || isDragging || isSelected) && (
+              <Html center style={{ pointerEvents: 'none' }}>
+                <span className="absolute right-3 bottom-1 whitespace-nowrap rounded bg-swiss-ink px-1 py-0.5 font-mono text-[10px] text-white">{h.id}</span>
+              </Html>
+            )}
+            {!sculpt && (isHovered || isDragging || isSelected) && (
+              <Html position={[0, sphereRadius * 2.4, 0]} center style={{ pointerEvents: 'none' }}>
                 <div className="whitespace-nowrap rounded bg-[#111111]/90 px-2 py-0.5 font-mono text-[10px] text-white shadow">
                   {h.id} · {h.label}
                   {isDragging
@@ -551,6 +649,7 @@ function ControlHandlesLayer({
                 </div>
               </Html>
             )}
+            </HandleAnchor>
           </group>
         );
       })}
@@ -561,7 +660,7 @@ function ControlHandlesLayer({
 /**
  * Architectural 3D bounding-box dimension guide (W × H × D mm) rendered around the model.
  */
-function DimensionBox3D({ bounds, boundingBoxMm }: { bounds: Box3; boundingBoxMm: [number, number, number] }) {
+function DimensionBox3D({ bounds, boundingBoxMm, backEdge }: { bounds: Box3; boundingBoxMm: [number, number, number]; backEdge?: boolean }) {
   if (bounds.isEmpty()) return null;
   const { min, max } = bounds;
   const [w, h, d] = boundingBoxMm.map(n => Math.round(n));
@@ -573,6 +672,7 @@ function DimensionBox3D({ bounds, boundingBoxMm }: { bounds: Box3; boundingBoxMm
   const yFloor = Math.max(0.4, min.y + 0.4);
   const zFront = max.z + gap;
   const xRight = max.x + gap;
+  const heightZ = backEdge ? min.z : max.z;
 
   return (
     <group>
@@ -596,11 +696,11 @@ function DimensionBox3D({ bounds, boundingBoxMm }: { bounds: Box3; boundingBoxMm
         </span>
       </Html>
 
-      {/* Y Height line (right-front vertical) */}
-      <Line points={[[xRight, min.y, max.z], [xRight, max.y, max.z]]} color="#111111" lineWidth={1.4} />
-      <Line points={[[xRight - tick, min.y, max.z], [xRight + tick, min.y, max.z]]} color="#111111" lineWidth={1.4} />
-      <Line points={[[xRight - tick, max.y, max.z], [xRight + tick, max.y, max.z]]} color="#111111" lineWidth={1.4} />
-      <Html position={[xRight + tick * 1.6, (min.y + max.y) / 2, max.z]} center style={{ pointerEvents: 'none' }}>
+      {/* Keep the vertical ruler clear of the strips in the default view. */}
+      <Line points={[[xRight, min.y, heightZ], [xRight, max.y, heightZ]]} color="#111111" lineWidth={1.4} />
+      <Line points={[[xRight - tick, min.y, heightZ], [xRight + tick, min.y, heightZ]]} color="#111111" lineWidth={1.4} />
+      <Line points={[[xRight - tick, max.y, heightZ], [xRight + tick, max.y, heightZ]]} color="#111111" lineWidth={1.4} />
+      <Html position={[xRight + tick * 1.6, (min.y + max.y) / 2, heightZ]} center style={{ pointerEvents: 'none' }}>
         <span className="whitespace-nowrap rounded border border-swiss-line bg-white/95 px-1.5 py-0.5 font-mono text-[10px] font-bold text-swiss-ink shadow-sm">
           高 {h} mm
         </span>
@@ -812,10 +912,47 @@ export function Viewport3D({
   const isUnitModel = state.module === 'unitModel';
   const unitInfo = output.unitModelAssembly ?? output.pullCutAssembly;
   const targetSizeMm = isPullCut ? pc.sheetDiameter : state.unitModel.targetSizeMm;
-  const unitConnected = unitInfo?.mode === 'connect';
+  const { rimPair, canSculpt, sculpting, setSculpting, selectedSculptId, selectSculptPoint } = unitTools;
+  const unitConnected = unitInfo?.mode === 'connect' && !rimPair;
   const unitMotionLimit = unitInfo?.connectLayout === 'hingeStrip' ? 120 : 65;
   const pendingPort = unitTools.pendingParentPort;
   const unitSingle = unitInfo?.mode === 'single';
+  const [pickWarning, setPickWarning] = useState('');
+  const points = pc.controlPoints ?? [];
+  // Assembly offsets are preview-only. Always pick on the finished assembly.
+  useEffect(() => {
+    setPickWarning('');
+    if (!sculpting) return;
+    setExpanded(false);
+    onChangeViewport({ explodedFactor: 0, assemblyStep: 0 });
+  }, [sculpting, onChangeViewport]);
+  const showSculpt = sculpting && !viewport.explodedFactor && !viewport.assemblyStep;
+
+  function pickSculptPoint(unitId: string, hit?: SheetHit) {
+    if (!hit || (unitId !== 'PC1' && unitId !== 'PC2')) return;
+    if (rimPair && isPullCutRimHit(pc, hit)) return setPickWarning('外圈已锁定，请往内选取纸带');
+    const sheetPoint = pickPullCutPoint(pc, hit);
+    const faceHint = pickPullCutFace(pc, hit);
+    const existing = points.find(p => p.unitId === unitId &&
+      (!p.faceHint || p.faceHint.every(i => faceHint.includes(i))) &&
+      new Vector3(...p.sheetPoint).distanceToSquared(new Vector3(...sheetPoint)) < 1e-10);
+    setPickWarning('');
+    if (existing) return selectSculptPoint(existing.id);
+    if (points.length >= MAX_PULL_POINTS) return setPickWarning('已达上限，删除一个控制点后可继续添加');
+    let index = 1;
+    while (points.some(p => p.id === 'C' + index)) index++;
+    // Pin the paper where the user found it, including any pull from nearby points.
+    const offset = new Vector3(...pickPullCutOffset(pc, hit, unitId)).clampScalar(-.35, .35).toArray();
+    const point: PullCutControlPoint = { id: 'C' + index, unitId, sheetPoint, faceHint,
+      offset, radius: DEFAULT_PULL_RADIUS };
+    onPatchState({ pullCut: { controlPoints: [...points, point] } });
+    selectSculptPoint(point.id);
+  }
+  function updateSculptPoint(id: string, { dx, dy, dz }: { dx: number; dy: number; dz: number }) {
+    const offset: PullCutControlPoint['offset'] = [dx, dy, dz];
+    onPatchState({ pullCut: { controlPoints: points.map(p => p.id === id ? { ...p, offset } : p) } });
+  }
+
   const { playing: unitPlaying, animate: animateUnit } = unitTools;
   const unitAngle = useRef(0);
   unitAngle.current = unitInfo?.pivotMotionDeg ?? 0;
@@ -897,11 +1034,13 @@ export function Viewport3D({
   // Escape key dismisses active control-point gizmo
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') setSelectedCpId(null);
+      if (e.key !== 'Escape') return;
+      setSelectedCpId(null);
+      if (sculpting) setSculpting(false);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [sculpting, setSculpting]);
 
   const bounds = useMemo(() => {
     const box = new Box3();
@@ -927,6 +1066,8 @@ export function Viewport3D({
   const rail = [
     { icon: Tag, label: '零件标签与尺寸分色模拟', active: viewport.showPartLabels, click: () => onChangeViewport({ showPartLabels: !viewport.showPartLabels }) },
     { icon: Ruler, label: '3D 整体尺寸标尺', active: showDimensions, click: () => setShowDimensions(v => !v) },
+    ...(canSculpt ? [{ icon: Move3d, label: '拉花局部塑形', active: sculpting,
+      click: () => setSculpting(!sculpting) }] : []),
     ...(!hideSurfaceGuides ? [
       { icon: Move3d, label: '自由塑形操控点', active: !hideSurfaceGuides && viewport.showControlPoints, click: () => onChangeViewport({ showControlPoints: !viewport.showControlPoints }) },
       { icon: Layers, label: '母曲面线框', active: !hideSurfaceGuides && viewport.showBaseSurface, click: () => onChangeViewport({ showBaseSurface: !viewport.showBaseSurface }) },
@@ -935,8 +1076,12 @@ export function Viewport3D({
       { icon: Pentagon, label: '支撑范围与重心', active: viewport.showStabilityOverlay, click: () => onChangeViewport({ showStabilityOverlay: !viewport.showStabilityOverlay }) },
     ] : []),
     { icon: Boxes, label: '虚实线框对照', active: viewport.wireframeCompare, click: () => onChangeViewport({ wireframeCompare: !viewport.wireframeCompare }) },
-    ...(!unitSingle ? [{ icon: Maximize2, label: '爆炸视图', active: viewport.explodedFactor > 0, click: () => onChangeViewport({ explodedFactor: viewport.explodedFactor > 0 ? 0 : 1 }) }] : []),
+    ...(!unitSingle ? [{ icon: Maximize2, label: '爆炸视图', active: viewport.explodedFactor > 0, click: () => {
+      if (sculpting) setSculpting(false);
+      onChangeViewport({ explodedFactor: viewport.explodedFactor > 0 ? 0 : 1 });
+    } }] : []),
     { icon: ListOrdered, label: '装配步骤', active: expanded || !!step, click: () => {
+      if (sculpting) setSculpting(false);
       if (step) onChangeViewport({ assemblyStep: 0 });
       setExpanded(!(expanded || step));
     } },
@@ -949,11 +1094,15 @@ export function Viewport3D({
       frameloop="demand"
       dpr={[1, 2]}
       camera={{ fov: 32, near: 0.5, far: 40000 }}
-      onPointerMissed={() => setSelectedCpId(null)}
+      onPointerMissed={() => {
+        setSelectedCpId(null);
+        if (showSculpt) setPickWarning('点在空隙了，移到纸带上或滚轮放大再试');
+      }}
     >
       <color attach="background" args={['#F7F7F5']} />
       <Lighting />
-      <CameraRig bounds={bounds} preset={preset} orbitEnabled={!draggingCp} resetKey={cameraResetKey} />
+      <CameraRig bounds={bounds} preset={preset} orbitEnabled={!draggingCp} resetKey={cameraResetKey}
+        dragBaseY={showSculpt && draggingCp ? controlHandles.find(h=>h.id===draggingCp.id)?.basePosition[1] : undefined} />
       <Grid args={[stageSize, stageSize]} position-y={-1.5} cellSize={10} sectionSize={50}
         cellThickness={0.45} sectionThickness={0.65} cellColor="#dadbd6" sectionColor="#c5c7c1" fadeDistance={stageSize} />
       <ContactShadows position-y={-0.8} scale={isSelfLockUnit ? 600 : 3200} far={850} blur={1.6} opacity={0.32} resolution={1024} />
@@ -961,7 +1110,9 @@ export function Viewport3D({
         <StudioPart
           key={part.id}
           part={part}
-          pickUnit={unitSingle && unitTools.pickSurface && part.id === unitInfo.rootId ? unitTools.addCustomPort : undefined}
+          sculpting={showSculpt}
+          pickUnit={showSculpt ? (_, __, hit) => pickSculptPoint(part.id, hit)
+            : unitSingle && unitTools.pickSurface && part.id === unitInfo.rootId ? unitTools.addCustomPort : undefined}
           creases={creasesByPart.size ? creasesByPart.get(part.id)
             : singleSheet ? output.origamiCreases3D : undefined}
           kerfCuts={part.kerfPose?.segments}
@@ -972,7 +1123,7 @@ export function Viewport3D({
           activeTier={activeTier}
         />
       ))}
-      {unitInfo && (unitSingle || !viewport.explodedFactor) &&
+      {unitInfo && !rimPair && !sculpting && (unitSingle || !viewport.explodedFactor) &&
         <UnitModelOverlay key={[
           unitInfo.mode, unitInfo.connectorKind, unitInfo.connectLayout, unitTools.pickSurface,
           unitInfo.sourceLabel, targetSizeMm, state.unitModel.orientation,
@@ -983,11 +1134,16 @@ export function Viewport3D({
       {isOrigami && assembly && !viewport.explodedFactor && <OrigamiAssemblyOverlay key={assembly.mode + assembly.connectorKind} assembly={assembly} config={state.origami}
         radius={Math.max(2.2, Math.min(5.5, Math.max(...stability.boundingBoxMm) * 0.018))}
         thickness={state.material.thickness} origamiSnapOptions={origamiSnapOptions} onPatchState={onPatchState} />}
-      {showDimensions && <DimensionBox3D bounds={bounds} boundingBoxMm={stability.boundingBoxMm} />}
+      {showDimensions && <DimensionBox3D bounds={bounds} boundingBoxMm={stability.boundingBoxMm} backEdge={isPullCut} />}
       {!hideSurfaceGuides && viewport.showBaseSurface && <mesh geometry={output.baseSurfaceGeometry} renderOrder={1}>
         <meshBasicMaterial wireframe color={cobalt} transparent opacity={0.18} depthWrite={false} />
       </mesh>}
       {(!hideSurfaceGuides || isPullCut) && viewport.showStabilityOverlay && <Support metrics={stability} />}
+      {showSculpt && (
+        <ControlHandlesLayer sculpt handles={controlHandles} scale={pc.sheetDiameter} selectedId={selectedSculptId}
+          onSelect={id => { setPickWarning(''); selectSculptPoint(id); }} onDragChange={setDraggingCp}
+          onUpdateControlPoint={updateSculptPoint}/>
+      )}
       {!hideSurfaceGuides && viewport.showControlPoints && (
         <ControlHandlesLayer
           handles={controlHandles}
@@ -1034,7 +1190,14 @@ export function Viewport3D({
     </div>
 
     <div className={'absolute right-3 flex ' + (isOrigami || isKerfBend || unitInfo ? 'top-14 flex-col items-end gap-1 min-[1340px]:top-3' : 'top-3 items-center gap-2')}>
-      {unitSingle && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
+      {sculpting && <div className={panel + ' flex items-center gap-2 px-2 py-1 text-[11px]'}>
+        <span role="status" className={pickWarning ? 'text-amber-800' : 'text-swiss-cobalt'}>
+          {pickWarning || (draggingCp ? draggingCp.id + (draggingCp.axis === 'free' ? ' · 自由拖动' : ' · 沿 ' + draggingCp.axis.toUpperCase() + ' 轴')
+            : selectedSculptId ? '点纸带加点 · 拖球或箭头' : '点击纸带添加控制点')}
+        </span>
+        <button type="button" className="font-semibold" onClick={() => setSculpting(false)}>完成</button>
+      </div>}
+      {unitSingle && !sculpting && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
         {unitTools.ports.length >= 8 ? '已选满 8 个连接位' : unitTools.pickSurface ? '点击模型表面放置连接位'
           : unitInfo.connectorKind === 'face' ? '点击蓝色面片设置连接面' : '点击蓝色圆点设置连接点'}
       </span>}
@@ -1224,7 +1387,8 @@ export function Viewport3D({
                 {pc.sourceMode==='preset' ? <span>{pc.ringCount}{pc.pattern==='linearGrid'?' 排':' 圈'}</span>
                   : pc.customPattern?.ringEstimate && <span>约 {pc.customPattern.ringEstimate} 圈</span>}
                 {unitConnected && <span>{unitModeName(pc,state.surface.type)} · {unitInfo.unitCount} 片 · {unitInfo.jointCount} 处连接</span>}
-                <span>{unitConnected && '每片 '}{output.parts2D[0]?.cutPaths?.length ?? 0} 条缝 · 提拉 {(pc.pullProgress*pc.pullHeight).toFixed(1)} mm</span>
+                {rimPair && <span>{unitModeName(pc,state.surface.type)} · 2 片</span>}
+                <span>{(unitConnected || rimPair) && '每片 '}{output.parts2D[0]?.cutPaths?.length ?? 0} 条缝 · 提拉 {(pc.pullProgress*pc.pullHeight).toFixed(1)} mm</span>
               </>}
               {hinged && <>
                 <strong>{KERF_HINGE_LAYOUT_PRESETS.find(p=>p.id===kerf.layout)?.nameZh}</strong>

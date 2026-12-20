@@ -2,11 +2,13 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { build } from 'vite';
 
+const pullCut = process.argv.includes('--pull-cut');
 const demo = (await readFile('public/models/studio-lamp.glb')).toString('base64');
 const wasm = (await readFile('public/occt/occt-import-js.wasm')).toString('base64');
 const occt = await readFile('public/occt/occt-import-js.js', 'utf8');
 const result = await build({
   publicDir: false, base: './',
+  define: pullCut ? {'import.meta.env.VITE_STUDIO_EXAMPLE': JSON.stringify('rimPair')} : {},
   build: {
     write: false, cssCodeSplit: false, modulePreload: false,
     rollupOptions: { output: { inlineDynamicImports: true } },
@@ -36,4 +38,6 @@ const output = html.replace(/<link rel="stylesheet"[^>]+>/, () => '<style>' + cs
     '<script>' + inline(bootstrap) + '</script><script type="module">' + inline(js) + '</script>');
 if (!output.includes(demo) || !output.includes(wasm)) throw new Error('离线资源未全部嵌入。');
 await mkdir('../output', { recursive: true });
-await writeFile('../output/材料探索_虚拟拆装.html', output);
+const file = pullCut ? '材料探索_Phase1_拉花对接与局部塑形.html' : '材料探索_虚拟拆装.html';
+await writeFile('../output/' + file, output);
+console.log('Built ' + file);

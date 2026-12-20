@@ -7,7 +7,7 @@ try {
   const {WORKSHOP_RECIPES, PULLCUT_PATTERN_PRESETS, UNIT_MODEL_CONNECT_LAYOUTS} = await vite.ssrLoadModule('/src/data/presets.ts');
   const {applyDesignPatch, askMaterialAgent, DEFAULT_DEEPSEEK_SETTINGS} = await vite.ssrLoadModule('/src/ai/deepseek.ts');
   const {runDesignPipeline} = await vite.ssrLoadModule('/src/engine/pipeline.ts');
-  const {pickPullCutPoint} = await vite.ssrLoadModule('/src/engine/pullCut.ts');
+  const {pickPullCutPoint,pickPullCutFace} = await vite.ssrLoadModule('/src/engine/pullCut.ts');
   const {parsePullCutFile,generatePullCutTemplateSVG} = await vite.ssrLoadModule('/src/engine/pullCutImport.ts');
   const {planUnitColumnCopy} = await vite.ssrLoadModule('/src/engine/unitModel.ts');
   const {exportLayoutToDXF} = await vite.ssrLoadModule('/src/exporters/dxf.ts');
@@ -51,7 +51,7 @@ try {
       for (const part of o.parts3D) part.geometry.dispose();
     }
   }
-  const demo=WORKSHOP_RECIPES.find(s => s.module==='pullCut' && s.pullCut.assemblyMode==='connect');
+  const demo=WORKSHOP_RECIPES.find(s => s.module==='pullCut' && s.pullCut.connectLayout==='ring');
   check(demo,6,6,(_,a)=>assert.equal(a.connectLayout,'ring'));
   const customPattern=await parsePullCutFile('sample.svg',generatePullCutTemplateSVG());
   const patterns=[...PULLCUT_PATTERN_PRESETS.map(p=>({pattern:p.id,...p.defaults})),
@@ -147,13 +147,46 @@ try {
       assert(point.distanceTo(new Vector3(...a.ports[0].position))<1e-4);
     });
   }
+  // Local edits, snapshots and design links must agree on which slit lip was picked.
+  const controlPoints=['PC1','PC2'].map((unitId,i)=>({
+    id:'C'+(i+1),unitId,sheetPoint,faceHint:pickPullCutFace(base.pullCut,hit),
+    offset:[.06,i ? -.08 : .09,-.02],radius:.13,
+  }));
+  const paired=change({...connect,connectLayout:'rimPair',controlPoints});
+  const saved=applyDesignPatch(base,JSON.parse(JSON.stringify(paired)));
+  const share=new URL(encodePhase2ShareUrl(saved,'http://localhost/'));
+  const params=JSON.parse(Buffer.from(new URLSearchParams(share.hash.slice(1)).get('d'),'base64url'));
+  const fromLink=applyDesignPatch(base,params);
+  const singleAgain=change({assemblyMode:'single'},fromLink);
+  const backToPair=change({...connect,twistDeg:40,sheetDiameter:210},singleAgain);
+  check(singleAgain,1,0,o=>assert.deepEqual(o.controlHandles.map(p=>p.id),['C1']));
+  for (const s of [paired,saved,fromLink,backToPair]) {
+    assert.deepEqual(s.pullCut.controlPoints,controlPoints);
+    check(s,2,1,o=>{
+      assert.deepEqual(o.controlHandles.map(p=>p.id),['C1','C2']);
+      assert.deepEqual(JSON.parse(buildXRManifest(s,o)).designState.pullCut.controlPoints,controlPoints);
+    });
+  }
+  assert.deepEqual(change({pattern:'spiralCut'},paired).pullCut.controlPoints,[]);
+  assert.deepEqual(change({sourceMode:'custom',customPattern},paired).pullCut.controlPoints,[]);
+  const many=Array.from({length:16},(_,i)=>({...controlPoints[0],id:'C'+(i+1),offset:[-.9,.8,0],radius:4}));
+  const cleaned=change({controlPoints:[null,{...many[0],offset:[NaN,0,0]},many[0],...many]}).pullCut.controlPoints;
+  assert.equal(cleaned.length,12);
+  assert.equal(new Set(cleaned.map(p=>p.id)).size,12);
+  assert.deepEqual(cleaned[0].offset,[-.35,.35,0]);
+  assert.equal(cleaned[0].radius,.6);
+  assert.equal(applyDesignPatch(base,{unitModel:{connectLayout:'rimPair'}}).unitModel.connectLayout,base.unitModel.connectLayout);
+  const help=await askMaterialAgent('怎样添加控制点？',paired,{},[],{...DEFAULT_DEEPSEEK_SETTINGS,mode:'passcode',passcode:''});
+  assert.match(help.reply,/影响半径/);
+  assert.equal(help.patch,undefined);
   for (const [prompt,layout,n] of [['切花成型自由连接组合','staggeredGrid',6],
+    ['拉花对接','rimPair',2],['双片外圈对接','rimPair',2],
     ['拉花星形辐射环 5 片','ring',5],['双点铰接延伸 3 片 2 列','hingeStrip',6],['拉花逐个搭接','snap',1]]) {
     const {patch}=await askMaterialAgent(prompt,base,{},[],{...DEFAULT_DEEPSEEK_SETTINGS,mode:'passcode',passcode:''});
     assert.equal(patch.module,'pullCut');
     const state=applyDesignPatch(base,patch);
     assert.equal(state.pullCut.connectLayout,layout);
-    check(state,n,({ring:5,staggeredGrid:7,hingeStrip:10,snap:0})[layout]);
+    check(state,n,({rimPair:1,ring:5,staggeredGrid:7,hingeStrip:10,snap:0})[layout]);
   }
   console.log('PASS pull-cut presets, imported sheet, ports, joints, columns, snapshots, fabrication, XR and local prompts',{cases});
 } finally { await vite.close(); }

@@ -6,13 +6,18 @@ import type { SheetMesh } from './pullCutMesh';
 type XYZ = Anchor['position'];
 export interface SheetHit { vertices: XYZ; weights: XYZ }
 
+// A wall triangle projects to an edge (one repeated vertex). Preserve both
+// endpoints so a hit next to a shared bridge tip still identifies its lip.
+export function sheetFaceAtHit(sheet: SheetMesh & {walls: number[]}, hit: SheetHit): XYZ {
+  const n=sheet.points.length;
+  return hit.vertices.map(index => (index<2*n ? index : sheet.walls[index-2*n]) % n) as XYZ;
+}
+
 // The two skins and wall quads refer back to the same flat sheet. Persist the
 // material point, not the world-space hit (which includes pull and floor shift).
 export function sheetPointAtHit(sheet: SheetMesh & {walls: number[]}, diameter: number, hit: SheetHit): XYZ {
-  const n = sheet.points.length;
   const result: XYZ = [0,0,0];
-  hit.vertices.forEach((index,k) => {
-    const i = (index < 2*n ? index : sheet.walls[index-2*n]) % n;
+  sheetFaceAtHit(sheet,hit).forEach((i,k) => {
     const weight = hit.weights[k];
     result[0] += weight*sheet.points[i].x/diameter;
     result[1] += weight*sheet.points[i].y/diameter;
@@ -21,9 +26,9 @@ export function sheetPointAtHit(sheet: SheetMesh & {walls: number[]}, diameter: 
   return result;
 }
 
-// Retriangulation can change indices after a size or pattern edit. Where the
-// two cut lips coincide in 2D, choose the one with the closest lift coordinate.
-function locate(sheet: SheetMesh, diameter: number, [x,y,lift]: XYZ) {
+// Two cut lips can coincide even in lift. Trust a face hint only when the
+// material point still lies on that face, falling back to lift after remeshing.
+export function locateSheetPoint(sheet: SheetMesh, diameter: number, [x,y,lift]: XYZ, faceHint?: XYZ) {
   const {points,faces,u} = sheet;
   x *= diameter;
   y *= diameter;
@@ -36,11 +41,14 @@ function locate(sheet: SheetMesh, diameter: number, [x,y,lift]: XYZ) {
     if (Math.abs(det)<1e-12) continue;
     const v=((x-a.x)*cy-(y-a.y)*cx)/det, w=(bx*(y-a.y)-by*(x-a.x))/det;
     if (Math.min(1-v-w,v,w)<-1e-6) continue;
+    if (faceHint?.every(t => t===i || t===j || t===h)) {
+      return {vertices:[i,j,h],weights:[1-v-w,v,w]} as SheetHit;
+    }
     const diff=Math.abs((1-v-w)*u[i]+v*u[j]+w*u[h]-lift);
     if (diff<error) {
       best={vertices:[i,j,h],weights:[1-v-w,v,w]};
       error=diff;
-      if (diff<1e-8) break;
+      if (!faceHint && diff<1e-8) break;
     }
   }
   return best;
@@ -125,7 +133,7 @@ export function pullCutPorts(sheet: SheetMesh & {rim: number[]; walls: number[]}
   }
   const warnings: string[] = [];
   function pickedPort(def: UnitModelPortDef) {
-    const hit=def.sheetPoint && locate(sheet,diameter,def.sheetPoint);
+    const hit=def.sheetPoint && locateSheetPoint(sheet,diameter,def.sheetPoint);
     if (hit) return {...anchor(hit,def.kind,-1,def.label ?? def.id),isCustom:true};
     warnings.push(def.id+' 已落在片材之外，请重新选取连接位。');
   }

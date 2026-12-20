@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Vector3 } from 'three';
-import { pullCutName, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
+import { pullCutName, PULLCUT_CONNECT_LAYOUTS, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
 import { findHingePairs, findSameSideEdge, hingeEdgeKey, planUnitColumnCopy, requiredPortCount, selectedUnitPorts, SNAP_UNIT_LIMIT,
   snapEdgeAvailability, suggestHingePorts } from '../engine/unitModel';
 import { portTangent } from '../engine/unitModelPorts';
@@ -18,8 +18,10 @@ export const unitSurfaceNames = { mobius: '莫比乌斯环', torus: '环形曲�
 
 export function unitModeName(config: UnitModelConfig | PullCutConfig, surface: SurfaceType) {
   if (config.assemblyMode === 'surface') return unitSurfaceNames[surface];
-  if (config.assemblyMode === 'connect')
-    return UNIT_MODEL_CONNECT_LAYOUTS.find(layout => layout.id === config.connectLayout)?.nameZh ?? '自由连接组合';
+  if (config.assemblyMode === 'connect') {
+    const layouts = 'sheetDiameter' in config ? PULLCUT_CONNECT_LAYOUTS : UNIT_MODEL_CONNECT_LAYOUTS;
+    return layouts.find(layout => layout.id === config.connectLayout)?.nameZh ?? '自由连接组合';
+  }
   if ('sheetDiameter' in config) return pullCutName(config);
   return (config.sourceMode === 'custom' && config.customMesh?.name) ||
     UNIT_MODEL_PRESETS.find(p => p.id === config.preset)?.nameZh || '单元与连接';
@@ -79,7 +81,22 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   const unitPrefix = rootId.slice(0,-1);
   const [playing, setPlaying] = useState(false);
   const [selectedId, select] = useState('');
-  const [pickSurface, setPickSurface] = useState(false);
+  const [pickSurface, setPickingPort] = useState(false);
+  const [editingPoints, setEditingPoints] = useState(false);
+  const [pointId, selectSculptPoint] = useState<string | null>(null);
+  const rimPair = pullCut && config.assemblyMode === 'connect' && config.connectLayout === 'rimPair';
+  const canSculpt = pullCut && !!assembly && (assembly.mode === 'single' || rimPair);
+  const sculpting = canSculpt && editingPoints;
+  const sculptPoints = pullCut ? (config.controlPoints ?? []).filter(p => rimPair || p.unitId === 'PC1') : [];
+  const selectedSculptId = sculptPoints.find(p => p.id === pointId)?.id ?? sculptPoints[0]?.id ?? null;
+  function setSculpting(active: boolean) {
+    if (active) setPickingPort(false);
+    setEditingPoints(active);
+  }
+  function setPickSurface(active: boolean) {
+    setEditingPoints(false);
+    setPickingPort(active);
+  }
   const [rollDeg, setRollDeg] = useState(0);
   const [tiltDeg, setTiltDeg] = useState(0);
   const [flip, setFlip] = useState(false);
@@ -91,10 +108,11 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   const lastCompose = useRef<ComposeMode>('surface');
   const mode = assembly?.mode;
   useEffect(() => {
-    if (mode !== 'connect') setPlaying(false);
-    if (mode !== 'single') setPickSurface(false);
+    if (mode !== 'connect' || rimPair) setPlaying(false);
+    if (mode !== 'single') setPickingPort(false);
+    if (!canSculpt) setEditingPoints(false);
     if (mode && mode !== 'single') lastCompose.current = mode;
-  }, [mode]);
+  }, [mode, rimPair, canSculpt]);
 
   function setCompose(assemblyMode: ComposeMode) {
     lastCompose.current = assemblyMode;
@@ -174,6 +192,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     setUnits(units.map(u => u.colGroup === colGroup ? { ...u, flip } : u));
   }
   function setPorts(connectionPorts: UnitModelPortDef[], reset = false) {
+    setEditingPoints(false);
     const snappedUnits = reset ? [] : validBranches(units, connectionPorts, rootId);
     if (!snappedUnits.some(u => u.id === selectedId)) select('');
     if (reset) setChildPort('');
@@ -247,6 +266,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   }
 
   return { pullCut, playing, setPlaying, animate, update, selectedId, select, pickSurface, setPickSurface,
+    canSculpt, sculpting, setSculpting, sculptPoints, selectedSculptId, selectSculptPoint, rimPair,
     snapLinkMode, setSnapLinkMode, pendingParentPort, setPendingParentPort, freeByUnit, blockedEdges,
     colSide, setColSide, colRollDeg, setColRollDeg, canCopyColumn: !!columnPlan,
     copyColumnCount: columnPlan?.units.length ?? 0, copyColumn, columnGroups, undoColumn, setColumnRoll, setColumnFlip,

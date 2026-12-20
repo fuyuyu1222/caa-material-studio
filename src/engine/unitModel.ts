@@ -103,7 +103,7 @@ export function suggestHingePorts(cfg: UnitModelConfig) {
 type PickedPort = (def: UnitModelPortDef) => Anchor | undefined;
 
 export function requiredPortCount(layout: UnitModelConnectLayout | 'single' | 'surface') {
-  return layout === 'single' ? 0 : layout === 'staggeredGrid' ? 4 : layout === 'snap' ? 1 : 2;
+  return layout === 'single' || layout === 'rimPair' ? 0 : layout === 'staggeredGrid' ? 4 : layout === 'snap' ? 1 : 2;
 }
 
 export function selectedUnitPorts(cfg: UnitModelConfig | PullCutConfig) {

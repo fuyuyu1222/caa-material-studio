@@ -3,7 +3,7 @@ import { ArrowRight, Move3d, Plus, RotateCcw, Trash2, Upload } from 'lucide-reac
 import {
   ORIGAMI_SURFACE_NAMES, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
-  KERF_PATTERN_PRESETS, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS,
+  KERF_PATTERN_PRESETS, PULLCUT_CONNECT_LAYOUTS, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS,
   KERF_SHEET_SHAPE_PRESETS, KERF_HINGE_LAYOUT_PRESETS,
   KIRIGAMI_CUTOUT_PRESETS,
   LASER_BED_PRESETS,
@@ -14,6 +14,7 @@ import {
   SURFACE_PRESETS, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS,
 } from '../data/presets';
 import { UnitModelStage, unitModeName, unitSurfaceNames } from './UnitModelStage';
+import { PullCutSculptControls } from './PullCutSculptControls';
 import { SNAP_UNIT_LIMIT } from '../engine/unitModel';
 import { parseUnitModelFile, suggestDefaultUnitPorts } from '../engine/unitModelImport';
 import type { UnitModelConfig } from '../types/design';
@@ -591,10 +592,19 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
   </>;
 }
 
+function RimPairIcon() {
+  return <svg aria-hidden="true" viewBox="0 0 40 40" width="38" height="38" className="shrink-0 text-swiss-cobalt" fill="none" stroke="currentColor" strokeWidth="1.25">
+    <path d="M3 20Q5 3 20 3T37 20Q35 37 20 37T3 20Z"/>
+    {[6,10,15,25,30,34].map(y=><ellipse key={y} cx="20" cy={y} rx={17-(20-y)**2/24} ry="2.5"/>)}
+    <ellipse cx="20" cy="20" rx="17" ry="3" strokeWidth="2"/>
+  </svg>;
+}
+
 function PullCutControls(props: UnitControlProps) {
   const {state,onPatchState,output,unitTools:t} = props;
   const assembly = output.pullCutAssembly;
   const connected = assembly?.mode === 'connect';
+  const paired = connected && assembly.connectLayout==='rimPair';
   const c=state.pullCut, file=useRef<HTMLInputElement>(null);
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(false);
@@ -614,7 +624,7 @@ function PullCutControls(props: UnitControlProps) {
       rawInput = source ? await source.arrayBuffer() : generatePullCutTemplateSVG();
       customPattern = await parsePullCutFile(fileName, rawInput);
       const sheetDiameter=Math.round(Math.min(450,Math.max(100,customPattern.origWidth,customPattern.origHeight))*10)/10;
-      const next:PullCutConfig={...c,sourceMode:'custom',customPattern,sheetDiameter,pullOffsetX:0,pullOffsetY:0};
+      const next:PullCutConfig={...c,sourceMode:'custom',customPattern,sheetDiameter,pullOffsetX:0,pullOffsetY:0,controlPoints:[]};
       preparePullCutImport(next);
       patch(next);
       if (emitFeedback) emitImportReport(checkPullCutImport(fileName, rawInput, customPattern));
@@ -630,18 +640,33 @@ function PullCutControls(props: UnitControlProps) {
   const points=(path:Point2D[]) => path.map(p => p.x+','+p.y).join(' ');
   return <div className="space-y-2 text-[11px]">
     <UnitModelStage composed={connected} tools={t}/>
+    {!connected && <button type="button" disabled={loading} onClick={()=>patch({assemblyMode:'connect',connectLayout:'rimPair'})}
+      className="flex w-full items-center gap-2 rounded border border-swiss-cobalt/30 bg-white p-2 text-left hover:bg-swiss-cobaltSoft">
+      <RimPairIcon/>
+      <span className="grow"><strong className="block text-xs text-swiss-cobalt">双片外圈对接</strong>
+        <span className="text-swiss-muted">复制一片，沿外圈贴合，向两侧拉展。</span></span>
+      <ArrowRight size={15} className="text-swiss-cobalt"/>
+    </button>}
+    {(!connected || paired) && <PullCutSculptControls state={state} output={output} tools={t} onPatchState={onPatchState}/>}
     {connected ? <>
       <div className="flex items-center gap-1 rounded border border-swiss-line bg-white p-2">
         <strong className="min-w-0 truncate" title={assembly.sourceLabel}>{assembly.sourceLabel}</strong>
-        <span className="shrink-0">· {assembly.unitCount} 片 · {t.root.length} 个连接{c.connectorKind==='point'?'点':'面'}</span>
+        <span className="shrink-0">· {assembly.unitCount} 片 · {paired ? '外圈对接' : t.root.length+' 个连接'+(c.connectorKind==='point'?'点':'面')}</span>
         <button className="ml-auto shrink-0 font-semibold text-swiss-cobalt" onClick={() => t.stage(false)}>修改单片</button>
       </div>
-      {t.root.length > t.ports.length && <p className="text-[10px] text-swiss-muted">已按布局自动选取外缘连接位，可回到「单片与连接」自选。</p>}
+      {!paired && t.root.length > t.ports.length && <p className="text-[10px] text-swiss-muted">已按布局自动选取外缘连接位，可回到「单片与连接」自选。</p>}
       <ConnectionControls {...props}/>
-      <p className="rounded border border-amber-200 bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-950">
+      {paired ? <>
+        <div className="flex items-center gap-2 rounded border border-swiss-line bg-white p-2">
+          <RimPairIcon/>
+          <p className="leading-relaxed">上片 PC1 和下片 PC2 分别向上、向下拉展。两张图纸同向对齐，沿未开缝的外圈固定。</p>
+        </div>
+        {assembly.warning && <p role="status" className="text-amber-800">{assembly.warning}</p>}
+      </> : <p className="rounded border border-amber-200 bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-950">
         切割图按 {assembly.unitCount} 片排料，保留原切缝。连接位和销钉仅作示意，未自动开孔。请先试装两片，检查转动时是否干涉。
-      </p>
+      </p>}
     </> : <>
+    {!!c.controlPoints?.length && <p className="text-[10px] text-swiss-muted">更换图案或导入新图会清除控制点。需要保留时，请先保存快照。</p>}
     <div className="grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1">
       {(['preset','custom'] as const).map(mode => <button type="button" key={mode} disabled={loading}
         aria-pressed={c.sourceMode===mode} className={'rounded py-1.5 text-[11px] font-semibold '+(c.sourceMode===mode?'bg-swiss-cobalt text-white':'hover:bg-swiss-subtle')}
@@ -710,21 +735,23 @@ function PullCutControls(props: UnitControlProps) {
         </ul>
       </details>
     </>}
-    <UnitPortEditor {...props} loading={loading}/>
+    {t.sculpting
+      ? <button className={pill+idle} onClick={()=>t.setPickSurface(true)}>切换到连接位自选</button>
+      : <UnitPortEditor {...props} loading={loading}/>}
     {assembly?.warning && <p className="text-amber-800">{assembly.warning}</p>}
     </>}
     <div className="border-t border-swiss-line pt-2">
       <h3 className="mb-1 text-xs font-bold">3D 拉展成形</h3>
       {percent('pullProgress','拉展进度',0,100)}
-      {slider('pullHeight','拉伸高度',20,320,1,' mm')}
+      {slider('pullHeight',paired?'每片拉伸高度':'拉伸高度',20,320,1,' mm')}
       <div className="my-1 text-[11px]">拉展轮廓</div>
       <div className="grid grid-cols-5 gap-1">{PULLCUT_PROFILE_PRESETS.map(p =>
         <button type="button" key={p.id} aria-pressed={c.profileShape===p.id} className={style(c.profileShape===p.id)}
           onClick={() => patch({profileShape:p.id})}>{p.nameZh}</button>)}</div>
-      <div className="my-2 flex items-center gap-1 text-[11px]"><span className="mr-auto">提拉方式</span>
+      {!paired && <div className="my-2 flex items-center gap-1 text-[11px]"><span className="mr-auto">提拉方式</span>
         {(['liftCenter','doublePull'] as const).map(mode => <button type="button" key={mode} className={style(c.pullMode===mode)+' w-20'}
           aria-pressed={c.pullMode===mode} onClick={() => patch({pullMode:mode})}>{mode==='liftCenter'?'单向提拉':'双向对拉'}</button>)}
-      </div>
+      </div>}
       {slider('twistDeg','扭转角度',-180,180,1,'°')}
       {percent('pullOffsetX','提拉中心 X',-35,35)}
       {percent('pullOffsetY','提拉中心 Y',-35,35)}
@@ -1618,15 +1645,17 @@ function ConnectionControls(props: UnitControlProps) {
   const strip = layout === 'hingeStrip', motionLimit = strip ? 120 : 65;
   const hingeCols = u.hingeCols ?? 1;
   const motion = a?.pivotMotionDeg ?? u.pivotMotionDeg;
-  return <>
-    <div className="grid grid-cols-2 gap-1.5">
-      {UNIT_MODEL_CONNECT_LAYOUTS.map(p => <button key={p.id} aria-pressed={layout === p.id}
-        className={pill + 'py-2 text-left ' + (p.id === 'snap' ? 'col-span-2 ' : '') + (layout === p.id ? selected : idle)}
+  const choices = <div className="grid grid-cols-2 gap-1.5">
+      {(t.pullCut ? PULLCUT_CONNECT_LAYOUTS : UNIT_MODEL_CONNECT_LAYOUTS).map(p => <button key={p.id} aria-pressed={layout === p.id}
+        className={pill + 'py-2 text-left ' + (!t.pullCut && p.id === 'snap' ? 'col-span-2 ' : '') + (layout === p.id ? selected : idle)}
         onClick={() => t.update({ connectLayout: p.id, ...(p.id === 'hingeStrip' && face && { connectorKind: 'point' }) })}>
         <strong className="block text-[11px]">{p.nameZh}</strong>
         <span className="opacity-75">{p.noteZh}</span>
       </button>)}
-    </div>
+    </div>;
+  if (t.pullCut && layout==='rimPair') return choices;
+  return <>
+    {choices}
     <div className="space-y-1 rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
       <Slider label="自由转动角" value={motion} min={-motionLimit} max={motionLimit} step={1} unit="°"
         change={pivotMotionDeg => t.update({ pivotMotionDeg })}/>
