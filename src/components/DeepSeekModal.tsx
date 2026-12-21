@@ -51,10 +51,13 @@ function SettingsDialog({ settings, onSave, onClose }: DeepSeekModalProps) {
     const version = ++testVersion.current;
     setTesting(true);
     setResult(null);
-    const response = await testDeepSeekConnection(currentSettings());
-    if (version === testVersion.current) {
-      setResult(response);
-      setTesting(false);
+    try {
+      const response = await testDeepSeekConnection(currentSettings());
+      if (version === testVersion.current) setResult(response);
+    } catch {
+      if (version === testVersion.current) setResult({ ok: false, message: '连接测试失败，请检查网络和配置后重试。' });
+    } finally {
+      if (version === testVersion.current) setTesting(false);
     }
   }
 
@@ -64,13 +67,13 @@ function SettingsDialog({ settings, onSave, onClose }: DeepSeekModalProps) {
   ];
 
   return (
-    <dialog ref={dialog} aria-labelledby={titleId} onCancel={e => { e.preventDefault(); onClose(); }}
+    <dialog ref={dialog} onClick={e => { if (e.target === dialog.current) onClose(); }} aria-labelledby={titleId} onCancel={e => { e.preventDefault(); onClose(); }}
       className="m-auto max-h-[90dvh] w-[430px] max-w-[calc(100%-2rem)] overflow-y-auto rounded-xl border border-swiss-line bg-swiss-paper p-0 font-sans text-swiss-ink shadow-xl backdrop:bg-black/25">
       <header className="flex items-center justify-between border-b border-swiss-line px-5 py-4">
         <h2 id={titleId} className="text-xl font-semibold tracking-tight">DeepSeek 设置</h2>
         <button onClick={onClose} aria-label="关闭设置" className="rounded p-2 text-swiss-muted hover:bg-swiss-subtle"><X size={17} /></button>
       </header>
-      <form onSubmit={e => { e.preventDefault(); onSave(currentSettings()); onClose(); }}>
+      <form onSubmit={e => { e.preventDefault(); onSave(currentSettings()); }}>
         <div className="space-y-4 p-5">
           <div role="tablist" aria-label="连接方式" className="grid grid-cols-2 gap-1 rounded-lg border border-swiss-line bg-white p-1">
             {modeTabs.map(tab => (

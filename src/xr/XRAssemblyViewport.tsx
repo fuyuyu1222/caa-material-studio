@@ -28,6 +28,7 @@ import {
   CanvasTexture,
   Color,
   DoubleSide,
+  FrontSide,
   Euler,
   Float32BufferAttribute,
   LineSegments,
@@ -60,7 +61,7 @@ import { normalizePartPose } from './physicsEngine';
 import { SpatialInput, homeRotation, modelGroup, useRayTarget, type SpatialInputProps } from './spatialInput';
 import { RokidStereoRenderer, SpatialHUD3D } from './HardwareRigs';
 import type { ControlHandle3D, DesignState, MaterialId } from '../types/design';
-import { MATERIAL_PRESETS } from '../data/presets';
+import { isRibbonFilm, MATERIAL_PRESETS } from '../data/presets';
 import { ensurePlanarBoxUVs, getFeatureEdgesGeometry, getProceduralMaterial, retainProceduralMaterials } from './proceduralMaterials';
 import type {
   RokidConfig, XRAnchorTransform, XRAssemblyAsset, XRAssemblyOptions, XRDesignCallbacks,
@@ -615,18 +616,19 @@ const XRPartMesh = memo(function XRPartMesh({
   });
 
   const hardware = hardwareMaterial(part);
+  const film = !materialOverride && isRibbonFilm(part);
   const baseColor = useMemo(() => {
     if (hardware) return new Color(hardware.color);
     if (materialOverride) return new Color(MATERIAL_PRESETS[materialOverride].color);
     if (options.colorByTier && part.tierColor) return new Color(part.tierColor);
-    if (materialSummary.id === 'imported' && part.accentTint) return new Color(part.accentTint);
+    if (film || (materialSummary.id === 'imported' && part.accentTint)) return new Color(part.accentTint);
     const secondary =
       part.group === 'B' ||
       (part.group === 'STRIP' && part.stepIndex === 2) ||
       (part.group === 'UNIT' && index % 2 === 1);
     const mix = part.group === 'UNIT' ? (secondary ? 0.24 : 0) : secondary ? 0.42 : 0;
     return new Color(part.accentTint ?? materialSummary.color).lerp(new Color(materialSummary.secondaryColor), mix);
-  }, [part, index, materialSummary, materialOverride, options.colorByTier, hardware?.color]);
+  }, [part, index, materialSummary, materialOverride, options.colorByTier, hardware?.color, film]);
 
   // Hidden future steps keep their pivot mounted for scatter, without a pick mesh.
 
@@ -638,7 +640,7 @@ const XRPartMesh = memo(function XRPartMesh({
   const highlighted = isFocused || (isCurrentStep && !isDimmedByFocus);
   const accent = isFocused ? AMBER : isChecked && isCurrentStep ? EMERALD : glow ? CYAN_OST : COBALT;
   const materialId = materialOverride ?? materialSummary.id;
-  const finish = solid && !hardware && Object.prototype.hasOwnProperty.call(MATERIAL_PRESETS, materialId)
+  const finish = solid && !hardware && !film && Object.prototype.hasOwnProperty.call(MATERIAL_PRESETS, materialId)
     ? getProceduralMaterial(materialId as MaterialId) : null;
   const geometry = shouldRender && finish ? ensurePlanarBoxUVs(part.geometry, unitScale) : part.geometry;
   const edgesGeometry = shouldRender && (!solid || highlighted || (isChecked && isFutureStep)) ? getFeatureEdgesGeometry(part.geometry) : null;
@@ -671,10 +673,11 @@ const XRPartMesh = memo(function XRPartMesh({
     : xray ? tint
     : mode === 'hologram' ? baseColor.clone().lerp(new Color('#209AEF'), 0.65) : edgeColor,
     [solid, baseColor, blueprint, highlighted, xray, tint, mode, edgeColor]);
+  const showFilm = solid && film && !options.colorByTier;
   const emissiveColor = xray ? tint : mode === 'hologram' ? '#1686F5'
-    : highlighted ? accent : glow ? CYAN_OST : '#000000';
+    : highlighted ? accent : glow ? CYAN_OST : showFilm ? baseColor : '#000000';
   const emissiveIntensity = xray ? 0.68 : mode === 'hologram' ? (glow ? 0.72 : 0.36)
-    : isFocused ? 0.2 : glow ? 0.18 : highlighted ? 0.045 : 0;
+    : isFocused ? 0.2 : glow ? 0.18 : highlighted ? 0.045 : showFilm ? 0.16 : 0;
 
   const showBadge =
     options.showPartBadges &&
@@ -736,7 +739,8 @@ const XRPartMesh = memo(function XRPartMesh({
                 sheen={finish?.sheen ?? 0}
                 sheenColor="#e6f3ff"
                 envMapIntensity={finish?.envMapIntensity ?? (solid ? 1.35 : 0.55)}
-                side={DoubleSide}
+                side={showFilm ? FrontSide : DoubleSide}
+                toneMapped={!showFilm}
                 opacity={fillOpacity}
                 transparent={transparent}
                 forceSinglePass

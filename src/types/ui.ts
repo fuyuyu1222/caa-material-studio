@@ -12,7 +12,17 @@ import type {
   ViewportOptions,
 } from './design';
 
-export interface TopInstrumentBarProps {
+interface AllSheetExports {
+  exportAllDXF: () => void;
+  exportAllSVG: () => void;
+  exportAllAI: () => void;
+}
+
+export interface TopInstrumentBarProps extends AllSheetExports {
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   onImportModel: () => void;
   importedTitle?: string;
   activePhase: StudioPhase;
@@ -22,6 +32,7 @@ export interface TopInstrumentBarProps {
   deepseekSettings: DeepSeekSettings;
   onSelectRecipe: (recipe: DesignState) => void;
   onOpenDeepSeekSettings: () => void;
+  onOpenShortcuts: () => void;
   onOpenBlueprint: () => void;
   onExportDXF: () => void;
   onExportSVG: () => void;
@@ -36,7 +47,13 @@ export interface OrigamiSnapOptionsProps {
   onChangeOrigamiSnapOptions: (options: OrigamiSnapOptionsProps['origamiSnapOptions']) => void;
 }
 
-export interface LeftControlRackProps extends OrigamiSnapOptionsProps {
+interface SurfaceSelection {
+  selectedCpId: string | null;
+  onSelectCp: (id: string | null) => void;
+}
+
+export interface LeftControlRackProps extends OrigamiSnapOptionsProps, SurfaceSelection {
+  sourceVersion: number;
   kerfTools: KerfTools;
   unitTools: UnitModelTools;
   state: DesignState;
@@ -49,7 +66,7 @@ export interface LeftControlRackProps extends OrigamiSnapOptionsProps {
   onOpenBlueprint: () => void;
 }
 
-export interface Viewport3DProps extends OrigamiSnapOptionsProps {
+export interface Viewport3DProps extends OrigamiSnapOptionsProps, SurfaceSelection {
   kerfTools: KerfTools;
   unitTools: UnitModelTools;
   state: DesignState;
@@ -62,9 +79,16 @@ export interface Viewport3DProps extends OrigamiSnapOptionsProps {
 }
 
 export interface RightAgentDeckProps {
+  onCollapse: () => void;
   state: DesignState;
   output: PipelineOutput;
   messages: AgentMessage[];
+  draft: string;
+  setDraft: (draft: string) => void;
+  tab: 'chat' | 'snapshots';
+  setTab: (tab: 'chat' | 'snapshots') => void;
+  onCancelAI: () => void;
+  onApplyDeferred: (message: AgentMessage) => void;
   isThinking: boolean;
   deepseekSettings: DeepSeekSettings;
   snapshots: DesignSnapshot[];
@@ -76,7 +100,8 @@ export interface RightAgentDeckProps {
   onOpenDeepSeekSettings: () => void;
 }
 
-export interface BlueprintModalProps {
+export interface BlueprintModalProps extends AllSheetExports {
+  feedback: { text: string } | null;
   open: boolean;
   state: DesignState;
   output: PipelineOutput;

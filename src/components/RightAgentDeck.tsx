@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
+import { PanelRightClose, ArrowUp, BookmarkPlus, LoaderCircle, Settings2, Trash2 } from 'lucide-react';
 import { DEEPSEEK_PROMPT_CHIPS, isDeepSeekConfigured } from '../ai/deepseek';
 import { unitModeName } from './UnitModelStage';
-import { pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
+import { ribbonArchName, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import { getImportMessages, subscribeImportMessages } from '../engine/importCheck';
 import type { AgentMessage, DesignVariantProposal, ImportCheckReport, ImportCheckSeverity } from '../types/design';
 import type { RightAgentDeckProps } from '../types/ui';
@@ -17,7 +17,9 @@ const kerfPrompts = ['弯板加连接点','四角连接点','铰接网','铰接�
   .map(prompt => ({ label: prompt, prompt }));
 const pullCutPrompts = ['双片外圈对接','外圈穿线孔径 2 mm，孔距 12 mm','怎样添加控制点？','拉高一点','加扭转','六边形拉花','花瓣拉花','螺旋拉花','拉花交错动网','拉花辐射环','拉花逐个搭接','对比3种拉花方案']
   .map(prompt => ({ label: prompt, prompt }));
-const moduleNames = { unitModel: '单元构成', pullCut: '拉花成型', kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
+const ribbonPrompts = ['螺旋拱筒','波浪花环','层叠拱壳','连续螺旋波带','加多层数','加大波幅','加长错位','订书钉条带','对比三种弯带叠拱']
+  .map(prompt => ({label:prompt,prompt}));
+const moduleNames = { ribbonArch: '弯带叠拱', unitModel: '单元构成', pullCut: '拉花成型', kirigami: '切割折叠', interlocking: '开槽插接', weaving: '条带编织', selfLock: '自锁拼片', origami: '折纸成型', kerfBend: '切缝弯板' };
 const levels = { stable: '稳定', marginal: '临界', unstable: '不稳定' };
 const levelColors = { stable: 'text-green-800 bg-green-50', marginal: 'text-amber-800 bg-amber-50', unstable: 'text-red-800 bg-red-50' };
 
@@ -78,7 +80,11 @@ function ImportCard({ report }: { report: ImportCheckReport }): JSX.Element {
   );
 }
 
-function MessageCard({ message, apply }: { message: AgentMessage; apply: (v: DesignVariantProposal) => void }) {
+function MessageCard({ message, apply, retry, defer, busy }: {
+  retry: (prompt: string) => void;
+  defer: (message: AgentMessage) => void;
+  busy: boolean;
+  message: AgentMessage; apply: (v: DesignVariantProposal) => void }) {
   if (message.importReport) return <ImportCard report={message.importReport} />;
   const assistant = message.role === 'assistant';
   return (
@@ -88,7 +94,13 @@ function MessageCard({ message, apply }: { message: AgentMessage; apply: (v: Des
         {assistant ? (message.engineSource === 'local' ? '离线助手' : 'AI 助手') : '你'}
       </div>
       <p className="whitespace-pre-wrap break-words">{message.content}</p>
-      {assistant && message.appliedSummary && (
+      {message.deferredPatch && <div className="mt-2 rounded bg-amber-50 p-2 text-amber-900">
+        等待期间你已修改当前设计，未自动覆盖
+        <button className="block font-semibold underline" onClick={() => defer(message)}>仍应用此修改</button>
+      </div>}
+      {message.retryPrompt && <button disabled={busy} className="mt-2 font-semibold underline disabled:opacity-40"
+        onClick={() => retry(message.retryPrompt!)}>重试</button>}
+      {assistant && !message.deferredPatch && message.appliedSummary && (
         <span className="inline-block rounded bg-swiss-cobaltSoft px-2 py-1 text-xs text-swiss-cobalt">
           已更新 · {message.appliedSummary}
         </span>
@@ -116,8 +128,7 @@ function MessageCard({ message, apply }: { message: AgentMessage; apply: (v: Des
 
 export function RightAgentDeck(props: RightAgentDeckProps) {
   const { messages, snapshots, isThinking, output } = props;
-  const [tab, setTab] = useState<'chat' | 'snapshots'>('chat');
-  const [draft, setDraft] = useState('');
+  const { tab, setTab, draft, setDraft } = props;
   const [importMessages, setImportMessages] = useState<AgentMessage[]>(() => getImportMessages());
   const previousImports = useRef(importMessages);
   const allMessages = useMemo(() => [...messages, ...importMessages].sort((a, b) => a.timestamp - b.timestamp),
@@ -153,13 +164,16 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
   }
 
   return (
-    <aside aria-label="AI 设计助手" className="flex h-full min-h-0 w-[340px] max-w-full shrink-0 flex-col overflow-hidden border-l border-swiss-line bg-swiss-paper font-sans text-swiss-ink">
+    <aside aria-label="AI 设计助手" className="flex h-full min-h-0 w-[340px] max-w-full max-lg:absolute max-lg:right-0 max-lg:z-40 shrink-0 flex-col overflow-hidden border-l border-swiss-line bg-swiss-paper font-sans text-swiss-ink">
       <header className="shrink-0 border-b border-swiss-line px-4 pt-4">
         <div className="flex items-start justify-between gap-2">
           <div>
             <h2 className="text-lg font-semibold tracking-tight">AI 设计助手</h2>
             <p className="mt-0.5 font-mono text-[9px] tracking-[.16em] text-swiss-muted">AI DESIGN ASSISTANT</p>
           </div>
+          <button aria-label="收起 AI 助手" title="收起 AI 助手" className="rounded p-1 hover:bg-white" onClick={props.onCollapse}>
+            <PanelRightClose size={16} />
+          </button>
           <button onClick={props.onOpenDeepSeekSettings} title="打开 DeepSeek 设置" className="flex items-center gap-1 rounded-full border border-swiss-line bg-white px-2 py-1 text-[10px] hover:border-swiss-cobalt">
             <Settings2 size={12} className="text-swiss-cobalt" />{live ? 'DeepSeek 在线' : '离线模式'}
           </button>
@@ -177,12 +191,12 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
       {tab === 'chat' ? <>
         <div ref={stream} role="log" aria-label="智能体对话" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
           {!allMessages.length && <p className="rounded-lg border border-swiss-line bg-white p-3 text-sm leading-relaxed">{props.state.module==='pullCut' ? '可以试试「同心圆拉花」或「拉高一点」，也可以在左侧导入自己的切割图纸。' : '想让曲面怎样变化？输入你的想法，或点选下方提示词。'}</p>}
-          {allMessages.map(message => <MessageCard key={message.id} message={message} apply={props.onApplyVariant} />)}
-          {isThinking && <p className="flex items-center gap-2 text-xs text-swiss-muted"><LoaderCircle size={14} className="motion-safe:animate-spin" />正在推演方案…</p>}
+          {allMessages.map(message => <MessageCard key={message.id} message={message} busy={isThinking} retry={props.onSendMessage} defer={props.onApplyDeferred} apply={props.onApplyVariant} />)}
+          {isThinking && <p className="flex items-center gap-2 text-xs text-swiss-muted"><LoaderCircle size={14} className="motion-safe:animate-spin" />正在推演方案…<button className="font-semibold underline" onClick={props.onCancelAI}>停止</button></p>}
         </div>
         <footer className="max-h-[52%] shrink-0 space-y-2 overflow-y-auto border-t border-swiss-line p-3">
           <div aria-label="快捷提示词" className="flex flex-wrap gap-1">
-            {(props.state.module === 'unitModel' ? unitModelPrompts : props.state.module === 'kerfBend' ? kerfPrompts : props.state.module === 'pullCut' ? pullCutPrompts : props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
+            {(props.state.module === 'ribbonArch' ? ribbonPrompts : props.state.module === 'unitModel' ? unitModelPrompts : props.state.module === 'kerfBend' ? kerfPrompts : props.state.module === 'pullCut' ? pullCutPrompts : props.state.module === 'origami' ? origamiPrompts : DEEPSEEK_PROMPT_CHIPS).map(chip => <button key={chip.prompt} disabled={isThinking} onClick={() => props.onSendMessage(chip.prompt)}
               className="rounded-full border border-swiss-line bg-white px-2 py-1 text-[11px] hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-50">{chip.label}</button>)}
           </div>
           {warnings.length > 0 && <details className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
@@ -213,6 +227,7 @@ export function RightAgentDeck(props: RightAgentDeckProps) {
               </div>
               <div className="flex flex-wrap gap-1 text-[11px]">
                 {[
+                  s.state.module === 'ribbonArch' ? ribbonArchName(s.state.ribbonArch) :
                   s.state.module === 'unitModel' ? unitModeName(s.state.unitModel, s.state.surface.type) :
                   s.state.module === 'pullCut' ? pullCutName(s.state.pullCut) : s.state.module === 'origami'
                     ? (s.state.origami.sourceMode === 'custom' ? s.state.origami.customPattern?.name : undefined) ?? ORIGAMI_PATTERN_PRESETS.find(p => p.id === s.state.origami.pattern)?.nameZh

@@ -11,11 +11,13 @@ export const toolModes = [
 export const modules = [
   ['selfLock', '自锁'], ['interlocking', '插接'], ['kirigami', '折切'],
   ['weaving', '编织'], ['origami', '折纸'], ['kerfBend', '切缝'],
+  ['pullCut', '拉花'], ['unitModel', '单元'], ['ribbonArch', '叠拱'],
 ] as const;
 export const surfaces = [['mobius', '莫比乌斯'], ['torus', '圆环拱'], ['saddle', '马鞍面']] as const;
 
 export function activeSurface(state: DesignState): SurfaceType | null {
   switch (state.module) {
+    case 'ribbonArch':
     case 'kerfBend':
     case 'pullCut': return null;
     case 'selfLock': return state.selfLock.viewMode === 'surface' ? state.surface.type : null;
@@ -34,6 +36,7 @@ export function buildSurfaceSwitchPatch(state: DesignState, type: SurfaceType): 
 // Keep the user's surface dimensions and offsets when enabling deformation.
 export function buildEnableControlPointsPatch(state: DesignState): DeepPartial<DesignState> {
   switch (state.module) {
+    case 'ribbonArch':
     case 'kerfBend':
     case 'pullCut': return { module: 'selfLock', selfLock: { viewMode: 'surface' } };
     case 'selfLock': return { selfLock: { viewMode: 'surface' } };

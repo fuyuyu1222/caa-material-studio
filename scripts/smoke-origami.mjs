@@ -113,7 +113,7 @@ try {
             assert.equal(resolveOrigamiHingeMode(state.origami.hingeMode, thickness), thin ? 'scoreCrease' : 'fingerJoint');
             if (foldProgress === 0) {
               const rack = renderToStaticMarkup(createElement(LeftControlRack, { state, output: out, viewport: {} }));
-              assert(!rack.includes('曲面形状与调形'));
+              assert(!rack.includes('>曲面调形<'));
               assert(rack.includes('>连接面<') && rack.includes('>连接点<'));
               assert(!rack.includes('呈现方式（二选一）'));
               assert(rack.includes('折叠进度'));
@@ -396,7 +396,7 @@ try {
   }
   assert(surfaceRack.includes('修改单元') && !surfaceRack.includes('折纸样式（8 种）'));
   assert(!surfaceRack.includes('③ 逐个吸附'));
-  assert(surfaceRack.includes('曲面形状与调形') && surfaceRack.includes('横向单元数'));
+  assert(surfaceRack.includes('>曲面调形<') && surfaceRack.includes('横向单元数'));
   assert(normalSurface.origamiAssembly.ports.some((p,i) => faceVector(p.position).distanceTo(faceVector(movedSurface.origamiAssembly.ports[i].position)) > .1));
   release(normalSurface);
   release(movedSurface);
@@ -413,7 +413,7 @@ try {
   const grownState = applyDesignPatch(snapState,more);
   const grown = runDesignPipeline(grownState);
   const snapRack = renderRack(grownState, grown);
-  assert(snapRack.includes('吸附一个模块') && !snapRack.includes('曲面形状与调形'));
+  assert(snapRack.includes('吸附一个模块') && !snapRack.includes('>曲面调形<'));
   const { ports } = grown.origamiAssembly;
   const rootPorts = ports.filter(p => p.unitId === 'U1');
   const definitions = rootPorts.map(({ portId: id, kind, targetIndex }) => ({ id, kind, targetIndex }));

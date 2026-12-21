@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { getLatestImportReport } from '../engine/importCheck';
 import { hingeEdgeKey, SNAP_UNIT_LIMIT, validUnitMesh } from '../engine/unitModel';
+import { ribbonArchName, RIBBON_ARCH_PATTERN_PRESETS, RIBBON_ARCH_FASTENER_PRESETS, RIBBON_ARCH_TINT_PRESETS } from '../data/presets';
 import { PULLCUT_CONNECT_LAYOUTS, RIM_THREAD_COLORS, maxRimThreadMm, UNIT_MODEL_CONNECT_LAYOUTS, UNIT_MODEL_PRESETS } from '../data/presets';
 import { resolveKerfSheetOutline } from '../engine/kerfBend';
 import { defaultKerfConnectionPoints, effectiveKerfPoints, validKerfTree } from '../engine/kerfHinge';
@@ -10,7 +11,7 @@ import { normalizeOrigamiPattern } from '../engine/origamiImport';
 import { resolveOrigamiHingeMode, resolveSelfLockJoinMode, getAllowedSelfLockJoinModes, isOrigamiPattern } from '../types/design';
 import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS, pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS, INTERLOCKING_PATTERN_PRESETS, MATERIAL_PRESETS, SELFLOCK_PATTERN_PRESETS, SURFACE_PRESETS } from '../data/presets';
 import type {
-  UnitConnectionConfig, UnitModelConfig, UnitModelConnectLayout, UnitModelPortDef, UnitModelSnappedUnit,
+  RibbonArchConfig, UnitConnectionConfig, UnitModelConfig, UnitModelConnectLayout, UnitModelPortDef, UnitModelSnappedUnit,
   AgentMessage, DeepPartial, DeepSeekSettings, DesignState, DesignVariantProposal,
   ImportedPullCut2D, PullCutConfig, PullCutControlPoint, ImportedOrigami2D, ImportedVector2D, InterlockingPattern, KerfBendZone, KerfPattern, KirigamiCutoutPattern, MaterialId, ModuleType, OrigamiPattern,
   Point2D, SelfLockPattern, StabilityMetrics, SurfaceControlPoint, SurfaceType,
@@ -48,9 +49,19 @@ interface AgentResult {
 }
 
 type Rule = readonly [min: number, max: number, integer?: boolean] | readonly string[];
-const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami', 'kerfBend', 'pullCut', 'unitModel'] as const;
+const modules = ['kirigami', 'interlocking', 'weaving', 'selfLock', 'origami', 'kerfBend', 'pullCut', 'unitModel', 'ribbonArch'] as const;
 const rules: Record<string, Rule> = {
   module: modules,
+  'ribbonArch.pattern': RIBBON_ARCH_PATTERN_PRESETS.map(p => p.id),
+  'ribbonArch.fastenerMode': RIBBON_ARCH_FASTENER_PRESETS.map(p => p.id),
+  'ribbonArch.tint': RIBBON_ARCH_TINT_PRESETS.map(p => p.id),
+  'ribbonArch.layerCount': [2,14,true], 'ribbonArch.stripWidth': [10,40],
+  'ribbonArch.maxStripLength': [240,600], 'ribbonArch.waveCount': [4,16,true],
+  'ribbonArch.waveAmp': [6,42], 'ribbonArch.layerSpacing': [8,36],
+  'ribbonArch.innerRadius': [22,110], 'ribbonArch.axialStep': [0,24],
+  'ribbonArch.layerShiftY': [-24,24], 'ribbonArch.layerTwistDeg': [-45,45],
+  'ribbonArch.archSpanDeg': [120,300], 'ribbonArch.profileSwell': [-.45,.75],
+  'ribbonArch.spliceOverlapMm': [10,32], 'ribbonArch.fastenerSizeMm': [1.6,12],
   'unitModel.sourceMode': ['preset','custom'],
   'unitModel.preset': UNIT_MODEL_PRESETS.map(p => p.id),
   'unitModel.assemblyMode': ['single','surface','connect'],
@@ -434,6 +445,15 @@ function safePatch(base: DesignState, input: unknown): Patch {
     ? (incomingType as SurfaceType)
     : base.surface.type;
   const patch: Patch = clean(input, DEFAULT_DESIGN_STATE, resolvedType);
+  if (patch.ribbonArch) {
+    const r = patch.ribbonArch;
+    const mode = r.fastenerMode ?? base.ribbonArch?.fastenerMode ?? 'staple';
+    if (r.fastenerMode && r.fastenerMode !== base.ribbonArch?.fastenerMode && r.fastenerSizeMm === undefined)
+      r.fastenerSizeMm = RIBBON_ARCH_FASTENER_PRESETS.find(p => p.id === mode)!.size;
+    if (r.fastenerSizeMm !== undefined) r.fastenerSizeMm = mode === 'staple'
+      ? Math.max(6,r.fastenerSizeMm) : Math.min(4,r.fastenerSizeMm);
+    if (r.pattern === 'concentricRosette' && r.pattern !== base.ribbonArch?.pattern && r.axialStep === undefined) r.axialStep = 0;
+  }
   if (patch.selfLock?.pattern || patch.selfLock?.joinMode) {
     patch.selfLock.joinMode = resolveSelfLockJoinMode(
       patch.selfLock.pattern ?? base.selfLock.pattern, patch.selfLock.joinMode ?? base.selfLock.joinMode,
@@ -462,6 +482,7 @@ export function applyDesignPatch(base: DesignState, patch: Patch): DesignState {
     material: { ...a.material, ...b.material },
     kirigami: { ...a.kirigami, ...b.kirigami },
     interlocking: { ...a.interlocking, ...b.interlocking },
+    ribbonArch: { ...a.ribbonArch, ...b.ribbonArch },
     weaving: { ...a.weaving, ...b.weaving },
     origami: { ...a.origami, ...b.origami },
     selfLock: { ...a.selfLock, ...b.selfLock },
@@ -587,6 +608,7 @@ const moduleNames: Record<ModuleType, string> = {
   selfLock: '自锁拼片',
   kerfBend: '切缝弯板',
   pullCut: '拉花成型',
+  ribbonArch: '弯带叠拱',
   unitModel: '单元构成',
 };
 const comparison = /对比|比较|方案|三个|三种|多种|灵感|compar|variant|inspir|alternatives/i;
@@ -829,6 +851,59 @@ function offlineUnit(prompt: string, state: DesignState): AgentResult {
     reply:summary+'。'+(importing && !cfg.customMesh ? '请提供 STL、STEP 或 STP 文件，载入前暂用预设预览。' : '')};
 }
 
+const ribbonWords = /弯带叠拱|波浪花环|螺旋拱筒|波浪拱壳|层叠拱壳|螺旋波带|订书钉条带|ribbon\s*arch|helical\s*tunnel|concentric\s*rosette|arched\s*canopy|spiral\s*ribbon/i;
+
+function offlineRibbon(prompt: string, state: DesignState): AgentResult {
+  const c = state.ribbonArch;
+  const pattern = [/螺旋拱筒|helical\s*tunnel/i,/花环|rosette/i,/拱壳|canopy/i,/螺旋波带|spiral\s*ribbon/i]
+    .findIndex(re => re.test(prompt));
+  const chosen = RIBBON_ARCH_PATTERN_PRESETS[pattern];
+  const edit: Partial<RibbonArchConfig> = chosen && chosen.id !== c.pattern ? { pattern:chosen.id, ...chosen.defaults } : {};
+  const mode = RIBBON_ARCH_FASTENER_PRESETS.find(p => prompt.includes(p.nameZh) || prompt.toLowerCase().includes(p.nameEn.toLowerCase()));
+  if (mode) edit.fastenerMode = mode.id;
+  const tint = RIBBON_ARCH_TINT_PRESETS.find(p => prompt.includes(p.nameZh) || prompt.includes(p.id));
+  if (tint) edit.tint = tint.id;
+  if (/隐藏|关闭|去掉/.test(prompt)) edit.showFasteners = false;
+  if (/显示|打开/.test(prompt)) edit.showFasteners = true;
+  const preset = { ...c, ...edit };
+  if (/加多层数|加层|多[一两]?层|增加层数|层数.*(?:加|多)/.test(prompt)) edit.layerCount = preset.layerCount+1;
+  if (/减少层数|减层|少一层/.test(prompt)) edit.layerCount = preset.layerCount-1;
+  if (/加大波幅|增大波幅|波幅.*(?:加|大)/.test(prompt)) edit.waveAmp = preset.waveAmp+3;
+  if (/减小波幅|波幅.*小/.test(prompt)) edit.waveAmp = preset.waveAmp-3;
+  if (/加长错位|增大错位|错位.*(?:加|长)/.test(prompt)) edit.axialStep = preset.axialStep+2;
+  if (/平放|平卧/.test(prompt)) edit.axialStep = 0;
+  if (/鼓腹/.test(prompt)) edit.profileSwell = preset.profileSwell+.15;
+  if (/收口/.test(prompt)) edit.profileSwell = preset.profileSwell-.15;
+  const numbers: [Exclude<keyof RibbonArchConfig,'pattern'|'tint'|'showFasteners'|'fastenerMode'>, RegExp][] = [
+    ['layerCount',/(\d+)\s*层|层数\s*(?:改为|为|到)?\s*(\d+)/], ['waveCount',/波数\s*(\d+)|(\d+)\s*个?波/],
+    ['stripWidth',/(?:条带宽|带宽|条宽)\s*(\d+\.?\d*)/], ['maxStripLength',/(?:单条限长|限长|条长)\s*(\d+)/],
+    ['waveAmp',/(?:波幅|波拱幅度)\s*(\d+\.?\d*)/], ['layerSpacing',/层间(?:距|距离)\s*(\d+\.?\d*)/],
+    ['innerRadius',/(?:内圈半径|半径)\s*(\d+\.?\d*)/], ['axialStep',/(?:错位|步距)\s*(\d+\.?\d*)/],
+    ['layerShiftY',/(?:偏心|平移)\s*(-?\d+\.?\d*)/], ['layerTwistDeg',/(?:旋转角?|扭转角?)\s*(-?\d+\.?\d*)/],
+    ['archSpanDeg',/跨角\s*(\d+)/], ['profileSwell',/(?:鼓腹|收口)\s*(-?\d*\.\d+)/],
+    ['spliceOverlapMm',/搭接\s*(\d+\.?\d*)/], ['fastenerSizeMm',/(?:冠长|孔径|钉长)\s*(\d+\.?\d*)/],
+  ];
+  for (const [key,re] of numbers) {
+    const match = prompt.match(re);
+    if (match) edit[key] = Number(match[1] ?? match[2]);
+  }
+  const diameter = prompt.match(/内径\s*(\d+\.?\d*)/);
+  if (diameter) edit.innerRadius = Number(diameter[1])/2;
+  const id = materialWords.find(([re]) => re.test(prompt))?.[1];
+  const thickness = prompt.match(/(?:板厚|厚度|厚)\s*(\d*\.?\d+)/);
+  const change: Patch = { module:'ribbonArch', ribbonArch:edit };
+  if (id || thickness) change.material = { id:id ?? state.material.id, thickness:thickness ? Number(thickness[1]) : .5 };
+  const patch = safePatch(state,change);
+  const r = applyDesignPatch(state,patch).ribbonArch;
+  const joint = RIBBON_ARCH_FASTENER_PRESETS.find(p => p.id === r.fastenerMode)!;
+  const summary = ribbonArchName(r)+' · '+r.layerCount+' 层 · '+r.waveCount+' 波 · 波幅 '+r.waveAmp+' mm · 目标错位 '+r.axialStep+' mm · '+joint.nameZh;
+  const craftAdvice = ['先沿端部通宽线搭接，再将相邻层的蓝色短线对齐。实际步距受条宽与孔径限制，请核对重叠宽度。'];
+  if (comparison.test(prompt)) return { engineSource:'local', craftAdvice, reply:'可比较拱筒、平面花环和开放拱壳。居中对齐标记后逐层固定。',
+    variants:RIBBON_ARCH_PATTERN_PRESETS.slice(0,3).map(p => ({name:p.nameZh,tagline:p.nameEn,
+      patch:{ ...patch, ribbonArch:{...patch.ribbonArch, ...p.defaults, pattern:p.id} }})) };
+  return { engineSource:'local', craftAdvice, patch, appliedSummary:summary, reply:'弯带叠拱 · '+summary+'。' };
+}
+
 function offline(prompt: string, state: DesignState, stability: StabilityMetrics): AgentResult {
   const latest = getLatestImportReport();
   if (latest && /检查.{0,6}(文件|图纸|模型)|图层.*(?:问题|不对|怎么改)|导入.*(?:失败|问题|怎么修|怎么改|检查)|(?:文件|图纸|模型).*(?:问题|检查|怎么改)|修改意见/i.test(prompt)) {
@@ -838,6 +913,8 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
     return { engineSource: 'local', craftAdvice: [],
       reply: [latest.fileName + ' · ' + status, latest.summary, ...issues, ...advice].join('\n') };
   }
+  if (ribbonWords.test(prompt) || (state.module === 'ribbonArch' && !pullWords.test(prompt) && !unitWords.test(prompt) &&
+    !/开槽|插接|拉花|折纸|编织|自锁|折叠|切缝|铰接/.test(prompt))) return offlineRibbon(prompt,state);
   if (pullWords.test(prompt) || (state.module==='pullCut' && !unitWords.test(prompt) &&
       !/折纸|弯板|切缝板|铰接网|铰接折扇链/.test(prompt) && connectionLayout(prompt))) return offlinePullCut(prompt,state);
   if (hingeWords.test(prompt) || unitWords.test(prompt) || (state.module === 'unitModel' &&
@@ -1185,7 +1262,7 @@ function offline(prompt: string, state: DesignState, stability: StabilityMetrics
   };
 }
 
-const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。折纸的 origami.hingeMode 可选 auto、scoreCrease、fingerJoint、edgeLace（折板边缘配对打孔穿线）或 metalFold（整板点划折叠）。穿线参数 laceHoleMm、lacePitchMm、laceInsetMm 分别为孔径、孔距和孔心边距，showLacing 控制蓝线。金属折叠参数 foldDotMm、foldDashMm、foldBridgeMm 分别为圆孔直径、短缝长度和留桥长度，孔和短缝均属于 CUT。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切花成型也是 pullCut。拉花自由连接组合使用 pullCut.assemblyMode=connect，单片为 single。双片外圈对接用 connectLayout=rimPair，切两片同向图案，开口相对，外圈贴合，上下分开提拉，不需要连接点或销钉。拉花外圈穿线仅用于双片对接。请求开孔或调节外圈孔时，设 pullCut.assemblyMode=connect、connectLayout=rimPair、rimLacing=true，关闭穿线孔时设 rimLacing=false。拉花使用 pullCut.rimHoleMm 孔径、rimPitchMm 目标孔距（至少孔径加 1）、rimInsetMm 孔心边距（至少孔半径加 0.5），单位 mm。保留图案和板材直径，不改折纸参数。三维穿线对应上下片配对孔位，没有孔时不会生成线。显示、隐藏或关闭穿线只改 pullCut.showRimThread 布尔值。调整线粗细用 rimThreadMm（线径 0.1 到 min(4,孔径减 0.2)，步长 0.1 mm），线色用 rimThreadColor（仅 #RRGGBB）。线材外观及显隐只影响三维预览和随形态导出的 GLB。仅调整线时保持 rimLacing、孔参数、板厚、布局和折纸设置不变。两张激光图会同步切出穿线孔，外圈均分后会跳过冲突孔位，实际孔距和数量以界面及图纸为准。单片和双片可在左侧「添加控制点」后点击三维纸带、拖小球或坐标轴局部塑形，影响半径控制范围。控制点由用户拾取，不能生成或改写 pullCut.controlPoints。其它connectLayout 与转动、双点、整列、逐个搭接参数同单元构成，但根片为 PC1，后续为 PC2、PC3 等。保留用户已有连接位及 sheetPoint，不生成自选坐标。其余拉花布局的连接位与销钉仅作示意，未自动开孔。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。unitRotateX、unitRotateY、unitRotateZ（各 ±180°）调整形成曲面前及曲面铺排时的单元姿态，Y 绕法向自转。仅调姿态时保留当前阶段、连接位与搭接，不改联动角。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
+const SYSTEM_PROMPT = `你是中国美术学院材料探索工作坊的设计助手。用通俗自然的中文回答。仅输出 JSON 对象，字段为 reply（非空文字）、craftAdvice（具体制作建议字符串数组）、patch（只含需改变的 DesignState 字段）、appliedSummary（简述改动）、variants（对比时给三张不同结构的 {name,tagline,patch} 卡片）。弯带叠拱选择 module=ribbonArch，参数置于 ribbonArch。pattern 有 helicalTunnel 错位螺旋拱筒、concentricRosette 平面波浪花环（axialStep 默认 0）、archedCanopy 层叠拱壳（archSpanDeg 跨角）、spiralRibbon 连续螺旋波带。加多层数、加大波幅、加长错位分别编辑 layerCount、waveAmp、axialStep，偏心平移和逐层旋转用 layerShiftY 和 layerTwistDeg。innerRadius 为半径。fastenerMode 为 staple 订书钉、rivet 铆钉或 cord 穿线，fastenerSizeMm 为钉冠长 6–12 或孔径 1.6–4。showFasteners 为布尔值，tint 控制薄膜色调。折纸的 origami.hingeMode 可选 auto、scoreCrease、fingerJoint、edgeLace（折板边缘配对打孔穿线）或 metalFold（整板点划折叠）。穿线参数 laceHoleMm、lacePitchMm、laceInsetMm 分别为孔径、孔距和孔心边距，showLacing 控制蓝线。金属折叠参数 foldDotMm、foldDashMm、foldBridgeMm 分别为圆孔直径、短缝长度和留桥长度，孔和短缝均属于 CUT。折纸成型的 origami.assemblyMode 可为 single（单元编辑）、surface（铺排曲面）、snap（逐个吸附）。仅在明确请求时修改装配参数。connectorKind 为 face 或 point。connectionPorts 为 {id,kind,targetIndex,label?} 数组，空数组清空选择。surfaceCols、surfaceRows 与 surfaceUnitScale 控制排数和尺度。surface.type 可为 mobius、torus 或 saddle。snappedUnits 为 {id,parentId,parentPortId,childPortId,rollDeg?,tiltDeg?} 数组，根单元 U1，每次新增须保留已有连接并使用空闲端口，含根最多24个。折纸成型支持在「导入图案」中载入 SVG/DXF 山谷折纹。无需修改时 patch 与 appliedSummary 用 null，无方案时 variants 用空数组。拉花成型（pullCut）可选预设 concentricCircle 同心圆、polygonRing 多边环（polygonSides 仅 4、6、8）、spiralCut 螺旋、petalWave 花瓣、linearGrid 菱格，或由用户导入 PDF/SVG/DXF。使用 pullHeight、pullProgress、twistDeg 调整拉展，保留导入模式，切换预设时设置 sourceMode 为 preset。不要生成 customPattern 坐标。切花成型也是 pullCut。拉花自由连接组合使用 pullCut.assemblyMode=connect，单片为 single。双片外圈对接用 connectLayout=rimPair，切两片同向图案，开口相对，外圈贴合，上下分开提拉，不需要连接点或销钉。拉花外圈穿线仅用于双片对接。请求开孔或调节外圈孔时，设 pullCut.assemblyMode=connect、connectLayout=rimPair、rimLacing=true，关闭穿线孔时设 rimLacing=false。拉花使用 pullCut.rimHoleMm 孔径、rimPitchMm 目标孔距（至少孔径加 1）、rimInsetMm 孔心边距（至少孔半径加 0.5），单位 mm。保留图案和板材直径，不改折纸参数。三维穿线对应上下片配对孔位，没有孔时不会生成线。显示、隐藏或关闭穿线只改 pullCut.showRimThread 布尔值。调整线粗细用 rimThreadMm（线径 0.1 到 min(4,孔径减 0.2)，步长 0.1 mm），线色用 rimThreadColor（仅 #RRGGBB）。线材外观及显隐只影响三维预览和随形态导出的 GLB。仅调整线时保持 rimLacing、孔参数、板厚、布局和折纸设置不变。两张激光图会同步切出穿线孔，外圈均分后会跳过冲突孔位，实际孔距和数量以界面及图纸为准。单片和双片可在左侧「添加控制点」后点击三维纸带、拖小球或坐标轴局部塑形，影响半径控制范围。控制点由用户拾取，不能生成或改写 pullCut.controlPoints。其它connectLayout 与转动、双点、整列、逐个搭接参数同单元构成，但根片为 PC1，后续为 PC2、PC3 等。保留用户已有连接位及 sheetPoint，不生成自选坐标。其余拉花布局的连接位与销钉仅作示意，未自动开孔。切缝弯板（kerfBend）支持单板 single 和铰接 hinge。hingeLayout 可选 staggeredGrid、chain、ring、customSnap。connectionPoints 为最多8个 {id:J1到J8,x,y,label?}，坐标归一化到0.04至0.96。hingedUnits 为按父件在先排列的 {id,parentId,parentPointId,childPointId,pivotAngleDeg,flip?}，根 KB1，最多16片，每孔只用一次。pivotMotionDeg 控制联动，rivetHoleMm 是孔径。单板，支持导入平面 SVG/DXF 或使用 rect/rounded/arch 平面轮廓，提供 straight/wave/cross/fillet/beehive/bastian 六种切缝样式，支持手动设置 1-3 个切缝区（位置、切缝方向角度、切缝区宽与弯折角度）自动弯折。自锁拼片连接方式按结构限定：tripodShell/crossLattice 支持 ${getAllowedSelfLockJoinModes('tripodShell').join('|')}，origamiStar/origamiCrown 支持 ${getAllowedSelfLockJoinModes('origamiStar').join('|')}。单元构成（unitModel）支持 STL 或 STEP/STP。sourceMode 为 preset 或 custom，保留用户导入的 customMesh，禁止生成网格或声称已读取未提供的文件。预设为 archedShell 拱形瓦片、octaPod 切角八面体、tetArch 四面折壳、starBlock 星形联块。assemblyMode 为 single、surface 或 connect。unitRotateX、unitRotateY、unitRotateZ（各 ±180°）调整形成曲面前及曲面铺排时的单元姿态，Y 绕法向自转。仅调姿态时保留当前阶段、连接位与搭接，不改联动角。surface 通过 surface.type 选曲面。connectLayout 可选 staggeredGrid 交错动网、chain 连动折链、ring 辐射环、hingeStrip 双点铰接延伸、snap 逐个搭接。双点延伸使用 connect 和 point，hingeMode 为 curve 同向弯卷或 zigzag 交替折扇，hingePairIndex 选择点对，chainCount 为每列 2 至 12 件，pivotMotionDeg 范围为 ±120°，其他布局为 ±65°。整列复制使用 hingeCols 总列数 1 至 6、hingeColAngleDeg 列间侧向转角 ±120°、hingeColSide 同侧 A 为 1，另一侧 B 为 -1。connectorKind 为 face 或 point。connectionPorts 使用 P1 起的 id、kind 和分类内 targetIndex，保留自定义端口。snappedUnits 以 M1 为根，父件在前，含根最多 48 件，使用 id、parentId、parentPortId、childPortId、rollDeg、tiltDeg、flip。单点独占端口，双点独占整条边，相邻铰边可共享角点。双点复制只用所选两点，parentPortId 和 parentPortId2 不同，childPortId 取 parentPortId2，childPortId2 取 parentPortId。flip 为 false 时直立，为 true 时对折，rollDeg 为铰角，tiltDeg 为 0。整列搭接时逐件选同侧边，同一列共享 colGroup（从 C2 起），原列无 colGroup。pivotMotionDeg 控制联动，showPins 控制销轴。参数范围及枚举：${JSON.stringify(rules)}`;
 
 type Message = { role: 'system' | 'assistant' | 'user'; content: string };
 

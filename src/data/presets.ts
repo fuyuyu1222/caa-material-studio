@@ -3,6 +3,7 @@ import type {
   UnitModelConfig, UnitModelPreset, UnitModelConnectLayout,
   DesignState, OrigamiConfig, OrigamiPattern,
   InterlockingPattern,
+  RibbonArchConfig, RibbonArchPattern, RibbonArchFastener, RibbonArchTint, Part3DMeshData,
   PullCutConfig, PullCutPattern, PullCutProfile,
   KerfBendConfig,
   KerfHingeLayout,
@@ -310,6 +311,54 @@ export function pullCutName(c: PullCutConfig) {
     : PULLCUT_PATTERN_PRESETS.find(p => p.id === c.pattern)!.nameZh;
 }
 
+const tunnelDefaults = {
+  layerCount: 7, waveCount: 5, waveAmp: 13, innerRadius: 44, layerSpacing: 12,
+  axialStep: 12, layerShiftY: 1, layerTwistDeg: 9, profileSwell: -.38,
+};
+
+export const RIBBON_ARCH_PATTERN_PRESETS: {
+  id: RibbonArchPattern; nameZh: string; nameEn: string; defaults: Partial<RibbonArchConfig>;
+}[] = [
+  { id: 'helicalTunnel', nameZh: '错位螺旋拱筒', nameEn: 'Helical tunnel', defaults: tunnelDefaults },
+  { id: 'concentricRosette', nameZh: '平面波浪花环', nameEn: 'Concentric rosette',
+    defaults: { layerCount: 5, waveCount: 7, waveAmp: 21, innerRadius: 38, layerSpacing: 19,
+      axialStep: 0, layerShiftY: 0, layerTwistDeg: 0, profileSwell: .2 } },
+  { id: 'archedCanopy', nameZh: '层叠波浪拱壳', nameEn: 'Arched canopy',
+    defaults: { layerCount: 6, waveCount: 5, waveAmp: 15, innerRadius: 69, layerSpacing: 14,
+      axialStep: 10, layerShiftY: 2, layerTwistDeg: 5, profileSwell: .16, archSpanDeg: 185 } },
+  { id: 'spiralRibbon', nameZh: '连续螺旋波带', nameEn: 'Spiral ribbon',
+    defaults: { layerCount: 4, waveCount: 6, waveAmp: 18, innerRadius: 40, layerSpacing: 18,
+      axialStep: 0, layerShiftY: 0, layerTwistDeg: 0, profileSwell: .12 } },
+];
+
+export const RIBBON_ARCH_FASTENER_PRESETS: {
+  id: RibbonArchFastener; nameZh: string; nameEn: string; size: number;
+}[] = [
+  { id: 'staple', nameZh: '订书钉', nameEn: 'Staple', size: 9 },
+  { id: 'rivet', nameZh: '铆钉', nameEn: 'Rivet', size: 2.4 },
+  { id: 'cord', nameZh: '穿线', nameEn: 'Cord', size: 2 },
+];
+
+export const RIBBON_FILM_FINISH = { metalness: .04, roughness: .22, opacity: .50 };
+
+export function isRibbonFilm(part: Pick<Part3DMeshData, 'group' | 'accentTint' | 'geometry'>) {
+  return part.group === 'STRIP' && !!part.accentTint && !!part.geometry.userData.ribbonRadius;
+}
+
+export const RIBBON_ARCH_TINT_PRESETS: {
+  id: RibbonArchTint; nameZh: string; nameEn: string; color?: string;
+}[] = [
+  { id: 'neonLime', nameZh: '荧光绿', nameEn: 'Neon lime', color: '#86E610' },
+  { id: 'material', nameZh: '跟随材料', nameEn: 'Material' },
+  { id: 'cyanGlass', nameZh: '冰蓝', nameEn: 'Cyan glass', color: '#32C9E3' },
+  { id: 'amberFilm', nameZh: '琥珀', nameEn: 'Amber', color: '#FFAA26' },
+  { id: 'magentaFilm', nameZh: '玫红', nameEn: 'Magenta', color: '#F14293' },
+];
+
+export function ribbonArchName(c: RibbonArchConfig) {
+  return RIBBON_ARCH_PATTERN_PRESETS.find(p => p.id === c.pattern)!.nameZh;
+}
+
 export const UNIT_MODEL_PRESETS: { id: UnitModelPreset; nameZh: string; nameEn: string }[] = [
   { id: 'archedShell', nameZh: '拱形瓦片', nameEn: 'Arched Shell' },
   { id: 'octaPod', nameZh: '切角八面体', nameEn: 'Truncated Octahedron' },
@@ -346,6 +395,7 @@ function recipe(
   overrides?: {
     unitModel?: Partial<UnitModelConfig>;
     pullCut?: Partial<PullCutConfig>;
+    ribbonArch?: Partial<RibbonArchConfig>;
     thickness?: number;
     origamiPattern?: OrigamiPattern;
     origamiHinge?: OrigamiConfig['hingeMode'];
@@ -424,6 +474,12 @@ function recipe(
       gridRows: 2, gridCols: 3, chainCount: 6, pivotMotionDeg: 22, snappedUnits: [], showPins: true,
       ...overrides?.unitModel,
     },
+    ribbonArch: {
+      pattern: 'helicalTunnel', ...tunnelDefaults, stripWidth: 20, maxStripLength: 420, archSpanDeg: 185,
+      spliceOverlapMm: 18, fastenerMode: 'staple', fastenerSizeMm: 9, tint: 'neonLime', showFasteners: true,
+      ...RIBBON_ARCH_PATTERN_PRESETS.find(p => p.id === overrides?.ribbonArch?.pattern)?.defaults,
+      ...overrides?.ribbonArch,
+    },
     pullCut: {
       assemblyMode: 'single', connectLayout: 'staggeredGrid', connectorKind: 'point',
       hingeMode: 'curve', hingePairIndex: 0, hingeCols: 1, hingeColAngleDeg: 0, hingeColSide: 1,
@@ -465,8 +521,19 @@ export const PULLCUT_RIM_EXAMPLE = recipe('拉花组合 · 双片外圈对接', 
     bridgesPerRing: 6, pullHeight: 132, pullProgress: .9, pivotMotionDeg: 0 },
 });
 
+export const RIBBON_ARCH_TUNNEL_EXAMPLE = recipe('弯带叠拱 · 荧光螺旋拱筒', 'torus', 'ribbonArch', 'acrylic', {
+  thickness: .5, ribbonArch: { pattern: 'helicalTunnel' },
+});
+export const RIBBON_ARCH_ROSETTE_EXAMPLE = recipe('弯带叠拱 · 平面波浪花环', 'torus', 'ribbonArch', 'acrylic', {
+  thickness: .5, ribbonArch: { pattern: 'concentricRosette' },
+});
+export const RIBBON_ARCH_CANOPY_EXAMPLE = recipe('弯带叠拱 · 条带层叠拱壳', 'torus', 'ribbonArch', 'polypropylene', {
+  thickness: .6, ribbonArch: { pattern: 'archedCanopy', fastenerMode: 'rivet', fastenerSizeMm: 2.4, tint: 'material' },
+});
+
 export const WORKSHOP_RECIPES: DesignState[] = [
   recipe('三爪拼片 · 桦木单件', 'torus', 'selfLock', 'birch', { selfLockPattern: 'tripodShell', selfLockViewMode: 'unit', selfLockU: 6, selfLockV: 4 }),
+  RIBBON_ARCH_TUNNEL_EXAMPLE, RIBBON_ARCH_ROSETTE_EXAMPLE, RIBBON_ARCH_CANOPY_EXAMPLE,
   recipe('单元构成 · 莫比乌斯拱壳', 'mobius', 'unitModel', 'aluminum', {
     unitModel: { preset: 'archedShell', assemblyMode: 'surface', connectorKind: 'face', surfaceCols: 8, surfaceRows: 3 },
   }),

@@ -77,6 +77,13 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   const pullCut = 'sheetDiameter' in config;
   const rootId = assembly?.rootId ?? (pullCut ? 'PC1' : 'M1');
   const unitPrefix = rootId.slice(0,-1);
+  const [message, setMessage] = useState<{ text: string } | null>(null);
+  function notify(text: string) { setMessage({ text }); }
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
   const [playing, setPlaying] = useState(false);
   const [selectedId, select] = useState('');
   const [pickSurface, setPickingPort] = useState(false);
@@ -86,13 +93,14 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
   const canSculpt = pullCut && !!assembly && (assembly.mode === 'single' || rimPair);
   const sculpting = canSculpt && editingPoints;
   const sculptPoints = pullCut ? (config.controlPoints ?? []).filter(p => rimPair || p.unitId === 'PC1') : [];
-  const selectedSculptId = sculptPoints.find(p => p.id === pointId)?.id ?? sculptPoints[0]?.id ?? null;
+  const selectedSculptId = sculptPoints.find(p => p.id === pointId)?.id ?? null;
   function setSculpting(active: boolean) {
     if (active) setPickingPort(false);
     setEditingPoints(active);
   }
   function setPickSurface(active: boolean) {
     setEditingPoints(false);
+    if (active && ports.length >= 8) return portLimit();
     setPickingPort(active);
   }
   const [rollDeg, setRollDeg] = useState(0);
@@ -203,6 +211,13 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     if (reset) setChildPort('');
     update({ connectionPorts, snappedUnits });
   }
+  function portLimit() {
+    setPickingPort(false);
+    notify('已达 8 个连接点上限');
+  }
+  useEffect(() => {
+    if (pickSurface && ports.length >= 8) portLimit();
+  }, [pickSurface, ports.length]);
   function nextPortId() {
     if (ports.length >= 8) return;
     for (let n = 1; n <= 8; n++) if (!ports.some(p => p.id === 'P' + n)) return 'P' + n;
@@ -216,26 +231,30 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     const existing = ports.find(p => p.targetIndex === targetIndex);
     if (existing) return removePort(existing.id);
     const id = nextPortId();
-    if (id) setPorts([...ports, { id, kind, targetIndex, label }]);
+    if (!id) return portLimit();
+    setPorts([...ports, { id, kind, targetIndex, label }]);
   }
   function addCustomPort(position: XYZ, normal: XYZ, hit?: SheetHit) {
     const id = nextPortId();
-    if (!id || root.some(p => new Vector3(...p.position).distanceToSquared(new Vector3(...position)) < 1e-12)) return;
-    if (!new Vector3(...normal).lengthSq()) return;
+    if (!id) return portLimit();
+    if (![...position, ...normal].every(Number.isFinite) || !new Vector3(...normal).lengthSq())
+      return notify('请点击有效模型表面');
+    if (root.some(p => new Vector3(...p.position).distanceToSquared(new Vector3(...position)) < 1e-12)) return notify('该位置已有连接点');
     const prefix = kind === 'face' ? '自定义面 ' : '自定义点 ';
     let index = 1;
     while (ports.some(p => p.label === prefix + index)) index++;
     if (pullCut) {
-      if (!hit) return;
+      if (!hit) return notify('请点击有效模型表面');
       const sheetPoint = pickPullCutPoint(config,hit);
-      if (ports.some(p => p.sheetPoint && new Vector3(...p.sheetPoint).distanceToSquared(new Vector3(...sheetPoint)) < 1e-10)) return;
+      if (ports.some(p => p.sheetPoint && new Vector3(...p.sheetPoint).distanceToSquared(new Vector3(...sheetPoint)) < 1e-10)) return notify('该位置已有连接点');
       return setPorts([...ports, { id, kind, targetIndex: -1, label: prefix + index, sheetPoint }]);
     }
     setPorts([...ports, { id, kind, targetIndex: -1, label: prefix + index,
       ...unrotateUnitPort(config,position,normal) }]);
   }
   function attach(anchor?: UnitModelPortAnchor3D) {
-    if (!canAttach) return;
+    if (units.length >= SNAP_UNIT_LIMIT - 1) return notify('已达 ' + SNAP_UNIT_LIMIT + ' 个单元上限');
+    if (!canAttach) return notify(twoPoint ? '没有可用双点边' : '没有可用连接点');
     const last = units[units.length - 1]?.id ?? rootId;
     let parent: UnitModelPortAnchor3D | undefined, second: UnitModelPortAnchor3D | undefined;
     if (!twoPoint) {
@@ -246,18 +265,18 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     } else if (anchor) {
       const { unitId, portId } = anchor;
       const free = freeByUnit.get(unitId);
-      if (!free || free.length < 2 || !free.some(p => p.portId === portId)) return;
+      if (!free || free.length < 2 || !free.some(p => p.portId === portId)) return notify('该点没有可用双点边');
       if (pendingParentPort?.unitId !== unitId) return setPendingParentPort({ unitId, portId });
       if (pendingParentPort.portId === portId) return setPendingParentPort(null);
-      if (blockedEdges.has(hingeEdgeKey(unitId, pendingParentPort.portId, portId))) return;
+      if (blockedEdges.has(hingeEdgeKey(unitId, pendingParentPort.portId, portId))) return notify('该双点边已被占用');
       parent = free.find(p => p.portId === pendingParentPort.portId);
       second = anchor;
     } else if (assembly) {
       const edge = autoHingeParent(assembly, units, portsByUnit, blockedEdges);
-      if (!edge) return;
+      if (!edge) return notify('没有可用双点边');
       [parent, second] = edge;
     }
-    if (!parent || (twoPoint && !second)) return;
+    if (!parent || (twoPoint && !second)) return notify('连接位置不可用，请重新选择');
     let i = 2;
     while (units.some(u => u.id === unitPrefix + i)) i++;
     const id = unitPrefix + i;
@@ -268,7 +287,7 @@ export function useUnitModelTools(config: UnitModelConfig | PullCutConfig, assem
     select(id);
   }
 
-  return { pullCut, playing, setPlaying, animate, update, selectedId, select, pickSurface, setPickSurface,
+  return { notice: message?.text, notify, pullCut, playing, setPlaying, animate, update, selectedId, select, pickSurface, setPickSurface,
     canSculpt, sculpting, setSculpting, sculptPoints, selectedSculptId, selectSculptPoint, rimPair,
     snapLinkMode, setSnapLinkMode, pendingParentPort, setPendingParentPort, freeByUnit, blockedEdges,
     colSide, setColSide, colRollDeg, setColRollDeg, canCopyColumn: !!columnPlan,

@@ -159,7 +159,7 @@ try {
   const stability = { craftWarnings: [] };
   const settings = { mode: 'passcode', passcode: '', model: 'deepseek-chat' };
   const html = renderToStaticMarkup(createElement(RightAgentDeck, {
-    state, output: { stability }, deepseekSettings: settings, snapshots: [],
+    state, output: { stability }, deepseekSettings: settings, snapshots: [], tab: 'chat', draft: '',
     messages: [{ id: 'earlier', role: 'user', content: '先前消息', timestamp: 1 }],
   }));
   for (const word of ['✓ 检查通过','⚠ 发现可优化项','✕ 未通过检查','图层 / 结构识别','MOUNTAIN · 山折 (M)','修改意见','检查明细','使用建议','候选连接面']) {

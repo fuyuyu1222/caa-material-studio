@@ -362,7 +362,7 @@ export const SpatialControlPanel3D = memo(function SpatialControlPanel3D({ input
 
             {!showHelp && tab === 'params' && <>
               {section(98, '① 结构工艺')}
-              {[0, 3].map((start, i) => row(126 + i * 34, 30, modules.slice(start, start + 3).map(([id, label]) => ({
+              {[0, 5].map((start, i) => row(126 + i * 34, 30, modules.slice(start, start + 5).map(([id, label]) => ({
                 action: 'design:mod:' + id, label, active: liveDesign && id === designState.module,
               }))))}
               {section(189, '② 基础曲面')}

@@ -280,11 +280,11 @@ try {
     }
     console.log(type, pattern, out.parts2D.length, 'parts,', out.nestedLayout.sheetCount, 'sheets');
   }
-  // Count the original set separately from the unit, pull-cut and hinge examples.
+  // Keep the full workshop catalog covered by the pipeline and export checks below.
   const exampleCounts = {};
   for (const {module} of WORKSHOP_RECIPES) exampleCounts[module] = (exampleCounts[module] ?? 0) + 1;
   assert.deepEqual(exampleCounts, { selfLock:4, interlocking:2, kirigami:1, weaving:1,
-    unitModel:2, pullCut:4, kerfBend:3, origami:4 });
+    unitModel:2, pullCut:4, kerfBend:3, origami:4, ribbonArch:3 });
   assert.deepEqual(WORKSHOP_RECIPES.filter(recipe => recipe.module === 'pullCut')
     .map(({pullCut:c}) => c.assemblyMode === 'single' ? c.pattern : c.connectLayout).sort(),
     ['concentricCircle', 'rimPair', 'ring', 'spiralCut']);

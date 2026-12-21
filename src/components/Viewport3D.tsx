@@ -14,9 +14,9 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefOb
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { ContactShadows, Environment, Grid, Html, Lightformer, Line, OrbitControls } from '@react-three/drei';
 import { Axis3D, Boxes, Layers, ListOrdered, Maximize2, Move3d, Pentagon, RotateCcw, Ruler, Tag, X } from 'lucide-react';
-import { Box3, BufferAttribute, type Camera, Color, DoubleSide, Group, MathUtils, Mesh, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
+import { Box3, BufferAttribute, type Camera, Color, DoubleSide, FrontSide, Group, MathUtils, Mesh, Plane, Raycaster, Shape, Vector2, Vector3 } from 'three';
 import type { OrbitControls as OrbitController } from 'three-stdlib';
-import { pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS } from '../data/presets';
+import { isRibbonFilm, RIBBON_FILM_FINISH, ribbonArchName, pullCutName, KERF_HINGE_LAYOUT_PRESETS, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS } from '../data/presets';
 import type {
   OrigamiCrease3D,
   KerfCutSegment3D,
@@ -264,6 +264,7 @@ function StudioPart({
   const hardware = hardwareMaterial(part);
   const rivet = part.group === 'RIVET';
   const colorBySize = viewport.showPartLabels && !rivet && Boolean(part.tierColor);
+  const film = !colorBySize && isRibbonFilm(part);
   const isDimmedByTier = colorBySize && activeTier !== null && part.sizeTier !== activeTier;
   const isHighlightedTier = colorBySize && activeTier !== null && part.sizeTier === activeTier;
 
@@ -278,9 +279,9 @@ function StudioPart({
     if (colorBySize && part.tierColor) {
       return new Color(part.tierColor);
     }
-    const mix = kraftPaper ? 0.54 : part.group === 'UNIT' ? (secondary ? 0.28 : 0) : secondary ? 0.48 : 0;
+    const mix = film ? 0 : kraftPaper ? 0.54 : part.group === 'UNIT' ? (secondary ? 0.28 : 0) : secondary ? 0.48 : 0;
     return new Color(part.accentTint ?? material.color).lerp(new Color(material.secondaryColor), mix);
-  }, [part.accentTint, part.tierColor, part.group, material, secondary, hardware?.color, colorBySize, kraftPaper]);
+  }, [part.accentTint, part.tierColor, part.group, material, secondary, hardware?.color, colorBySize, kraftPaper, film]);
 
   const current = viewport.assemblyStep > 0 && viewport.assemblyStep === step;
   const future = viewport.assemblyStep > 0 && step > viewport.assemblyStep;
@@ -292,11 +293,12 @@ function StudioPart({
         ? 0.32
         : current || rivet || colorBySize
           ? 1
-          : material.opacity ?? 1;
+          : film ? .48 : material.opacity ?? 1;
 
   // Lower metalness slightly during color-coded simulation so metallic materials show distinct colors clearly
-  const metalness = hardware ? hardware.metalness : colorBySize ? Math.min(material.metalness, 0.22) : material.metalness;
-  const roughness = hardware ? hardware.roughness : colorBySize ? Math.max(material.roughness, 0.44) : material.roughness;
+  const finish = hardware ?? (film ? RIBBON_FILM_FINISH : null);
+  const metalness = finish?.metalness ?? (colorBySize ? Math.min(material.metalness, 0.22) : material.metalness);
+  const roughness = finish?.roughness ?? (colorBySize ? Math.max(material.roughness, 0.44) : material.roughness);
 
   return <group ref={group}>
     {creases && creases.length > 0 && (creases[0].perforation
@@ -312,16 +314,18 @@ function StudioPart({
       } : undefined}
       onClick={pickUnit ? e => {
         e.stopPropagation();
-        if (e.delta > 4 || !e.face || e.intersections.some(i => i.object.userData.controlHandle)) return;
+        if (e.delta > 4 || e.intersections.some(i => i.object.userData.controlHandle)) return;
+        if (!e.face) return pickUnit(e.point.toArray(), [0, 0, 0]);
         const normal = e.face.normal.clone().transformDirection(e.object.matrixWorld);
         const {a,b,c} = e.face;
         pickUnit(e.point.toArray(), normal.toArray(), e.barycoord
           ? {vertices:[a,b,c],weights:e.barycoord.toArray()} : undefined);
       } : undefined}>
+      {/* The closed strip already has two skins. Blend the film once per crossing. */}
       <meshStandardMaterial color={tint} metalness={metalness} vertexColors={kraftPaper} envMapIntensity={kraftPaper ? .23 : 1}
-        roughness={roughness} side={DoubleSide} opacity={alpha}
-        emissive={isHighlightedTier ? tint : current ? cobalt : '#000000'}
-        emissiveIntensity={isHighlightedTier ? 0.2 : 0.13}
+        roughness={roughness} side={film ? FrontSide : DoubleSide} opacity={alpha} toneMapped={!film}
+        emissive={isHighlightedTier || film ? tint : current ? cobalt : '#000000'}
+        emissiveIntensity={isHighlightedTier ? 0.2 : film ? 0.16 : 0.13}
         transparent={alpha < 1} depthWrite={alpha === 1} polygonOffset={viewport.wireframeCompare}
         polygonOffsetFactor={1} polygonOffsetUnits={1} />
     </mesh>
@@ -395,6 +399,7 @@ interface DragState {
 }
 
 function ControlHandlesLayer({
+  cancelRef,
   handles,
   sculpt = false,
   scale,
@@ -404,6 +409,7 @@ function ControlHandlesLayer({
   onUpdateControlPoint,
 }: {
   handles: ControlHandle3D[];
+  cancelRef: { current: (() => boolean) | null };
   sculpt?: boolean;
   scale: number;
   selectedId: string | null;
@@ -439,7 +445,7 @@ function ControlHandlesLayer({
     function onPointerMove(e: PointerEvent) {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
-      if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 3) return;
+      if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) <= 4) return;
       drag.moved = true;
       const rect = dom.getBoundingClientRect();
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -472,18 +478,37 @@ function ControlHandlesLayer({
     }
     function onPointerUp(e?: PointerEvent | FocusEvent) {
       if (!dragRef.current || (e && 'pointerId' in e && e.pointerId !== dragRef.current.pointerId)) return;
+      const { pointerId } = dragRef.current;
       dragRef.current = null;
+      try {
+        if (dom.hasPointerCapture(pointerId)) dom.releasePointerCapture(pointerId);
+      } catch { /* Capture may already have ended. */ }
       if (controls) (controls as OrbitController).enabled = true;
       setDragging(null);
       onDragChange(null);
       dom.style.cursor = 'auto';
       invalidate();
     }
+    function cancelDrag() {
+      const drag = dragRef.current;
+      if (!drag) return false;
+      const [dx, dy, dz] = drag.startOffset;
+      try { update.current(drag.id, { dx, dy, dz }); }
+      finally { onPointerUp(); }
+      return true;
+    }
+    function visibilityChanged() { if (document.hidden) onPointerUp(); }
+    cancelRef.current = cancelDrag;
+    dom.addEventListener('lostpointercapture', onPointerUp);
+    document.addEventListener('visibilitychange', visibilityChanged);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     window.addEventListener('blur', onPointerUp);
     return () => {
+      cancelRef.current = null;
+      dom.removeEventListener('lostpointercapture', onPointerUp);
+      document.removeEventListener('visibilitychange', visibilityChanged);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
@@ -491,7 +516,7 @@ function ControlHandlesLayer({
       onPointerUp();
       dom.style.cursor = 'auto';
     };
-  }, [camera, controls, gl, hit, invalidate, ndc, onDragChange, raycaster, scale]);
+  }, [cancelRef, camera, controls, gl, hit, invalidate, ndc, onDragChange, raycaster, scale]);
 
   function startDrag(handle: ControlHandle3D, axis: GizmoAxis, e: ThreeEvent<PointerEvent>) {
     e.stopPropagation();
@@ -533,6 +558,8 @@ function ControlHandlesLayer({
       startHit,
       startOffset: [...handle.offset],
     };
+    try { gl.domElement.setPointerCapture(e.pointerId); }
+    catch { /* Synthetic pointers still use the window listeners. */ }
     const nextDrag = { id: handle.id, axis };
     setDragging(nextDrag);
     onDragChange(nextDrag);
@@ -777,7 +804,7 @@ function SizeLegendColumn({
   return (
     <aside
       aria-label="不同尺寸零件顶视图与尺寸"
-      className={panel + ' absolute bottom-14 right-3 top-14 z-10 flex w-[176px] flex-col overflow-hidden shadow-sm'}
+      className={panel + ' pointer-events-auto min-h-0 flex-1 overflow-y-auto w-[176px] shadow-sm'}
     >
       <div className="flex items-center justify-between border-b border-swiss-line bg-swiss-paper px-2.5 py-1.5">
         <div>
@@ -797,7 +824,7 @@ function SizeLegendColumn({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
+      <div className="space-y-2 p-2">
         {tiers.map((tier) => {
           const w = Math.max(1, tier.widthMm);
           const h = Math.max(1, tier.heightMm);
@@ -924,6 +951,7 @@ function SizeLegendColumn({
 }
 
 export function Viewport3D({
+  selectedCpId, onSelectCp: setSelectedCpId,
   origamiSnapOptions,
   state,
   output,
@@ -935,10 +963,26 @@ export function Viewport3D({
   kerfTools,
   unitTools,
 }: Viewport3DProps) {
+  const cancelDragRef = useRef<(() => boolean) | null>(null);
+  const isPreviewMode = viewport.explodedFactor > 0 || viewport.assemblyStep > 0;
+  const [origamiNotice, setOrigamiNotice] = useState<{ text: string } | null>(null);
+  useEffect(() => {
+    if (!origamiNotice) return;
+    const timer = window.setTimeout(() => setOrigamiNotice(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [origamiNotice]);
   const [preset, setPreset] = useState<{ name: CameraPreset; seq: number }>({ name: 'ISO', seq: 0 });
+  const bottomBar = useRef<HTMLDivElement>(null);
+  const [hudBottom, setHudBottom] = useState(56);
+  useLayoutEffect(() => {
+    const bar = bottomBar.current;
+    if (!bar) return;
+    const observer = new ResizeObserver(() => setHudBottom(Math.max(56, bar.offsetHeight + 20)));
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
   const [expanded, setExpanded] = useState(false);
   const [showDimensions, setShowDimensions] = useState(true);
-  const [selectedCpId, setSelectedCpId] = useState<string | null>(null);
   const [draggingCp, setDraggingCp] = useState<{ id: string; axis: GizmoAxis } | null>(null);
   const [hoveredTier, setHoveredTier] = useState<string | null>(null);
   const [pinnedTier, setPinnedTier] = useState<string | null>(null);
@@ -969,6 +1013,7 @@ export function Viewport3D({
   const unitConnected = unitInfo?.mode === 'connect' && !rimPair;
   const unitMotionLimit = unitInfo?.connectLayout === 'hingeStrip' ? 120 : 65;
   const pendingPort = unitTools.pendingParentPort;
+  const notice = isOrigami ? origamiNotice?.text : unitInfo ? unitTools.notice : undefined;
   const unitSingle = unitInfo?.mode === 'single';
   const [pickWarning, setPickWarning] = useState('');
   const points = pc.controlPoints ?? [];
@@ -979,10 +1024,10 @@ export function Viewport3D({
     setExpanded(false);
     onChangeViewport({ explodedFactor: 0, assemblyStep: 0 });
   }, [sculpting, onChangeViewport]);
-  const showSculpt = sculpting && !viewport.explodedFactor && !viewport.assemblyStep;
+  const showSculpt = sculpting && !isPreviewMode;
 
   function pickSculptPoint(unitId: string, hit?: SheetHit) {
-    if (!hit || (unitId !== 'PC1' && unitId !== 'PC2')) return;
+    if (!hit || (unitId !== 'PC1' && unitId !== 'PC2')) return setPickWarning('请点击有效模型表面');
     if (rimPair && isPullCutRimHit(pc, hit)) return setPickWarning('外圈已锁定，请往内选取纸带');
     const sheetPoint = pickPullCutPoint(pc, hit);
     const faceHint = pickPullCutFace(pc, hit);
@@ -1028,6 +1073,7 @@ export function Viewport3D({
     return () => cancelAnimationFrame(frame);
   }, [unitPlaying, unitConnected, unitInfo?.connectLayout, unitMotionLimit, animateUnit]);
 
+  const ribbon = output.ribbonArchMetrics;
   const isKerfBend = state.module === 'kerfBend';
   const kerf = output.kerfAssembly, hinged = kerf?.mode === 'hinge';
   const {playing,animate} = kerfTools;
@@ -1053,7 +1099,7 @@ export function Viewport3D({
   const isOrigamiSurface = isOrigami && state.origami.assemblyMode === 'surface';
   const isOrigamiSnap = isOrigami && state.origami.assemblyMode === 'snap';
   const isOrigamiSingle = isOrigami && !isOrigamiSurface && !isOrigamiSnap;
-  const hideSurfaceGuides = (isUnitModel && state.unitModel.assemblyMode !== 'surface') || isSelfLockUnit || (isOrigami && !isOrigamiSurface) || isKerfBend || isPullCut;
+  const hideSurfaceGuides = (isUnitModel && state.unitModel.assemblyMode !== 'surface') || isSelfLockUnit || (isOrigami && !isOrigamiSurface) || isKerfBend || isPullCut || !!ribbon;
   const assembly = output.origamiAssembly;
   const kindLabel = assembly?.connectorKind === 'point' ? '点' : '面';
   const creasesByPart = useMemo(() => {
@@ -1072,7 +1118,7 @@ export function Viewport3D({
 
   // Clear selected control point when switching surface or entering single-unit mode
   useEffect(() => {
-    setSelectedCpId(null);
+    if (hideSurfaceGuides) setSelectedCpId(null);
     setDraggingCp(null);
   }, [state.surface.type, hideSurfaceGuides]);
 
@@ -1084,16 +1130,77 @@ export function Viewport3D({
     }
   }, [viewport.showPartLabels, state.module]);
 
-  // Escape key dismisses active control-point gizmo
+  const kerfUnits = state.kerfBend.hingedUnits ?? [];
+  const snapUnits = (isPullCut ? pc : state.unitModel).snappedUnits;
+  const kerfJoint = hinged && kerf.layout === 'customSnap'
+    ? kerfUnits.find(u => u.id === kerfTools.selectedId) : undefined;
+  const unitJoint = unitConnected && unitInfo.connectLayout === 'snap'
+    ? snapUnits.find(u => u.id === unitTools.selectedId) : undefined;
+  const joint = kerfJoint ?? unitJoint;
+
+  function clearSelection() {
+    setSelectedCpId(null);
+    selectSculptPoint(null);
+    kerfTools.select(null);
+    unitTools.select('');
+  }
+  function removeJoint() {
+    if (kerfJoint) kerfTools.removeUnit(kerfJoint.id);
+    else if (unitJoint) unitTools.removeUnit(unitJoint.id);
+  }
+  function editJoint(angle: number, flip: boolean) {
+    if (kerfJoint) {
+      kerfTools.setPlaying(false);
+      kerfTools.update({ hingedUnits: kerfUnits.map(u => u === kerfJoint ? { ...u, pivotAngleDeg: angle, flip } : u) });
+    } else if (unitJoint) {
+      unitTools.setPlaying(false);
+      unitTools.setUnits(snapUnits.map(u => u === unitJoint ? { ...u, rollDeg: angle, flip } : u));
+    }
+  }
+  const jointAngle = kerfJoint?.pivotAngleDeg ?? unitJoint?.rollDeg ?? 0;
+  function fitView() {
+    setPreset(p => ({ name: p.name === 'STITCH' ? 'ISO' : p.name, seq: p.seq + 1 }));
+  }
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== 'Escape') return;
-      setSelectedCpId(null);
-      if (sculpting) setSculpting(false);
+      const focus = document.activeElement;
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+          document.querySelector('dialog[open]') || focus?.matches('input,textarea,select') ||
+          (focus instanceof HTMLElement && focus.isContentEditable)) return;
+      if (e.key === 'Escape') {
+        if (e.repeat) return;
+        if (!cancelDragRef.current?.()) {
+          if (pendingPort) unitTools.setPendingParentPort(null);
+          else if (unitTools.pickSurface) unitTools.setPickSurface(false);
+          else if (sculpting) setSculpting(false);
+          else if (selectedCpId || selectedSculptId || kerfTools.selectedId || unitTools.selectedId) clearSelection();
+          else return;
+        }
+        e.stopImmediatePropagation();
+      } else if (draggingCp) return;
+      else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (isPreviewMode || e.repeat) return;
+        if (showSculpt && selectedSculptId) {
+          onPatchState({ pullCut: { controlPoints: points.filter(p => p.id !== selectedSculptId) } });
+          selectSculptPoint(null);
+        } else if (joint) removeJoint();
+        else return;
+      } else if (/^[123]$/.test(e.key)) {
+        const name = (['ISO', 'FRONT', 'TOP'] as const)[Number(e.key) - 1];
+        setPreset(p => ({ name, seq: p.seq + 1 }));
+      } else if (e.key.toLowerCase() === 'f') fitView();
+      else if (e.code === 'Space' || e.key === ' ') {
+        if (!hinged && !unitConnected) return;
+        if (!e.repeat) {
+          if (hinged) kerfTools.setPlaying(!playing);
+          else unitTools.setPlaying(!unitPlaying);
+        }
+      } else return;
+      e.preventDefault();
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sculpting, setSculpting]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  });
 
   const bounds = useMemo(() => {
     const box = new Box3();
@@ -1107,14 +1214,15 @@ export function Viewport3D({
   const stageSize = Math.max(isSelfLockUnit ? 180 : 300, ...stability.boundingBoxMm) * 3;
   const importedPattern = state.origami.sourceMode === 'custom' ? state.origami.customPattern : undefined;
   const cameraResetKey = isUnitModel
-    ? ['unitModel', unitInfo?.mode, unitInfo?.connectLayout, unitInfo?.unitCount, unitInfo?.sourceLabel,
+    ? ['unitModel', unitInfo?.mode, unitInfo?.connectLayout, state.unitModel.sourceMode, unitInfo?.sourceLabel,
       state.unitModel.orientation, state.surface.type].join(':')
     : isOrigami
     ? `origami:${isOrigamiSurface ? `surface:${state.surface.type}` : isOrigamiSnap ? 'snap' : 'single'}:${importedPattern?.name ?? state.origami.pattern}`
+    : ribbon ? 'ribbonArch:'+state.ribbonArch.pattern
     : isPullCut ? ['pullCut',pc.sourceMode,pc.pattern,pc.customPattern?.name,unitInfo?.mode,
-        unitInfo?.connectLayout,unitInfo?.unitCount].join(':')
+        unitInfo?.connectLayout,state.surface.type].join(':')
     : isKerfBend
-      ? `kerfBend:${kerf?.mode}:${kerf?.layout}:${kerf?.unitCount}:${state.kerfBend.sheetShape}:${state.kerfBend.customVector?.name ?? ''}`
+      ? `kerfBend:${kerf?.mode}:${kerf?.layout}:${state.kerfBend.pattern}:${state.kerfBend.sheetShape}:${state.kerfBend.customVector?.name ?? ''}`
       : `${state.surface.type}:${state.module}:${state.selfLock.viewMode}`;
 
   const rail = [
@@ -1149,7 +1257,9 @@ export function Viewport3D({
       dpr={[1, 2]}
       camera={{ fov: 32, near: 0.5, far: 40000 }}
       onPointerMissed={() => {
-        setSelectedCpId(null);
+        unitTools.setPendingParentPort(null);
+        clearSelection();
+        if (!isPreviewMode && unitTools.pickSurface) unitTools.notify('请点击有效模型表面');
         if (showSculpt) setPickWarning('点在空隙了，移到纸带上或滚轮放大再试');
       }}
     >
@@ -1169,7 +1279,7 @@ export function Viewport3D({
           upper={part.id === 'PC1' ? rimUpper : undefined}
           sculpting={showSculpt}
           pickUnit={showSculpt ? (_, __, hit) => pickSculptPoint(part.id, hit)
-            : unitSingle && unitTools.pickSurface && part.id === unitInfo.rootId ? unitTools.addCustomPort : undefined}
+            : !isPreviewMode && unitSingle && unitTools.pickSurface && part.id === unitInfo.rootId ? unitTools.addCustomPort : undefined}
           creases={creasesByPart.size ? creasesByPart.get(part.id)
             : singleSheet ? output.origamiCreases3D : undefined}
           kerfCuts={part.kerfPose?.segments}
@@ -1180,15 +1290,15 @@ export function Viewport3D({
           activeTier={activeTier}
         />
       ))}
-      {unitInfo && !rimPair && !sculpting && (unitSingle || !viewport.explodedFactor) &&
+      {unitInfo && !rimPair && !sculpting && !isPreviewMode &&
         <UnitModelOverlay key={[
           unitInfo.mode, unitInfo.connectorKind, unitInfo.connectLayout, unitTools.pickSurface,
           unitInfo.sourceLabel, targetSizeMm, state.unitModel.orientation,
         ].join(':')}
           assembly={unitInfo} targetSizeMm={targetSizeMm} tools={unitTools} extent={Math.max(bbW, bbH, bbD)}/>}
-      {kerf && !viewport.explodedFactor && !step &&
+      {kerf && !isPreviewMode &&
         <KerfHingeOverlay assembly={kerf} tools={kerfTools} extent={Math.max(bbW,bbH,bbD)}/>}
-      {isOrigami && assembly && !viewport.explodedFactor && <OrigamiAssemblyOverlay key={assembly.mode + assembly.connectorKind} assembly={assembly} config={state.origami}
+      {isOrigami && assembly && !isPreviewMode && <OrigamiAssemblyOverlay onNotice={text => setOrigamiNotice({ text })} key={assembly.mode + assembly.connectorKind} assembly={assembly} config={state.origami}
         radius={Math.max(2.2, Math.min(5.5, Math.max(...stability.boundingBoxMm) * 0.018))}
         thickness={state.material.thickness} origamiSnapOptions={origamiSnapOptions} onPatchState={onPatchState} />}
       {showDimensions && <DimensionBox3D bounds={bounds} boundingBoxMm={stability.boundingBoxMm} backEdge={isPullCut} />}
@@ -1197,12 +1307,12 @@ export function Viewport3D({
       </mesh>}
       {(!hideSurfaceGuides || isPullCut) && viewport.showStabilityOverlay && <Support metrics={stability} />}
       {showSculpt && (
-        <ControlHandlesLayer sculpt handles={controlHandles} scale={pc.sheetDiameter} selectedId={selectedSculptId}
+        <ControlHandlesLayer cancelRef={cancelDragRef} sculpt handles={controlHandles} scale={pc.sheetDiameter} selectedId={selectedSculptId}
           onSelect={id => { setPickWarning(''); selectSculptPoint(id); }} onDragChange={setDraggingCp}
           onUpdateControlPoint={updateSculptPoint}/>
       )}
-      {!hideSurfaceGuides && viewport.showControlPoints && (
-        <ControlHandlesLayer
+      {!isPreviewMode && !hideSurfaceGuides && viewport.showControlPoints && (
+        <ControlHandlesLayer cancelRef={cancelDragRef}
           handles={controlHandles}
           scale={state.surface.scale}
           selectedId={selectedCpId}
@@ -1218,6 +1328,10 @@ export function Viewport3D({
     </div>}
     {unitInfo && <div className="absolute left-3 top-3">
       <UnitModelStage composed={unitInfo?.mode !== 'single'} tools={unitTools}/>
+    </div>}
+    {ribbon && <div className={panel + ' pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-x-2 px-3 py-2 text-[11px]'}>
+      <strong>弯带叠拱 · {ribbonArchName(state.ribbonArch)}</strong>
+      <span className="font-mono">{ribbon.layerCount} 层 · {ribbon.stripCount} 条 · {ribbon.jointCount} 接点</span>
     </div>}
     {isKerfBend && <div className="absolute left-3 top-3">
       <KerfStage hinge={hinged} tools={kerfTools}/>
@@ -1246,74 +1360,111 @@ export function Viewport3D({
       </button>)}
     </div>
 
-    <div className={'absolute right-3 flex ' + (isOrigami || isKerfBend || unitInfo ? 'top-14 flex-col items-end gap-1 min-[1340px]:top-3' : 'top-3 items-center gap-2')}>
-      {sculpting && <div className={panel + ' flex items-center gap-2 px-2 py-1 text-[11px]'}>
-        <span role="status" className={pickWarning ? 'text-amber-800' : 'text-swiss-cobalt'}>
-          {pickWarning || (draggingCp ? draggingCp.id + (draggingCp.axis === 'free' ? ' · 自由拖动' : ' · 沿 ' + draggingCp.axis.toUpperCase() + ' 轴')
-            : selectedSculptId ? '点纸带加点 · 拖球或箭头' : '点击纸带添加控制点')}
-        </span>
-        <button type="button" className="font-semibold" onClick={() => setSculpting(false)}>完成</button>
-      </div>}
-      {unitSingle && !sculpting && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
-        {unitTools.ports.length >= 8 ? '已选满 8 个连接位' : unitTools.pickSurface ? '点击模型表面放置连接位'
-          : unitInfo.connectorKind === 'face' ? '点击蓝色面片设置连接面' : '点击蓝色圆点设置连接点'}
-      </span>}
-      {unitConnected && unitInfo.connectLayout === 'snap' && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
-        {viewport.explodedFactor ? '退出爆炸视图后挂接' : unitTools.snapLinkMode === 'twoPoint'
-          ? pendingPort ? `已选 ${pendingPort.unitId}·${pendingPort.portId}，请点同件第 2 点`
-            : `双点铰接：依次点同件两点 · 点蓝轴调角（${unitInfo.unitCount}/48）`
-          : `点橙色端口挂接 · 点蓝环调角（${unitInfo.unitCount}/48）`}
-      </span>}
-      {(isOrigamiSingle || isOrigamiSnap) && assembly && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
-        {isOrigamiSnap ? `点击高亮空端口吸附新模块（${assembly.unitCount}/24）`
-          : `点击 3D ${assembly.connectorKind === 'point' ? '顶点' : '面片'}设置连接${kindLabel}`}
-      </span>}
-      {!hideSurfaceGuides && viewport.showControlPoints && (
-        <div className={panel + ' flex items-center gap-1.5 px-2.5 py-1 text-[11px]'}>
-          <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
-          <span className="text-swiss-muted">
-            {draggingCp
-              ? draggingCp.axis === 'free'
-                ? `拖动 ${draggingCp.id} 中…`
-                : `沿 ${draggingCp.axis.toUpperCase()} 轴调 ${draggingCp.id} 中…`
-              : selectedCpId
-                ? `已选 ${selectedCpId}：拖红 X / 绿 Y / 蓝 Z 轴微调`
-                : '点蓝球拖动调形'}
-          </span>
-          {hasDeformation && (
-            <button type="button" onClick={onResetControlPoints}
-              className="ml-1 inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1.5 py-0.5 text-[10px] font-semibold text-swiss-ink hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">
-              <RotateCcw size={10} />复原
-            </button>
+    <div className="pointer-events-none absolute right-3 top-3 bottom-14 z-10 flex flex-col items-end gap-2 max-w-[calc(100%-4rem)]"
+      style={{ bottom: hudBottom }}>
+      <div className={'flex max-w-full flex-col items-end gap-1 overflow-y-auto [&>*]:pointer-events-auto [&>*]:shrink-0 ' +
+        (ribbon || isOrigami || isKerfBend || unitInfo ? 'mt-11 min-[1340px]:mt-0' : '')}>
+        {isPreviewMode ? <div className={panel + ' flex items-center gap-2 px-2 py-1 text-[11px]'}>
+          预览模式中（爆炸/装配）
+          <button className="font-semibold text-swiss-cobalt" onClick={() => {
+            setExpanded(false);
+            onChangeViewport({ explodedFactor: 0, assemblyStep: 0 });
+          }}>退出预览</button>
+        </div> : <>
+          {notice &&
+            <span role="status" className={panel + ' px-2 py-1 text-[11px] text-amber-800'}>
+              {notice}
+            </span>}
+          {unitSingle && unitTools.pickSurface && <div className={panel + ' flex items-center gap-2 px-2 py-1 text-[11px]'}>
+            表面自选连接位 · 已选 {unitTools.ports.length}/8 · Esc 退出
+            <button className="font-semibold text-swiss-cobalt" onClick={() => unitTools.setPickSurface(false)}>完成</button>
+          </div>}
+          {sculpting && <div className={panel + ' flex items-center gap-2 px-2 py-1 text-[11px]'}>
+            <span role="status" className={pickWarning ? 'text-amber-800' : 'text-swiss-cobalt'}>
+              {pickWarning || (draggingCp ? draggingCp.id + (draggingCp.axis === 'free' ? ' · 自由拖动' : ' · 沿 ' + draggingCp.axis.toUpperCase() + ' 轴')
+                : selectedSculptId ? '点纸带加点 · 拖球或箭头' : '点击纸带添加控制点')}
+            </span>
+            <button type="button" className="font-semibold" onClick={() => setSculpting(false)}>完成</button>
+          </div>}
+          {unitSingle && !unitTools.pickSurface && !sculpting && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
+            {unitTools.ports.length >= 8 ? '已选满 8 个连接位'
+              : unitInfo.connectorKind === 'face' ? '点击蓝色面片设置连接面' : '点击蓝色圆点设置连接点'}
+          </span>}
+          {unitConnected && unitInfo.connectLayout === 'snap' && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
+            {unitTools.snapLinkMode === 'twoPoint'
+              ? pendingPort ? `已选 ${pendingPort.unitId}·${pendingPort.portId}，请点同件第 2 点`
+                : `双点铰接：依次点同件两点 · 点蓝轴调角（${unitInfo.unitCount}/48）`
+              : `点橙色端口挂接 · 点蓝环调角（${unitInfo.unitCount}/48）`}
+          </span>}
+          {(isOrigamiSingle || isOrigamiSnap) && assembly && <span className={panel + ' px-2.5 py-1 text-[11px]'}>
+            {isOrigamiSnap ? `点击高亮空端口吸附新模块（${assembly.unitCount}/24）`
+              : `点击 3D ${assembly.connectorKind === 'point' ? '顶点' : '面片'}设置连接${kindLabel}`}
+          </span>}
+          {!hideSurfaceGuides && viewport.showControlPoints && (
+            <div className={panel + ' flex items-center gap-1.5 px-2.5 py-1 text-[11px]'}>
+              <span className="h-2 w-2 rounded-full bg-swiss-cobalt" />
+              <span className="text-swiss-muted">
+                {draggingCp
+                  ? draggingCp.axis === 'free'
+                    ? `拖动 ${draggingCp.id} 中…`
+                    : `沿 ${draggingCp.axis.toUpperCase()} 轴调 ${draggingCp.id} 中…`
+                  : selectedCpId
+                    ? `已选 ${selectedCpId}：拖红 X / 绿 Y / 蓝 Z 轴微调`
+                    : '点蓝球拖动调形'}
+              </span>
+              {hasDeformation && (
+                <button type="button" onClick={onResetControlPoints}
+                  className="ml-1 inline-flex items-center gap-0.5 rounded bg-swiss-subtle px-1.5 py-0.5 text-[10px] font-semibold text-swiss-ink hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">
+                  <RotateCcw size={10} />复原
+                </button>
+              )}
+            </div>
           )}
+        </>}
+        <div role="group" aria-label="相机视角" className={panel + ' flex max-w-full flex-wrap items-center divide-x divide-swiss-line text-[11px]'}>
+          <Axis3D size={15} className="mx-2 text-swiss-muted" />
+          {(['ISO', 'FRONT', 'TOP'] as const).map((name, i) => <button key={name} onClick={() => setPreset((p) => ({ name, seq: p.seq + 1 }))}
+            className="px-2 py-1.5 hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">{['透视', '正视', '俯视'][i]} {name}</button>)}
+          <button type="button" title="适配全景 (F)" onClick={fitView}
+            className="px-2 py-1.5 font-semibold text-swiss-cobalt hover:bg-swiss-cobaltSoft">适配</button>
+          {frontHole && <button type="button" aria-pressed={!!stitchView}
+            onClick={() => setPreset(p => ({name: stitchView ? 'ISO' : 'STITCH', seq: p.seq + 1}))}
+            className="whitespace-nowrap px-2 py-1.5 font-semibold text-swiss-cobalt hover:bg-swiss-cobaltSoft aria-pressed:bg-swiss-cobaltSoft">
+            {stitchView ? '返回全景' : '针脚特写'}
+          </button>}
         </div>
-      )}
-      <div role="group" aria-label="相机视角" className={panel + ' flex items-center divide-x divide-swiss-line text-[11px]'}>
-        <Axis3D size={15} className="mx-2 text-swiss-muted" />
-        {(['ISO', 'FRONT', 'TOP'] as const).map((name, i) => <button key={name} onClick={() => setPreset((p) => ({ name, seq: p.seq + 1 }))}
-          className="px-2 py-1.5 hover:bg-swiss-cobaltSoft hover:text-swiss-cobalt">{['透视', '正视', '俯视'][i]} {name}</button>)}
-        {frontHole && <button type="button" aria-pressed={!!stitchView}
-          onClick={() => setPreset(p => ({name: stitchView ? 'ISO' : 'STITCH', seq: p.seq + 1}))}
-          className="whitespace-nowrap px-2 py-1.5 font-semibold text-swiss-cobalt hover:bg-swiss-cobaltSoft aria-pressed:bg-swiss-cobaltSoft">
-          {stitchView ? '返回全景' : '针脚特写'}
-        </button>}
       </div>
+
+      {/* Right vertical column: Color-coded Top-View & Dimensions per size tier */}
+      {showLegendColumn && (
+        <SizeLegendColumn
+          tiers={moduleTiers!}
+          isSelfLock={isSelfLock}
+          boundingBoxMm={stability.boundingBoxMm}
+          activeTier={pinnedTier}
+          onHoverTier={setHoveredTier}
+          onToggleTier={(t) => setPinnedTier((cur) => (cur === t ? null : t))}
+          onClose={() => onChangeViewport({ showPartLabels: false })}
+        />
+      )}
     </div>
 
-    {/* Right vertical column: Color-coded Top-View & Dimensions per size tier */}
-    {showLegendColumn && (
-      <SizeLegendColumn
-        tiers={moduleTiers!}
-        isSelfLock={isSelfLock}
-        boundingBoxMm={stability.boundingBoxMm}
-        activeTier={pinnedTier}
-        onHoverTier={setHoveredTier}
-        onToggleTier={(t) => setPinnedTier((cur) => (cur === t ? null : t))}
-        onClose={() => onChangeViewport({ showPartLabels: false })}
-      />
-    )}
-
-    <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col items-start gap-2">
+    <div ref={bottomBar} className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col items-start gap-2">
+      {!isPreviewMode && joint && <div role="group" aria-label="选中铰链"
+        className={panel + ' pointer-events-auto flex max-w-full flex-wrap items-center gap-2 px-2.5 py-1.5 text-[11px] shadow-sm'}>
+        <strong className="text-swiss-cobalt">{joint.id}</strong>
+        <label className="flex items-center gap-2">铰链角度
+          <input type="range" aria-label="铰链角度" className="swiss-slider !w-28" min={-180} max={180}
+            value={jointAngle} onChange={e => editJoint(e.currentTarget.valueAsNumber, !!joint.flip)}/>
+          <span className="w-9 text-right font-mono">{jointAngle}°</span>
+        </label>
+        <button aria-pressed={!!joint.flip} className="rounded px-1 py-1 aria-pressed:bg-swiss-cobaltSoft"
+          onClick={() => editJoint(jointAngle, !joint.flip)}>翻转方向</button>
+        <button className="py-1 text-red-700" onClick={removeJoint} title="删除该件及其子件">
+          删除{kerfJoint && '（含 ' + kerfTools.countDescendants(joint.id) + ' 个子件）'}
+        </button>
+        <button aria-label="取消选中铰链" className="p-1" onClick={() => kerfJoint ? kerfTools.select(null) : unitTools.select('')}><X size={14}/></button>
+      </div>}
       {(expanded || step) && <div className={panel + ' pointer-events-auto w-full max-w-sm self-center p-3 text-xs'}>
         <label className="flex items-center gap-3"><span className="min-w-20 font-mono">Step {step?.step ?? 0} / {assemblySteps.length}</span>
           <input aria-label="装配步骤" className="swiss-slider" type="range" min={0} max={assemblySteps.length}
@@ -1334,8 +1485,13 @@ export function Viewport3D({
               <input type="range" className="swiss-slider !w-24" aria-label={unitConnected ? '转动' : '单元尺寸'}
                 min={unitConnected ? -unitMotionLimit : 25} max={unitConnected ? unitMotionLimit : 220} step={unitConnected ? 1 : 5}
                 value={unitConnected ? unitInfo.pivotMotionDeg : state.unitModel.targetSizeMm}
-                onChange={e => unitConnected ? unitTools.update({ pivotMotionDeg: e.currentTarget.valueAsNumber })
-                  : onPatchState({unitModel:{targetSizeMm:e.currentTarget.valueAsNumber}})}/>
+                onPointerDown={() => { if (unitConnected && unitPlaying) unitTools.setPlaying(false); }}
+                onChange={e => {
+                  const value = e.currentTarget.valueAsNumber;
+                  if (!unitConnected) return onPatchState({ unitModel: { targetSizeMm: value } });
+                  unitTools.setPlaying(false);
+                  unitTools.update({ pivotMotionDeg: value });
+                }}/>
               <span className="min-w-10 text-right font-mono tabular-nums text-swiss-cobalt">
                 {unitConnected ? unitInfo.pivotMotionDeg + '°' : state.unitModel.targetSizeMm + ' mm'}
               </span>
@@ -1345,7 +1501,7 @@ export function Viewport3D({
               {unitPlaying ? '⏸ 暂停' : '▶ 演示'}
             </button>}
           </>}
-          {!isUnitModel && <label className="flex shrink-0 items-center gap-1.5">
+          {!isUnitModel && !ribbon && <label className="flex shrink-0 items-center gap-1.5">
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
               <Ruler size={12} className="shrink-0 text-swiss-cobalt" />
               {isPullCut ? '拉展' : isOrigami ? '折叠' : isKerfBend ? '弯曲' : '整体大小'}
@@ -1374,13 +1530,17 @@ export function Viewport3D({
             <label className="flex shrink-0 items-center gap-1.5 border-l border-swiss-line pl-2 font-semibold">
               转动
               <input type="range" className="swiss-slider !w-20" aria-label="转动" min={-65} max={65}
-                value={kerf.pivotMotionDeg} onChange={e=>kerfTools.update({pivotMotionDeg:e.currentTarget.valueAsNumber})}/>
+                value={kerf.pivotMotionDeg} onPointerDown={() => kerfTools.setPlaying(false)}
+                onChange={e => {
+                  kerfTools.setPlaying(false);
+                  kerfTools.update({ pivotMotionDeg: e.currentTarget.valueAsNumber });
+                }}/>
               <span className="w-7 text-right font-mono text-swiss-cobalt">{kerf.pivotMotionDeg}°</span>
             </label>
             <button className="rounded bg-swiss-cobalt px-2 py-1 font-semibold text-white" aria-pressed={playing}
               onClick={()=>kerfTools.setPlaying(!playing)}>{playing?'⏸ 暂停':'▶ 演示'}</button>
           </>}
-          {(isSelfLock || isOrigami || isKerfBend || isPullCut) && (
+          {(ribbon || isSelfLock || isOrigami || isKerfBend || isPullCut) && (
             <label className="flex shrink-0 items-center gap-1.5 border-l border-swiss-line pl-2">
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-swiss-ink">
                 <Layers size={12} className="shrink-0 text-swiss-cobalt" />

@@ -1,3 +1,4 @@
+import { buildZipBlob } from './exporters/zip';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyDesignPatch,
@@ -13,7 +14,7 @@ import { LeftControlRack } from './components/LeftControlRack';
 import { RightAgentDeck } from './components/RightAgentDeck';
 import { TopInstrumentBar } from './components/TopInstrumentBar';
 import { Viewport3D } from './components/Viewport3D';
-import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, PULLCUT_RIM_EXAMPLE, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
+import { createDefaultControlPoints, DEFAULT_DESIGN_STATE, RIBBON_ARCH_ROSETTE_EXAMPLE, RIBBON_ARCH_TUNNEL_EXAMPLE, ribbonArchName, PULLCUT_RIM_EXAMPLE, pullCutName, KERF_PATTERN_PRESETS, ORIGAMI_PATTERN_PRESETS, ORIGAMI_SURFACE_NAMES, MATERIAL_PRESETS, SURFACE_PRESETS } from './data/presets';
 import { runDesignPipeline } from './engine/pipeline';
 import { exportLayoutToDXF } from './exporters/dxf';
 import { exportLayoutToSVG } from './exporters/svg';
@@ -96,16 +97,39 @@ const WELCOME_MESSAGE: AgentMessage = {
   ],
 };
 
+// Only repeated numeric controls and edits within existing arrays can merge.
+function editGroup(patch: DeepPartial<DesignState>, current: DesignState): string {
+  const fields = Object.entries(patch);
+  if (fields.length !== 1) return '';
+  const [section, values] = fields[0];
+  if (!values || typeof values !== 'object') return '';
+  const keys = Object.entries(values);
+  const base = current[section as keyof DesignState];
+  for (const [key, value] of keys) {
+    if (typeof value === 'number') continue;
+    const before: unknown = Reflect.get(Object(base), key);
+    if (!Array.isArray(value) || !Array.isArray(before) || value.length !== before.length) return '';
+  }
+  return section + '.' + Object.keys(values).join('.');
+}
+
 export default function App() {
   const initialUrl = useMemo(() => parseInitialStudioUrl(), []);
+  const example = !initialUrl.phase && typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('example');
+  const ribbonExample = example === 'ribbonArch' ? RIBBON_ARCH_TUNNEL_EXAMPLE :
+    example === 'ribbonRosette' ? RIBBON_ARCH_ROSETTE_EXAMPLE : null;
   const startWithPullCut = !initialUrl.phase && (import.meta.env.VITE_STUDIO_EXAMPLE === 'rimPair' ||
     (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('example') === 'rimPair'));
   const [activePhase, setActivePhase] = useState<StudioPhase>(() => initialUrl.phase ?? 'phase1');
-  const [importRequest, setImportRequest] = useState<File[] | null>(() =>
-    !startWithPullCut && typeof window !== 'undefined' && window.location.protocol === 'file:' ? [] : null);
+  const [importRequest, setImportRequest] = useState<File[] | null>(null);
+  const [rightDeckOpen, setRightDeckOpen] = useState(() => window.innerWidth >= 1280);
+  const [feedback, setFeedback] = useState<{ text: string } | null>(null);
+  const confirmation = useRef<HTMLDialogElement>(null);
+  const pendingExport = useRef<(() => void) | null>(null);
   const [importedModel, setImportedModel] = useState<ImportedModel | null>(null);
   useEffect(() => () => disposeXRAsset(importedModel?.asset ?? null), [importedModel]);
-  const [parameters, setDesignState] = useState<DesignState>(() => {
+  const [initialDesign] = useState<DesignState>(() => {
+    if (ribbonExample) return structuredClone(ribbonExample);
     if (startWithPullCut) return structuredClone(PULLCUT_RIM_EXAMPLE);
     const base: DesignState = {
       ...DEFAULT_DESIGN_STATE,
@@ -116,6 +140,16 @@ export default function App() {
     };
     return initialUrl.statePatch ? applyDesignPatch(base, initialUrl.statePatch) : base;
   });
+  const [history, setHistory] = useState({
+    present: initialDesign, past: [] as DesignState[], future: [] as DesignState[],
+    group: '', time: 0, sourceVersion: 0,
+  });
+  const parameters = history.present;
+  const designRevisionRef = useRef(0);
+  const activeAiReqIdRef = useRef(0);
+  const phaseRef = useRef(activePhase);
+  const [draft, setDraft] = useState('');
+  const [tab, setTab] = useState<'chat' | 'snapshots'>('chat');
   const [origamiSnapOptions, setOrigamiSnapOptions] = useState({ rollDeg: 0, tiltDeg: 0 });
   const [viewport, setViewport] = useState<ViewportOptions>({
     showBaseSurface: true,
@@ -136,20 +170,47 @@ export default function App() {
   } : WELCOME_MESSAGE]);
   const [isThinking, setIsThinking] = useState(false);
 
+  const [selectedCpId, setSelectedCpId] = useState<string | null>(null);
+  useEffect(() => setSelectedCpId(null), [parameters.surface.type, parameters.module, activePhase]);
+  const shortcuts = useRef<HTMLDialogElement>(null);
   const [blueprintOpen, setBlueprintOpen] = useState(false);
   const [deepSeekModalOpen, setDeepSeekModalOpen] = useState(false);
   const [isExportingGLB, setIsExportingGLB] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; undoable?: boolean } | null>(null);
 
-  const showToast = useCallback((text: string) => {
-    setToast(text);
+  const showToast = useCallback((text: string, undoable = false) => {
+    setToast({ text, undoable });
   }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const id = window.setTimeout(() => setToast(null), 2600);
+    const id = window.setTimeout(() => setToast(null), toast.undoable ? 4500 : 2600);
     return () => window.clearTimeout(id);
   }, [toast]);
+
+  // Keep history transitions pure even when React batches several edits.
+  const commitDesign = useCallback((edit: DesignState | ((prev: DesignState) => DesignState), group = '') => {
+    designRevisionRef.current++;
+    setToast(t => t?.undoable ? null : t);
+    const time = performance.now();
+    setHistory(h => {
+      const present = typeof edit === 'function' ? edit(h.present) : edit;
+      const merge = group && group === h.group && time - h.time <= 450;
+      return {
+        present, group, time, future: [],
+        past: merge ? h.past : [...h.past.slice(-49), h.present],
+        sourceVersion: h.sourceVersion + (typeof edit === 'function' ? 0 : 1),
+      };
+    });
+  }, []);
+
+  // Playback frames are previews, not individual user edits.
+  const animateDesign = useCallback((edit: (prev: DesignState) => DesignState) => {
+    setHistory(h => {
+      const present = edit(h.present);
+      return present === h.present ? h : { ...h, present };
+    });
+  }, []);
 
   // Run full parametric + fabrication + stability pipeline
   const prevOutputRef = useRef<PipelineOutput | null>(null);
@@ -179,11 +240,12 @@ export default function App() {
   const lastRoomState = useRef<XRLiveRoomModelState | null>(null);
   const remoteDesignRef = useRef<DesignState | null>(null);
   const onSyncDesignStateFromLive = useCallback((state: DesignState) => {
+    if (!state.ribbonArch) state = { ...state, ribbonArch: { ...DEFAULT_DESIGN_STATE.ribbonArch } };
     const next = state.pullCut?.connectionPorts && state.pullCut.snappedUnits && state.pullCut.rimLacing !== undefined && state.pullCut.showRimThread !== undefined
       ? state : { ...state, pullCut: { ...DEFAULT_DESIGN_STATE.pullCut, ...state.pullCut } };
     remoteDesignRef.current = next;
-    setDesignState(next);
-  }, []);
+    commitDesign(next);
+  }, [commitDesign]);
   const hasBridge = !!bridgeStatus?.bridgeAvailable;
   useEffect(() => {
     if (!hasBridge || role !== 'host') return;
@@ -259,7 +321,7 @@ export default function App() {
   }, [output.assemblySteps.length]);
 
   const animateKerf = useCallback((pivotMotionDeg:number) => {
-    setDesignState(prev => prev.module === 'kerfBend' && prev.kerfBend.assemblyMode === 'hinge'
+    animateDesign(prev => prev.module === 'kerfBend' && prev.kerfBend.assemblyMode === 'hinge'
       && prev.kerfBend.pivotMotionDeg !== pivotMotionDeg ? {...prev,kerfBend:{...prev.kerfBend,pivotMotionDeg}} : prev);
   },[]);
   const kerfTools = useKerfTools(designState.kerfBend,output.kerfAssembly,
@@ -270,7 +332,7 @@ export default function App() {
   },[activePhase,output.kerfAssembly?.mode,blueprintOpen,setPlaying]);
 
   const animateUnitModel = useCallback((pivotMotionDeg: number) => {
-    setDesignState(prev => {
+    animateDesign(prev => {
       const key = prev.module;
       if (key !== 'unitModel' && key !== 'pullCut') return prev;
       const cfg = prev[key];
@@ -294,18 +356,64 @@ export default function App() {
     }
   }, [activePhase, blueprintOpen, setUnitPlaying, setPullPlaying]);
 
-  const handlePatchState = useCallback((patch: DeepPartial<DesignState>) => {
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+  const travel = useCallback((redo: boolean) => {
+    if (phaseRef.current !== 'phase1' || !(redo ? canRedo : canUndo)) return;
+    setPlaying(false);
+    setUnitPlaying(false);
+    setPullPlaying(false);
+    setToast(null);
+    designRevisionRef.current++;
+    setHistory(h => {
+      const from = redo ? h.future : h.past;
+      if (!from.length) return h;
+      return {
+        ...h, group: '', sourceVersion: h.sourceVersion + 1,
+        present: from[from.length - 1],
+        past: redo ? [...h.past.slice(-49), h.present] : h.past.slice(0, -1),
+        future: redo ? h.future.slice(0, -1) : [...h.future, h.present],
+      };
+    });
+  }, [canUndo, canRedo, setPlaying, setUnitPlaying, setPullPlaying]);
+
+  useEffect(() => {
+    if (activePhase !== 'phase1' || blueprintOpen || deepSeekModalOpen || importRequest) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing || e.altKey) return;
+      const target = document.activeElement;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (!e.ctrlKey && !e.metaKey) {
+        if (!importedModel && e.key === '?' && !e.repeat) {
+          e.preventDefault();
+          shortcuts.current?.showModal();
+        }
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key !== 'z' && !(e.ctrlKey && !e.shiftKey && key === 'y')) return;
+      e.preventDefault();
+      travel(key === 'y' || e.shiftKey);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activePhase, blueprintOpen, deepSeekModalOpen, importRequest, importedModel, travel]);
+
+  const handlePatchState = useCallback((patch: DeepPartial<DesignState>, discrete = false) => {
     if (patch.kerfBend?.pivotMotionDeg !== undefined || patch.kerfBend?.assemblyMode || patch.module) setPlaying(false);
     if (patch.unitModel?.pivotMotionDeg !== undefined || patch.unitModel?.assemblyMode || patch.module) setUnitPlaying(false);
     if (patch.pullCut?.pivotMotionDeg !== undefined || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout || patch.module) setPullPlaying(false);
     if (patch.surface?.type || patch.kerfBend?.assemblyMode || patch.kerfBend?.hingeLayout ||
         patch.module === 'origami' || (patch.origami?.assemblyMode && patch.origami.assemblyMode !== parameters.origami.assemblyMode) ||
         (patch.origami?.hingeMode && patch.origami.hingeMode !== parameters.origami.hingeMode) ||
+        patch.module === 'ribbonArch' || patch.ribbonArch?.pattern || patch.ribbonArch?.layerCount ||
         patch.module === 'pullCut' || patch.pullCut?.assemblyMode || patch.pullCut?.connectLayout ||
         patch.module === 'unitModel' || patch.unitModel?.assemblyMode || patch.unitModel?.connectLayout) {
       setViewport(v=>({...v,assemblyStep:0,explodedFactor:0}));
     }
-    setDesignState((prev) => {
+    const group = discrete ? '' : editGroup(patch, parameters);
+    commitDesign((prev) => {
       const next = applyDesignPatch(prev, patch);
       if (next.module === 'unitModel') return next;
       if (
@@ -318,7 +426,7 @@ export default function App() {
           patch.origami?.pattern !== undefined ||
           patch.origami?.sourceMode !== undefined ||
           (patch.origami && 'customPattern' in patch.origami) ||
-          patch.kerfBend !== undefined ||
+          patch.ribbonArch?.pattern !== undefined || patch.kerfBend !== undefined ||
           patch.pullCut?.pattern !== undefined || patch.pullCut?.sourceMode !== undefined ||
           patch.pullCut?.customPattern !== undefined || patch.pullCut?.assemblyMode !== undefined ||
           patch.material?.id !== undefined ||
@@ -347,6 +455,7 @@ export default function App() {
           if (next.origami.assemblyMode === 'snap') return { ...next, title: `${name} · ${1 + (next.origami.snappedUnits?.length ?? 0)} 模块` };
           return { ...next, title: name };
         }
+        if (next.module === 'ribbonArch') return { ...next, title: matName+' · '+ribbonArchName(next.ribbonArch) };
         if (next.module === 'pullCut') return { ...next, title: matName+' · '+pullCutName(next.pullCut) };
         if (next.module === 'kerfBend') {
           const k = next.kerfBend;
@@ -367,8 +476,8 @@ export default function App() {
         };
       }
       return next;
-    });
-  }, [parameters.origami.hingeMode, parameters.origami.assemblyMode]);
+    }, group);
+  }, [parameters, commitDesign, setPlaying, setUnitPlaying, setPullPlaying]);
 
   const handleChangeMaterial = useCallback((id: MaterialId) => {
     handlePatchState({ material: { id } });
@@ -376,7 +485,7 @@ export default function App() {
 
   const handleUpdateControlPoint = useCallback((id: string, offset: { dx: number; dy: number; dz: number }) => {
     const clamp = (v: number) => Math.max(-0.35, Math.min(0.35, Number.isFinite(v) ? v : 0));
-    setDesignState((prev) => ({
+    commitDesign((prev) => ({
       ...prev,
       surface: {
         ...prev.surface,
@@ -384,11 +493,11 @@ export default function App() {
           cp.id === id ? { ...cp, dx: clamp(offset.dx), dy: clamp(offset.dy), dz: clamp(offset.dz) } : cp,
         ),
       },
-    }));
-  }, []);
+    }), `surface.point.${id}`);
+  }, [commitDesign]);
 
   const handleResetControlPoints = useCallback(() => {
-    setDesignState((prev) => ({
+    commitDesign((prev) => ({
       ...prev,
       surface: {
         ...prev.surface,
@@ -403,9 +512,9 @@ export default function App() {
       setPlaying(false);
       setUnitPlaying(false);
       setPullPlaying(false);
-      setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(recipe))));
+      commitDesign(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(recipe))));
       setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
-      showToast(`已载入案例：${recipe.title}`);
+      showToast(`已载入案例：${recipe.title}`, true);
     },
     [showToast],
   );
@@ -434,11 +543,23 @@ export default function App() {
     [showToast],
   );
 
+  const handleCancelAI = () => {
+    activeAiReqIdRef.current++;
+    setIsThinking(false);
+  };
+
+  const applyAI = useCallback((patch: DeepPartial<DesignState>) => {
+    handlePatchState(patch, true);
+    showToast('已应用 AI 修改', true);
+  }, [handlePatchState, showToast]);
+
   const handleSendMessage = useCallback(
     async (prompt: string) => {
       const trimmed = prompt.trim();
       if (!trimmed || isThinking) return;
 
+      const reqId = ++activeAiReqIdRef.current;
+      const sentRev = designRevisionRef.current;
       const userMsg: AgentMessage = {
         id: `u-${Date.now()}`,
         role: 'user',
@@ -456,8 +577,11 @@ export default function App() {
           [...messages, userMsg],
           deepseekSettings,
         );
+        if (reqId !== activeAiReqIdRef.current) return;
+        let deferredPatch: AgentMessage['deferredPatch'];
         if (res.patch && Object.keys(res.patch).length > 0) {
-          handlePatchState(res.patch);
+          if (sentRev === designRevisionRef.current && phaseRef.current === 'phase1') applyAI(res.patch);
+          else deferredPatch = res.patch;
         }
         const assistantMsg: AgentMessage = {
           id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -465,33 +589,37 @@ export default function App() {
           content: res.reply,
           timestamp: Date.now(),
           craftAdvice: res.craftAdvice,
+          retryPrompt: isDeepSeekConfigured(deepseekSettings) && res.engineSource === 'local' ? trimmed : undefined,
+          deferredPatch,
           appliedSummary: res.appliedSummary,
           variants: res.variants,
           engineSource: res.engineSource,
         };
         setMessages((prev) => [...prev, assistantMsg]);
       } catch {
+        if (reqId !== activeAiReqIdRef.current) return;
         setMessages((prev) => [
           ...prev,
           {
             id: `e-${Date.now()}`,
             role: 'assistant',
+            retryPrompt: trimmed,
             content: '对话请求出现异常，请检查网络或 DeepSeek 配置后重试。',
             timestamp: Date.now(),
             engineSource: 'local',
           },
         ]);
       } finally {
-        setIsThinking(false);
+        if (reqId === activeAiReqIdRef.current) setIsThinking(false);
       }
     },
-    [deepseekSettings, designState, handlePatchState, isThinking, messages, output.stability],
+    [deepseekSettings, designState, applyAI, isThinking, messages, output.stability],
   );
 
   const handleApplyVariant = useCallback(
     (variant: DesignVariantProposal) => {
-      handlePatchState(variant.patch);
-      showToast(`已应用方案：${variant.name}`);
+      handlePatchState(variant.patch, true);
+      showToast(`已应用方案：${variant.name}`, true);
     },
     [handlePatchState, showToast],
   );
@@ -526,9 +654,9 @@ export default function App() {
       if (saved.pullCut?.connectLayout === 'rimPair' && saved.pullCut.rimLacing === undefined) {
         saved.pullCut.rimLacing = false;
       }
-      setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, saved));
+      commitDesign(applyDesignPatch(DEFAULT_DESIGN_STATE, saved));
       setViewport((v) => ({ ...v, assemblyStep: 0, explodedFactor: 0 }));
-      showToast(`已恢复快照：${snapshot.name}`);
+      showToast(`已恢复快照：${snapshot.name}`, true);
     },
     [showToast],
   );
@@ -545,37 +673,66 @@ export default function App() {
     });
   }, []);
 
-  const handleExportDXF = useCallback(
-    (sheetIndex = 0) => {
-      const dxf = exportLayoutToDXF(output.nestedLayout, sheetIndex);
-      const name = `${safeSlug(designState.title)}_sheet${sheetIndex + 1}.dxf`;
-      triggerDownload(dxf, name, 'application/dxf');
-      showToast(`已导出 1:1 毫米级 DXF：${name}`);
-    },
-    [designState.title, output.nestedLayout, showToast],
-  );
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
 
-  const handleExportSVG = useCallback(
-    (sheetIndex = 0) => {
-      const svg = exportLayoutToSVG(output.nestedLayout, sheetIndex);
-      const name = `${safeSlug(designState.title)}_sheet${sheetIndex + 1}.svg`;
-      triggerDownload(svg, name, 'image/svg+xml;charset=utf-8');
-      showToast(`已导出 1:1 毫米级 SVG：${name}`);
-    },
-    [designState.title, output.nestedLayout, showToast],
-  );
+  function exportDrawing(ext: 'dxf' | 'svg' | 'ai', target: number | 'all') {
+    const layout = output.nestedLayout;
+    const { sheetCount, overflowParts, bedWidth, bedHeight } = layout;
+    const notify = (text: string) => {
+      if (blueprintOpen && document.getElementById('blueprint-heading')) setFeedback({ text });
+      else showToast(text);
+    };
+    if (!sheetCount) return notify('暂无可导出的排版图纸');
 
-  const handleExportAI = useCallback(async (sheetIndex = 0) => {
-    try {
-      const { exportLayoutToAI } = await import('./exporters/ai');
-      const name = `${safeSlug(designState.title)}_sheet${sheetIndex + 1}.ai`;
-      triggerDownload(exportLayoutToAI(output.nestedLayout, sheetIndex), name, 'application/postscript');
-      showToast(`已导出 Illustrator 图纸（${name}）`);
-    } catch (err) {
-      console.error(err);
-      showToast('Illustrator 图纸导出失败，请重试。');
+    async function download() {
+      try {
+        const slug = safeSlug(designState.title);
+        const render = ext === 'dxf' ? exportLayoutToDXF : ext === 'svg' ? exportLayoutToSVG
+          : (await import('./exporters/ai')).exportLayoutToAI;
+        const fileName = (i: number) => `${slug}_sheet${i + 1}.${ext}`;
+        if (target === 'all' && sheetCount > 1) {
+          const entries = Array.from({ length: sheetCount }, (_, i) => ({
+            name: fileName(i), data: render(layout, i),
+          }));
+          const manifest = [
+            designState.title, `共 ${sheetCount} 板 · 1:1 · ${bedWidth} × ${bedHeight} mm`,
+            `未排入 ${overflowParts.length} 件 ${overflowParts.join('、')}`,
+            ...entries.map(entry => entry.name),
+          ].join('\r\n');
+          entries.push({ name: 'manifest.txt', data: manifest });
+          const name = `${slug}_all_${sheetCount}sheets_${ext}.zip`;
+          triggerDownload(buildZipBlob(entries), name);
+          notify(`已导出 ${name}`);
+        } else {
+          const i = target === 'all' ? 0 : target;
+          const mime = { dxf: 'application/dxf', svg: 'image/svg+xml;charset=utf-8', ai: 'application/postscript' };
+          triggerDownload(render(layout, i), fileName(i), mime[ext]);
+          notify(`已导出 1:1 毫米图纸 ${fileName(i)}`);
+        }
+      } catch (error) {
+        console.error(error);
+        notify('图纸导出失败，请重试。');
+      }
     }
-  }, [designState.title, output.nestedLayout, showToast]);
+
+    if (overflowParts.length) {
+      pendingExport.current = download;
+      confirmation.current?.showModal();
+    } else void download();
+  }
+
+  const drawingExports = {
+    onExportDXF: (i = 0) => exportDrawing('dxf', i),
+    onExportSVG: (i = 0) => exportDrawing('svg', i),
+    onExportAI: (i = 0) => exportDrawing('ai', i),
+    exportAllDXF: () => exportDrawing('dxf', 'all'),
+    exportAllSVG: () => exportDrawing('svg', 'all'),
+    exportAllAI: () => exportDrawing('ai', 'all'),
+  };
 
   const handleExportGLB = useCallback(async () => {
     if (isExportingGLB) return;
@@ -608,7 +765,12 @@ export default function App() {
 
   const handleChangePhase = useCallback(
     (phase: StudioPhase) => {
-      if (phase === 'phase1') setImportedModel(null);
+      if (phase !== phaseRef.current) designRevisionRef.current++;
+      phaseRef.current = phase;
+      if (phase === 'phase1') {
+        setImportedModel(null);
+        setImportRequest(null);
+      }
       setActivePhase(phase);
       if (phase === 'phase2') {
         showToast('已切换至 Phase 2 · 象山 XR 虚实辅助搭建');
@@ -623,18 +785,26 @@ export default function App() {
       onDrop={e => {
         if (e.defaultPrevented || !e.dataTransfer.files.length) return;
         e.preventDefault();
-        setImportRequest(Array.from(e.dataTransfer.files));
+        const files = Array.from(e.dataTransfer.files);
+        if (files.some(file => /\.(glb|gltf|obj|stl|step|stp|iges|igs|3mf)$/i.test(file.name))) {
+          setImportRequest(files);
+        } else if (activePhase === 'phase1' && files.some(file => /\.(svg|dxf|pdf)$/i.test(file.name))) {
+          showToast('请在左侧选择折纸、切缝或拉花工艺，使用矢量图纸导入区。');
+        } else showToast('请拖入支持的三维模型文件');
       }}>
       {importRequest && <ModelImportDialog initialFiles={importRequest} syncing={hasBridge && autoSync && role === 'host'}
         onClose={() => setImportRequest(null)}
         onImport={(model, summary) => {
           setImportedModel(model);
-          setActivePhase('phase2');
+          handleChangePhase('phase2');
           setImportRequest(null);
           showToast(summary);
         }} />}
       <TopInstrumentBar
+        onOpenShortcuts={() => shortcuts.current?.showModal()}
         activePhase={activePhase}
+        canUndo={canUndo} canRedo={canRedo}
+        onUndo={() => travel(false)} onRedo={() => travel(true)}
         importedTitle={importedModel?.asset.title}
         onImportModel={() => setImportRequest([])}
         onChangePhase={handleChangePhase}
@@ -644,17 +814,15 @@ export default function App() {
         onSelectRecipe={handleSelectRecipe}
         onOpenDeepSeekSettings={() => setDeepSeekModalOpen(true)}
         onOpenBlueprint={() => setBlueprintOpen(true)}
-        onExportDXF={() => handleExportDXF(0)}
-        onExportSVG={() => handleExportSVG(0)}
-        onExportAI={() => handleExportAI(0)}
+        {...drawingExports}
         onExportGLB={handleExportGLB}
         onExportXRJson={handleExportXRJson}
         isExportingGLB={isExportingGLB}
       />
 
       {activePhase === 'phase1' ? (
-        <main className="flex min-h-0 flex-1 overflow-hidden">
-          <LeftControlRack
+        <main className="relative flex min-h-0 flex-1 overflow-hidden">
+          <LeftControlRack selectedCpId={selectedCpId} onSelectCp={setSelectedCpId} sourceVersion={history.sourceVersion}
             unitTools={unitTools}
             kerfTools={kerfTools}
             origamiSnapOptions={origamiSnapOptions}
@@ -670,7 +838,7 @@ export default function App() {
           />
 
           <section className="relative flex min-w-0 flex-1 overflow-hidden bg-[#F7F7F5]">
-            <Viewport3D
+            <Viewport3D selectedCpId={selectedCpId} onSelectCp={setSelectedCpId}
               unitTools={unitTools}
               kerfTools={kerfTools}
               origamiSnapOptions={origamiSnapOptions}
@@ -685,11 +853,21 @@ export default function App() {
             />
           </section>
 
-          <RightAgentDeck
+          {!rightDeckOpen && <button className="absolute right-2 top-1/2 z-30 rounded border border-swiss-line bg-white px-3 py-2 text-xs shadow hover:text-swiss-cobalt"
+            onClick={() => setRightDeckOpen(true)}>展开 AI 助手</button>}
+          {rightDeckOpen && <RightAgentDeck
+            onCollapse={() => setRightDeckOpen(false)}
             state={designState}
             output={output}
             messages={messages}
             isThinking={isThinking}
+            draft={draft} setDraft={setDraft} tab={tab} setTab={setTab}
+            onCancelAI={handleCancelAI}
+            onApplyDeferred={message => {
+              if (!message.deferredPatch) return;
+              applyAI(message.deferredPatch);
+              setMessages(list => list.map(m => m.id === message.id ? { ...m, deferredPatch: undefined } : m));
+            }}
             deepseekSettings={deepseekSettings}
             snapshots={snapshots}
             onSendMessage={handleSendMessage}
@@ -698,7 +876,7 @@ export default function App() {
             onRestoreSnapshot={handleRestoreSnapshot}
             onDeleteSnapshot={handleDeleteSnapshot}
             onOpenDeepSeekSettings={() => setDeepSeekModalOpen(true)}
-          />
+          />}
         </main>
       ) : (
         <main className="flex min-h-0 flex-1 overflow-hidden">
@@ -724,24 +902,63 @@ export default function App() {
             onResetControlPoints={handleResetControlPoints}
             onChangeMaterial={handleChangeMaterial}
             onSyncImportedDesignState={(imported) => {
-              setDesignState(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(imported))));
-              setActivePhase('phase1');
+              commitDesign(applyDesignPatch(DEFAULT_DESIGN_STATE, JSON.parse(JSON.stringify(imported))));
+              handleChangePhase('phase1');
             }}
             onNotify={showToast}
           />
         </main>
       )}
 
+      <dialog ref={shortcuts} aria-labelledby="shortcuts-heading"
+        className="m-auto w-[min(24rem,92vw)] rounded-lg bg-swiss-paper p-0 text-swiss-ink shadow-xl backdrop:bg-black/35"
+        onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+        <div className="space-y-4 p-5">
+          <div className="flex items-center justify-between">
+            <h2 id="shortcuts-heading" className="font-bold">Phase 1 · 快捷键指南</h2>
+            <button type="button" className="text-xs text-swiss-cobalt" onClick={() => shortcuts.current?.close()}>关闭</button>
+          </div>
+          {Object.entries({
+            '编辑与文件': [['⌘/Ctrl + Z', '撤销'], ['⌘/Ctrl + ⇧ + Z', '重做'], ['Ctrl + Y', '重做'], ['?', '快捷键指南']],
+            '3D 视口': [['1 / 2 / 3', '透视 / 正视 / 俯视'], ['F', '适配全景'], ['Space', '播放 / 暂停演示'],
+              ['Esc', '逐级取消拖动 / 拾取 / 选中'], ['Delete / Backspace', '删除当前选中件']],
+            '激光图纸弹窗': [['← / →', '切换板材'], ['+ / -', '缩放'], ['0', '视图适配']],
+          }).map(([group, rows]) => <section key={group} className="space-y-1.5 text-xs">
+            <h3 className="border-b border-swiss-line pb-1 font-semibold text-swiss-cobalt">{group}</h3>
+            {rows.map(([key, description]) => <div key={key} className="flex items-center justify-between gap-2">
+              <span>{description}</span><kbd className="rounded border border-swiss-line bg-white px-1.5 py-0.5">{key}</kbd>
+            </div>)}
+          </section>)}
+        </div>
+      </dialog>
       <BlueprintModal
         open={blueprintOpen}
         state={designState}
         output={output}
         onPatchState={handlePatchState}
-        onClose={() => setBlueprintOpen(false)}
-        onExportDXF={handleExportDXF}
-        onExportSVG={handleExportSVG}
-        onExportAI={handleExportAI}
+        feedback={feedback}
+        onClose={() => { setFeedback(null); setBlueprintOpen(false); }}
+        {...drawingExports}
       />
+
+      <dialog ref={confirmation} aria-labelledby="overflow-title" onCancel={() => { pendingExport.current = null; }}
+        className="m-auto max-w-[94vw] rounded-lg bg-white p-5 text-sm shadow-xl backdrop:bg-black/30">
+        <h2 id="overflow-title" className="font-semibold text-amber-800">有 {output.nestedLayout.overflowParts.length} 件超出板幅未排入</h2>
+        <p className="my-3 max-w-sm break-words">未导出的零件编号 {output.nestedLayout.overflowParts.slice(0, 5).join('、')}
+          {output.nestedLayout.overflowParts.length > 5 && '…'}</p>
+        <div className="flex flex-wrap gap-2">
+          <button className="rounded border px-3 py-2" onClick={() => {
+            pendingExport.current = null;
+            confirmation.current?.close();
+            setBlueprintOpen(true);
+          }}>返回蓝图调整尺寸</button>
+          <button className="rounded bg-swiss-cobalt px-3 py-2 text-white" onClick={() => {
+            confirmation.current?.close();
+            pendingExport.current?.();
+            pendingExport.current = null;
+          }}>仍仅导出已排入零件</button>
+        </div>
+      </dialog>
 
       <DeepSeekModal
         open={deepSeekModalOpen}
@@ -752,7 +969,9 @@ export default function App() {
 
       {toast && (
         <div role="status" className={`pointer-events-none fixed ${importedModel ? 'bottom-24 sm:bottom-20' : 'bottom-5'} left-1/2 z-50 w-max max-w-[85vw] -translate-x-1/2 rounded-full border border-[#111111]/15 bg-[#111111] px-4 py-2 text-xs font-medium text-white shadow-lg`}>
-          {toast}
+          {toast.text}
+          {toast.undoable && <button type="button" className="pointer-events-auto ml-3 font-semibold underline"
+            onClick={() => travel(false)}>撤销</button>}
         </div>
       )}
     </div>

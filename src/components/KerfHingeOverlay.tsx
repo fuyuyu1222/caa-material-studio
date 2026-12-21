@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Html } from '@react-three/drei';
+import { useThree } from '@react-three/fiber';
+import { Html, useCursor } from '@react-three/drei';
 import { Quaternion, Vector3 } from 'three';
 import type { KerfHingeAssemblyInfo } from '../types/design';
 import type { KerfTools } from './KerfStage';
@@ -12,6 +13,9 @@ function Marker({position,axis,radius,kind,label,active,action}:{
   label:string; active?:boolean; action?:()=>void;
 }) {
   const [hover,setHover] = useState(false);
+  const canvas = useThree(state => state.gl.domElement);
+  useCursor(hover && !!action, 'pointer', 'auto', canvas);
+  useCursor(hover && !action, 'not-allowed', 'auto', canvas);
   const color = kind==='single' ? '#059669' : kind==='open' ? '#f97316' : '#2546f0';
   const r = radius*(hover || active ? 1.25 : 1);
   return <group position={position} quaternion={new Quaternion().setFromUnitVectors(z,new Vector3(...axis))}>
@@ -24,11 +28,11 @@ function Marker({position,axis,radius,kind,label,active,action}:{
       <sphereGeometry args={[r*(kind==='open' ? .59 : .24),16,10]}/>
       <meshBasicMaterial color={color} transparent depthTest={false} depthWrite={false} toneMapped={false}/>
     </mesh>}
-    <mesh onPointerOver={e=>{e.stopPropagation();setHover(true)}} onPointerOut={()=>setHover(false)}
-      onClick={e=>{e.stopPropagation(); if (e.delta<5) action?.()}}>
+    {kind !== 'single' && <mesh onPointerOver={e=>{e.stopPropagation();setHover(true)}} onPointerOut={()=>setHover(false)}
+      onClick={e=>{e.stopPropagation(); if (e.delta <= 4) action?.()}}>
       <sphereGeometry args={[r*1.4,12,8]}/>
       <meshBasicMaterial transparent opacity={0} depthWrite={false}/>
-    </mesh>
+    </mesh>}
     {(hover || kind==='single') && <Html center style={{pointerEvents:'none'}}>
       <div className="pointer-events-none -translate-y-6 whitespace-nowrap rounded border border-white bg-white/95 px-1.5 py-0.5 text-[10px] font-semibold shadow-sm"
         style={{color}}>{label}</div>

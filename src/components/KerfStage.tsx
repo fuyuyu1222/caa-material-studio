@@ -1,14 +1,37 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { KerfBendConfig, KerfHingeAssemblyInfo, KerfPinAnchor3D } from '../types/design';
 
 export function useKerfTools(config:KerfBendConfig, assembly:KerfHingeAssemblyInfo | undefined,
   update:(patch:Partial<KerfBendConfig>)=>void, animate:(angle:number)=>void) {
   const [playing,setPlaying] = useState(false);
-  const [selectedId,select] = useState('');
+  const [selectedId,select] = useState<string | null>(null);
   const [angle,setAngle] = useState(0);
   const [flip,setFlip] = useState(false);
   const [childPoint,setChildPoint] = useState('');
   const units = config.hingedUnits ?? [];
+  useEffect(() => {
+    if (selectedId && !config.hingedUnits?.some(u => u.id === selectedId)) select(null);
+  }, [config.hingedUnits, selectedId]);
+
+  function subtree(id: string) {
+    const ids = new Set<string>();
+    function visit(parent: string) {
+      if (ids.has(parent)) return;
+      ids.add(parent);
+      for (const unit of units) if (unit.parentId === parent) visit(unit.id);
+    }
+    visit(id);
+    return ids;
+  }
+  function countDescendants(id: string) {
+    return subtree(id).size - 1;
+  }
+  function removeUnit(id: string) {
+    const removed = subtree(id);
+    const remaining = units.filter(u => !removed.has(u.id));
+    update({ hingedUnits: remaining });
+    select(remaining[remaining.length - 1]?.id ?? null);
+  }
   const anchors = assembly?.anchors ?? [];
   const root = anchors.filter(p=>p.unitId==='KB1');
   const child = root.find(p=>p.pointId===childPoint) ?? root[0];
@@ -26,11 +49,12 @@ export function useKerfTools(config:KerfBendConfig, assembly:KerfHingeAssemblyIn
     select(id);
   }
   function stage(hinge:boolean) {
+    if (!hinge) setPlaying(false);
     const n = config.connectionPoints?.length ?? 0;
     const useChain = hinge && n>=2 && n<4 && (config.hingeLayout ?? 'staggeredGrid')==='staggeredGrid';
     update({assemblyMode:hinge?'hinge':'single',...(useChain && {hingeLayout:'chain'})});
   }
-  return {playing,setPlaying,animate,stage,update,selectedId,select,angle,setAngle,flip,setFlip,
+  return {playing,setPlaying,animate,stage,countDescendants,removeUnit,update,selectedId,select,angle,setAngle,flip,setFlip,
     childPoint:child?.pointId,setChildPoint,root,canAttach,attach};
 }
 export type KerfTools = ReturnType<typeof useKerfTools>;

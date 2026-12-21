@@ -7,6 +7,7 @@ import {
   type KerfPhysicsMetrics,
   type Part3DMeshData,
   type Point2D,
+  type RibbonArchMetrics,
   type SelfLockJointFit,
   type StabilityMetrics,
 } from '../types/design';
@@ -57,11 +58,19 @@ function craftWarnings(
   sheetCount: number,
   jointFit?: SelfLockJointFit,
   kerfPhysics?: KerfPhysicsMetrics,
+  ribbon?: RibbonArchMetrics,
   bridgeMm?: number,
 ) {
   const { material, module, interlocking, weaving, selfLock } = state;
   const preset = MATERIAL_PRESETS[material.id];
   const warnings: string[] = [];
+  if (module === 'ribbonArch' && ribbon) {
+    warnings.push(`共 ${ribbon.stripCount} 条片，${ribbon.jointCount} 个层间接点，${ribbon.spliceCount} 处搭接。按 30 mm 弧长估算，最小弯曲半径 ${ribbon.minBendRadiusMm.toFixed(2)} mm，最窄轴向重叠 ${ribbon.overlapWidthMm.toFixed(1)} mm。`);
+    if (Math.min(ribbon.minBendRadiusMm, ribbon.minLocalBendRadiusMm) < preset.minBendRadiusMm || material.thickness > 1.2)
+      warnings.push(`当前板厚 ${material.thickness} mm，材料预设参考弯曲半径 ${preset.minBendRadiusMm} mm。按 5 mm 弧长复核，局部最小半径约 ${ribbon.minLocalBendRadiusMm.toFixed(2)} mm。留意回弹和孔边脆裂，先用同厚边料试弯。可减少波数或增大基准半径。`);
+    if (level !== 'stable') warnings.push('支撑范围偏小。试增大轴向步距、减小偏心平移，或改用平面花环、双脚拱壳。');
+    return warnings;
+  }
   if (module === 'unitModel') {
     warnings.push('先用 3D 打印或 CNC 制作单元样件。二维轮廓仅供定位，重量按等厚壳体估算。');
     warnings.push(state.unitModel.connectorKind === 'face'
@@ -162,6 +171,7 @@ export function evaluateStability(
   state: DesignState,
   jointFit?: SelfLockJointFit,
   kerfPhysics?: KerfPhysicsMetrics,
+  ribbon?: RibbonArchMetrics,
 ): StabilityMetrics {
   const sheets = parts3D.filter(part => part.group !== 'RIVET');
   const bounds = new Box3(), vertex = new Vector3(), moment = new Vector3();
@@ -169,7 +179,7 @@ export function evaluateStability(
   for (const { geometry, centroid } of sheets) {
     // Each panel keeps its own deformed centroid but consumes the flat stock area.
     const stock = geometry.userData.flatAreaMm2;
-    if (state.module === 'pullCut' && geometry.boundingBox && Number.isFinite(stock) && stock > 0) {
+    if ((state.module === 'pullCut' || state.module === 'ribbonArch') && geometry.boundingBox && Number.isFinite(stock) && stock > 0) {
       bounds.union(geometry.boundingBox);
       sheetArea += stock;
       moment.addScaledVector(vertex.fromArray(centroid), stock);
@@ -196,13 +206,14 @@ export function evaluateStability(
   }
   // The thread can extend below a flat sheet. Use the sheet floor for the
   // sheet-only support estimate so the visibility switch cannot remove it.
-  const threshold = state.module === 'pullCut' ? bounds.min.y + .5 : Math.max(8, size.y * 0.05);
+  // Allow 2.5 mm of elastic seating for a flexible ribbon without moving the mesh.
+  const threshold = state.module === 'ribbonArch' ? bounds.min.y + 2.5 : state.module === 'pullCut' ? bounds.min.y + .5 : Math.max(8, size.y * 0.05);
   const contacts: Point2D[] = [];
   for (const { geometry } of sheets) {
     const pos = geometry.getAttribute('position');
     if (!pos) continue;
     // Side walls duplicate the vertices of the two sheet skins.
-    const skinVertices = state.module === 'pullCut' && geometry.userData.sheetTopology?.skinVertices;
+    const skinVertices = (state.module === 'pullCut' || state.module === 'ribbonArch') && geometry.userData.sheetTopology?.skinVertices;
     const count = skinVertices ? 2 * skinVertices : pos.count;
     for (let i = 0; i < count; i++) {
       const y = pos.getY(i);
@@ -228,6 +239,6 @@ export function evaluateStability(
     groundHull2D: hull.map(p => [p.x, p.y]), supportAreaCm2: Math.abs(signedArea(hull)) / 100,
     estimatedWeightGrams: sheetArea * state.material.thickness * MATERIAL_PRESETS[state.material.id].densityKgM3 * 1e-6,
     partCount: sheets.length, isStandingStable: level === 'stable', stabilityLevel: level,
-    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, parts3D.length - sheets.length, sheets.length, jointFit, kerfPhysics, sheets[0]?.geometry.userData.bridgeMm),
+    stabilityMarginMm: margin, verdictZh, craftWarnings: craftWarnings(state, level, parts3D.length - sheets.length, sheets.length, jointFit, kerfPhysics, ribbon, sheets[0]?.geometry.userData.bridgeMm),
   };
 }

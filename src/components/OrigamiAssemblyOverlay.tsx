@@ -5,7 +5,7 @@ import { BufferGeometry, DoubleSide, Float32BufferAttribute, Mesh, Quaternion, V
 import { findNextSnapAttachment } from '../engine/origamiModular';
 import type { OrigamiAssemblyInfo, OrigamiConfig, OrigamiPortAnchor3D } from '../types/design';
 import type { Viewport3DProps } from '../types/ui';
-import { portDefinition, toggleOrigamiPort } from './origamiPorts';
+import { portDefinition, portTargetKey, toggleOrigamiPort } from './origamiPorts';
 
 const emerald = '#10B981';
 const amber = '#F59E0B';
@@ -83,25 +83,30 @@ function JointLinks({ assembly, radius }: { assembly: OrigamiAssemblyInfo; radiu
   </>;
 }
 
-export function OrigamiAssemblyOverlay({ assembly, config, radius, thickness, origamiSnapOptions, onPatchState }: {
+export function OrigamiAssemblyOverlay({ assembly, config, radius, thickness, origamiSnapOptions, onPatchState, onNotice }: {
+  onNotice: (message: string) => void;
   assembly: OrigamiAssemblyInfo; config: OrigamiConfig; radius: number; thickness: number;
 } & Pick<Viewport3DProps, 'onPatchState' | 'origamiSnapOptions'>) {
   const [hovered, setHovered] = useState<string | null>(null);
   const { gl } = useThree();
-  useCursor(!!hovered, 'pointer', 'auto', gl.domElement);
+  const full = assembly.mode === 'snap' && assembly.unitCount >= 24;
+  const blocked = full || hovered?.startsWith('occupied:');
+  useCursor(!!hovered && !blocked, 'pointer', 'auto', gl.domElement);
+  useCursor(!!hovered && !!blocked, 'not-allowed', 'auto', gl.domElement);
   const snap = assembly.mode === 'snap';
   const activePorts = useMemo(() => assembly.ports.filter(p => p.unitId === 'U1'), [assembly.ports]);
-  const selectedByTarget = useMemo(() => new Map(activePorts.map(p => [p.targetIndex, p])), [activePorts]);
+  const selectedByTarget = useMemo(() => new Map(activePorts.map(p => [portTargetKey(p), p])), [activePorts]);
 
   function pick(port: OrigamiPortAnchor3D) {
     if (!snap) {
       onPatchState({ origami: { connectorKind: port.kind, connectionPorts: toggleOrigamiPort(config, activePorts, port) } });
       return;
     }
-    if (port.occupied || assembly.unitCount >= 24) return;
+    if (full) return onNotice('已达 24 个单元上限');
+    if (port.occupied) return onNotice('该端口已被占用');
     const units = config.snappedUnits ?? [];
     const next = findNextSnapAttachment(assembly.ports, activePorts.map(portDefinition), units, port);
-    if (!next) return;
+    if (!next) return onNotice('没有兼容端口，请检查单元连接位');
     setHovered(null);
     onPatchState({ origami: { assemblyMode: 'snap', snappedUnits: [...units, { ...next, ...origamiSnapOptions }] } });
   }
@@ -111,11 +116,14 @@ export function OrigamiAssemblyOverlay({ assembly, config, radius, thickness, or
   return <>
     {snap && <JointLinks assembly={assembly} radius={radius} />}
     {ports.map(port => {
-      const key = port.unitId + ':' + port.kind + ':' + port.targetIndex;
-      if (snap && port.occupied) return <mesh key={key} position={port.position}>
+      const key = port.unitId + ':' + portTargetKey(port);
+      if (snap && port.occupied) return <mesh key={key} position={port.position}
+        onPointerOver={e => { e.stopPropagation(); setHovered('occupied:' + key); }}
+        onPointerOut={() => setHovered(prev => prev === 'occupied:' + key ? null : prev)}
+        onClick={e => { e.stopPropagation(); if (e.delta <= 4) pick(port); }}>
         <sphereGeometry args={[radius * 0.38, 10, 8]} /><meshBasicMaterial color="#64748B" /></mesh>;
-      return <PortTarget key={key} port={port} selected={selectedByTarget.get(port.targetIndex)} snap={snap}
-        radius={radius} thickness={thickness} hovered={hovered === key}
+      return <PortTarget key={key} port={port} selected={selectedByTarget.get(portTargetKey(port))} snap={snap}
+        radius={radius} thickness={thickness} hovered={!full && hovered === key}
         onHover={() => setHovered(key)} onLeave={() => setHovered(previous => previous === key ? null : previous)}
         onPick={() => pick(port)} />;
     })}

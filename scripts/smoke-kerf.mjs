@@ -202,7 +202,7 @@ try {
               assert(rack.includes('切缝方向'));
               assert(rack.includes('弯折角度'));
               assert(rack.includes('弯曲安全提示'));
-              assert(!rack.includes('曲面形状与调形'), 'kerfBend must NOT show surface shape section');
+              assert(!rack.includes('>曲面调形<'), 'kerfBend must NOT show surface shape section');
               assert(!rack.includes('多片拼接'), 'kerfBend must NOT show multi-piece splitting');
               for (const p of presets) assert(rack.includes(p.nameZh), `missing ${p.nameZh} in LeftControlRack`);
             }

@@ -42,9 +42,9 @@ try {
     }
     const html = renderToStaticMarkup(createElement(Rack));
     assert(html.includes('① 单元与连接') && html.includes('② 构成与组合'));
-    assert.equal(html.includes('曲面形状与调形'), info.mode === 'surface');
+    assert.equal(html.includes('>曲面调形<'), info.mode === 'surface');
     assert.equal(html.includes('导入 STL / STEP 单元模型'), info.mode === 'single');
-    for (const label of ['单元旋转角度', '重置 0°', 'X 轴旋转', 'Y 轴旋转', 'Z 轴旋转', 'Y 平面快捷角']) {
+    for (const label of ['单元旋转角度', '旋转归零', 'X 轴旋转', 'Y 轴旋转', 'Z 轴旋转', 'Y 平面快捷角']) {
       assert.equal(html.includes(label), info.mode !== 'connect', info.mode + ' ' + label);
     }
     if (info.mode === 'surface') assert.match(html, /min="0.5" max="1.8" step="0.01"[^>]+aria-label="单元尺度"/);

@@ -1,7 +1,7 @@
 import { hardwareMaterial } from '../data/hardwareMaterial';
-import { DoubleSide, Group, Mesh, MeshStandardMaterial, Scene } from 'three';
+import { DoubleSide, FrontSide, Group, Mesh, MeshStandardMaterial, Scene } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { MATERIAL_PRESETS } from '../data/presets';
+import { isRibbonFilm, MATERIAL_PRESETS, RIBBON_FILM_FINISH } from '../data/presets';
 import type { DesignState, MaterialConfig, Part3DMeshData, PipelineOutput } from '../types/design';
 import type { XRAssemblyAsset, XRMaterialSummary } from '../xr/types';
 
@@ -33,9 +33,11 @@ async function exportParts(parts3D: Omit<Part3DMeshData, 'centroid'>[],
       const key = color + (part.hardwareKind ?? part.group);
       let material = materials.get(key);
       if (!material) {
-        const opacity = hardware ? 1 : preset.opacity ?? 1;
-        material = new MeshStandardMaterial({ color, metalness: hardware?.metalness ?? preset.metalness,
-          roughness: hardware?.roughness ?? preset.roughness, opacity, transparent: opacity < 1, side: DoubleSide });
+        const film = isRibbonFilm(part);
+        const finish = film ? RIBBON_FILM_FINISH : preset;
+        const opacity = hardware ? 1 : finish.opacity ?? 1;
+        material = new MeshStandardMaterial({ color, metalness: hardware?.metalness ?? finish.metalness,
+          roughness: hardware?.roughness ?? finish.roughness, opacity, transparent: opacity < 1, side: film ? FrontSide : DoubleSide });
         material.name = part.hardwareKind ?? preset.nameEn;
         materials.set(key, material);
       }
@@ -58,7 +60,9 @@ export function buildXRManifest(state: DesignState, output: PipelineOutput): str
   return JSON.stringify({
     schemaVersion: 1, title: state.title, units: 'meters', upAxis: 'Y', scaleToMeters: MM_TO_METERS,
     designState: state,
-    material: { ...MATERIAL_PRESETS[material.id], thicknessMm: material.thickness,
+    material: { ...MATERIAL_PRESETS[material.id],
+      ...(state.module === 'ribbonArch' && state.ribbonArch.tint !== 'material' && RIBBON_FILM_FINISH),
+      thicknessMm: material.thickness,
       bedWidthMm: material.bedWidth, bedHeightMm: material.bedHeight },
     partMeta: output.parts3D.map(part => ({
       id: part.id, label: part.label, group: part.group, stepIndex: part.stepIndex,

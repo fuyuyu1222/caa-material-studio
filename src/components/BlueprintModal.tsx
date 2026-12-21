@@ -8,20 +8,27 @@ const layers = ['CUT', 'SCORE', 'ENGRAVE'] as const;
 const button = 'rounded border border-swiss-line bg-white px-3 py-1.5 hover:border-swiss-cobalt hover:text-swiss-cobalt disabled:opacity-40';
 const iconButton = button + ' grid h-8 w-8 place-items-center !p-0';
 
-function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExportSVG, onExportAI }: BlueprintModalProps) {
+function Inspector({ feedback, exportAllDXF, exportAllSVG, exportAllAI, output, state, onPatchState, onClose, onExportDXF, onExportSVG, onExportAI }: BlueprintModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [selectedSheet, setSheet] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [selectedPart, setPart] = useState('');
   const [visible, setVisible] = useState({ CUT: true, SCORE: true, ENGRAVE: true });
+  const ribbon = state.module === 'ribbonArch';
   const origami = state.module === 'origami';
   const lace = origami && state.origami.hingeMode === 'edgeLace';
   const metal = origami && state.origami.hingeMode === 'metalFold';
   const pullCut = state.module === 'pullCut';
   const rimLace = output.pullCutAssembly?.rimLace;
-  const sliderLabel = pullCut ? '板材尺寸' : origami ? '板幅宽' : '整体尺寸';
-  const sliderValue = pullCut ? state.pullCut.sheetDiameter : origami ? state.origami.sheetWidth : state.surface.scale;
+  const sliderLabel = ribbon ? '单条限长' : pullCut ? '板材尺寸' : origami ? '板幅宽' : '整体尺寸';
+  const sliderValue = ribbon ? state.ribbonArch.maxStripLength : pullCut ? state.pullCut.sheetDiameter : origami ? state.origami.sheetWidth : state.surface.scale;
+  const [initialSize] = useState(sliderValue);
+  function resize(value: number) {
+    onPatchState?.(ribbon ? { ribbonArch: { maxStripLength: value } }
+      : pullCut ? { pullCut: { sheetDiameter: value } }
+      : origami ? { origami: { sheetWidth: value } } : { surface: { scale: value } });
+  }
   const layout = output.nestedLayout;
   const { bedWidth, bedHeight, sheetCount, overflowParts } = layout;
   const [bbW, bbH, bbD] = output.stability.boundingBoxMm.map(n => Math.round(n));
@@ -43,9 +50,29 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
     scroll.current?.scrollTo(0, 0);
   }
   return <dialog ref={dialog} aria-labelledby="blueprint-heading" onCancel={e => { e.preventDefault(); onClose(); }}
+    onKeyDown={e => {
+      if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape') onClose();
+      else if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const next = sheet + (e.key === 'ArrowLeft' ? -1 : 1);
+        if (next >= 0 && next < sheetCount) {
+          setSheet(next);
+          setPart('');
+          fit();
+          dialog.current?.querySelectorAll<HTMLButtonElement>('[aria-label="板材选择"] button')[next]?.focus();
+        }
+      } else if (e.key === '+' || e.key === '=') setZoom(z => Math.min(8, z * 1.5));
+      else if (e.key === '-') setZoom(z => Math.max(0.5, z / 1.5));
+      else if (e.key === '0') fit();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    }}
     onClick={e => { if (e.target === dialog.current) onClose(); }}
     className="m-auto h-[92dvh] max-h-[96dvh] w-[96vw] max-w-[1440px] overflow-hidden rounded-md border border-swiss-line bg-white p-0 text-swiss-ink backdrop:bg-black/25">
     <div className="flex h-full flex-col font-sans text-xs">
+      {feedback && <div role="status" className="absolute left-1/2 top-2 z-10 max-w-[85%] -translate-x-1/2 break-all rounded bg-swiss-ink px-4 py-2 text-white shadow">{feedback.text}</div>}
       <header className="flex items-center justify-between gap-4 border-b border-swiss-line px-5 py-4">
         <div>
           <h2 id="blueprint-heading" className="text-xl font-semibold tracking-tight">激光展开图 / Blueprint</h2>
@@ -66,7 +93,14 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
         {output.origamiAssembly.fabricationWarning}
       </p>}
       {rimLace?.warning && <p role="alert" className="bg-amber-50 px-5 py-2 text-amber-900">{rimLace.warning}</p>}
-      {rimLace ? (
+      {ribbon ? (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 border-b border-swiss-line bg-swiss-paper px-5 py-2 text-[11px]">
+          <strong>弯带叠拱 · 本板 {placements.length} 条</strong>
+          <span className="text-swiss-cut">红线切割矩形条带{holes ? '与 '+holes+' 个圆孔' : ''}</span>
+          <span className="text-swiss-cobalt">蓝色短线标记接点，通宽刻线对齐拼接端</span>
+          <span className="text-green-800">绿字标注编号、尺寸与接点数。按层号和字母顺序搭接。</span>
+        </div>
+      ) : rimLace ? (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-swiss-line bg-swiss-paper px-5 py-2 text-[11px]">
           <strong>外圈穿线孔　<span className="font-mono text-swiss-cut">CUT · 本板 {holes} 孔</span>
             {rimLace.count > 0 && <>　每片 {rimLace.count} 孔 · Ø{state.pullCut.rimHoleMm} mm · {rimLace.skipped ? '基础' : '实际'}孔距 {rimLace.pitchMm.toFixed(2)} mm</>}
@@ -105,24 +139,28 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
             onClick={() => { setSheet(i); setPart(''); fit(); }}>Sheet {i + 1}</button>)}
         </div>
         {onPatchState && (
+          <div className="flex flex-wrap items-center gap-1">
           <label className="flex items-center gap-2 rounded border border-swiss-line bg-swiss-paper px-2.5 py-1 text-[11px]">
             <span className="shrink-0 font-semibold text-swiss-ink">{sliderLabel}</span>
             <input
               type="range"
               aria-label={sliderLabel}
               className="swiss-slider w-28"
-              min={pullCut ? 100 : origami ? 120 : 180}
-              max={origami ? 560 : 450}
+              min={ribbon ? 240 : pullCut ? 100 : origami ? 120 : 180}
+              max={ribbon ? 600 : origami ? 560 : 450}
               step={pullCut ? .1 : origami ? 10 : 1}
               value={sliderValue}
-              onChange={(e) => onPatchState(pullCut ? {pullCut:{sheetDiameter:e.currentTarget.valueAsNumber}} : origami ? { origami: { sheetWidth: e.currentTarget.valueAsNumber } } : { surface: { scale: e.currentTarget.valueAsNumber } })}
+              onChange={e => resize(e.currentTarget.valueAsNumber)}
             />
             <span className="min-w-[4.2rem] shrink-0 whitespace-nowrap text-right font-mono text-[11px] font-semibold tabular-nums text-swiss-cobalt">
               {pullCut ? Number(sliderValue.toFixed(1)) : Math.round(sliderValue)} mm
             </span>
           </label>
+          {sliderValue !== initialSize && <button className={button} onClick={() => resize(initialSize)}>恢复打开前尺寸</button>}
+          </div>
         )}
         <div className="flex gap-1" role="group" aria-label="预览图层">
+          <span className="self-center text-swiss-muted">仅预览</span>
           {layers.map(layer => <button key={layer} aria-pressed={visible[layer]} onClick={() => setVisible(v => ({ ...v, [layer]: !v[layer] }))}
             className={button + ' flex items-center gap-1.5 font-mono'} style={{ opacity: visible[layer] ? 1 : 0.5 }}>
             <span className="h-0.5 w-3" style={{ backgroundColor: colors[layer] }} />{layer}</button>)}
@@ -166,16 +204,23 @@ function Inspector({ output, state, onPatchState, onClose, onExportDXF, onExport
         </div>
         <div className="flex items-center gap-1 font-mono">
           <button className={iconButton} aria-label="缩小" disabled={zoom <= 0.5} onClick={() => setZoom(z => Math.max(0.5, z / 1.5))}><Minus size={14} /></button>
-          <span className="w-12 text-center">{Math.round(zoom * 100)}%</span>
+          <span className="w-20 text-center">视图 {Math.round(zoom * 100)}%</span>
           <button className={iconButton} aria-label="放大" disabled={zoom >= 8} onClick={() => setZoom(z => Math.min(8, z * 1.5))}><Plus size={14} /></button>
           <button className={iconButton} aria-label="适合窗口" onClick={fit}><Maximize size={14} /></button>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button className="rounded border border-swiss-cobalt bg-swiss-cobalt px-3 py-2 text-white disabled:opacity-40"
-            disabled={!placements.length} onClick={() => onExportDXF(sheet)}>导出当前板 DXF</button>
-          <button className={button} disabled={!placements.length} onClick={() => onExportSVG(sheet)}>导出当前板 SVG</button>
-          <button className={button} disabled={!placements.length} onClick={() => onExportAI(sheet)}
-            title="Adobe Illustrator（.ai）">导出当前板 AI</button>
+        <div className="grid gap-1">
+          <div className="flex flex-wrap items-center justify-end gap-1">
+            <span>导出 1:1 mm · {sheetCount ? `当前第 ${sheet + 1}/${sheetCount} 板` : '暂无图纸'}</span>
+            <button className={button} disabled={!placements.length} onClick={() => onExportDXF(sheet)}>DXF</button>
+            <button className={button} disabled={!placements.length} onClick={() => onExportSVG(sheet)}>SVG</button>
+            <button className={button} disabled={!placements.length} onClick={() => onExportAI(sheet)}>.AI</button>
+          </div>
+          {sheetCount > 1 && <div className="flex flex-wrap items-center justify-end gap-1 text-swiss-cobalt">
+            <strong>全部 {sheetCount} 板 (ZIP)</strong>
+            <button className={button} onClick={exportAllDXF}>DXF</button>
+            <button className={button} onClick={exportAllSVG}>SVG</button>
+            <button className={button} onClick={exportAllAI}>.AI</button>
+          </div>}
         </div>
       </footer>
     </div>

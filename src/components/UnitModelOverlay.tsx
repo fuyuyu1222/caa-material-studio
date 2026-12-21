@@ -111,7 +111,10 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
   const pending = twoPoint ? tools.pendingParentPort : null;
   const picking = single && tools.pickSurface;
   const radius = Math.min(targetSizeMm * .055, Math.max(targetSizeMm * .022, extent * .014));
-  useCursor(picking || !!hover, picking ? 'crosshair' : 'pointer', 'auto', canvas);
+  const unavailable = hover.startsWith('blocked:');
+  useCursor(picking, 'crosshair', 'auto', canvas);
+  useCursor(!!hover && !picking && !unavailable, 'pointer', 'auto', canvas);
+  useCursor(unavailable && !picking, 'not-allowed', 'auto', canvas);
 
   // Shared pins coincide exactly. Inset just their handles toward each unit
   // so the user can pick either side of the blue joint independently.
@@ -134,7 +137,7 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
   }, [assembly.ports, twoPoint, radius]);
 
   function events(key: string, action?: () => void) {
-    if (picking) return {};
+    if (picking || !action) return {};
     return {
       onPointerOver(e: ThreeEvent<PointerEvent>) { e.stopPropagation(); setHover(key); },
       onPointerOut() { setHover(current => current === key ? '' : current); },
@@ -163,7 +166,7 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
 
   function marker(p: Anchor, selected?: Anchor) {
     const key = p.unitId + ':' + p.portId;
-    const hot = hover === key && !picking;
+    const hot = (hover === key || hover === 'blocked:' + key) && !picking;
     const face = p.kind === 'face';
     const first = pending?.unitId === p.unitId && pending.portId === p.portId;
     const blocked = twoPoint && !first && (pending?.unitId === p.unitId
@@ -172,9 +175,10 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
     const alpha = blocked ? .35 : pending && pending.unitId !== p.unitId ? .42 : 1;
     const color = first || selected ? emerald : snap ? orange : cobalt;
     const opacity = snap ? (hot ? .32 : .1) : selected ? .45 : hot ? .38 : .14;
-    const action = blocked ? undefined : snap ? () => tools.attach(p)
+    const disabled = snap ? blocked || !tools.canAttach : !selected && tools.ports.length >= 8;
+    const action = snap ? () => tools.attach(p)
       : p.isCustom ? () => tools.removePort(p.portId) : () => tools.toggleCandidate(p);
-    return <group key={key} position={p.position} {...events(key, action)}>
+    return <group key={key} position={p.position} {...events(disabled ? 'blocked:' + key : key, action)}>
       {face && p.faceOutline && <FacePatch anchor={p} color={color} opacity={opacity * alpha}/>}
       <group position={handleOffsets.get(p)} quaternion={align(p.normal)}>
         {face && !p.faceOutline && <mesh position-z={.35} scale={radius * 1.65} renderOrder={5}>
@@ -225,6 +229,6 @@ export function UnitModelOverlay({ assembly, targetSizeMm, tools, extent }: {
         {hot && !j.hingeGroupId && <Badge color={cobalt} text={j.portA + ' ↔ ' + j.portB + ' · 转角 ' + Math.round(j.angleDeg) + '°'}/>}
       </group>;
     })}
-    {snap && assembly.ports.filter(p => twoPoint ? tools.freeByUnit.has(p.unitId) : !p.occupied && !p.isDerived).map(p => marker(p))}
+    {snap && assembly.ports.filter(p => twoPoint || (!p.occupied && !p.isDerived)).map(p => marker(p))}
   </>;
 }

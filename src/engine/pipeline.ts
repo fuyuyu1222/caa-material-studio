@@ -4,6 +4,7 @@ import { surfaceGrid } from './origamiModular';
 import { generateUnitModel } from './unitModel';
 import { generateOrigami } from './origami';
 import { generateInterlocking } from './interlocking';
+import { generateRibbonArch } from './ribbonArch';
 import { generatePullCut } from './pullCut';
 import { generateKerfBend } from './kerfBend';
 import { generateKirigami } from './kirigami';
@@ -87,6 +88,19 @@ function buildGenericSizeTiers(parts2D: LaserPart2D[], parts3D: Part3DMeshData[]
 
 function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?: PipelineOutput["kerfAssembly"],
   model?: PipelineOutput['unitModelAssembly']): AssemblyStepInfo[] {
+  if (state.module === 'ribbonArch') {
+    const c = state.ribbonArch;
+    const fasten = { staple: '压合订书钉并收脚', rivet: '穿入铆钉并压紧双帽', cord: '穿过双孔并收紧打结' }[c.fastenerMode];
+    const start = c.pattern === 'archedCanopy' ? '将两脚平放在台面上，立起基准拱' :
+      c.pattern === 'spiralRibbon' ? '由内向外弯出首圈，留出接续端' : '弯出基准环并对齐首尾闭合线';
+    return Array.from({length:c.layerCount}, (_,i) => {
+      const step = i+1;
+      const partIds = parts3D.filter(p => p.stepIndex === step).map(p => p.id);
+      return { step, partIds, title: '第 '+step+' 层 · '+(i ? '对齐波峰与波谷' : '切割与成形'),
+        description: '按 RA-L'+step+' 的字母顺序切出条片，遇蓝色通宽线按端部标记搭接。'+
+          (i ? '按刻线将本层波峰与上层波谷或本层波谷与上层波峰贴合，在重叠区中央' : start+'。接缝处')+fasten+'。' };
+    });
+  }
   if (model) {
     const steps = new Map<number,string[]>();
     for (const {stepIndex,id} of parts3D) {
@@ -341,7 +355,7 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
 }
 
 export function runDesignPipeline(state: DesignState): PipelineOutput {
-  const standalone = state.module === 'pullCut' || state.module === 'kerfBend' ||
+  const standalone = state.module === 'ribbonArch' || state.module === 'pullCut' || state.module === 'kerfBend' ||
     (state.module === 'origami' && state.origami.assemblyMode !== 'surface') ||
     (state.module === 'unitModel' && state.unitModel.assemblyMode !== 'surface');
   const evaluator = standalone ? undefined : createSurfaceEvaluator(state.surface);
@@ -349,7 +363,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
 
   let moduleTiers: PipelineOutput['moduleTiers'];
   let selfLockJointFit: PipelineOutput['selfLockJointFit'];
-  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'unitModelAssembly' | 'pullCutAssembly' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfAssembly' | 'kerfPhysics' | 'interlockingGrid'> & Partial<Pick<PipelineOutput,'controlHandles'>>;
+  let generated: Pick<PipelineOutput, 'parts2D' | 'parts3D' | 'ribbonArchMetrics' | 'unitModelAssembly' | 'pullCutAssembly' | 'origamiAssembly' | 'origamiSheetWidth' | 'origamiCreases3D' | 'kerfCuts3D' | 'kerfAssembly' | 'kerfPhysics' | 'interlockingGrid'> & Partial<Pick<PipelineOutput,'controlHandles'>>;
 
   if (state.module === 'kirigami') {
     generated = generateKirigami(state, evaluator);
@@ -359,6 +373,8 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     generated = generateOrigami(state,evaluator);
   } else if (state.module === 'kerfBend') {
     generated = generateKerfBend(state);
+  } else if (state.module === 'ribbonArch') {
+    generated = generateRibbonArch(state);
   } else if (state.module === 'pullCut') {
     generated = generatePullCut(state);
   } else if (state.module === 'interlocking') {
@@ -396,7 +412,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
   const compactSheets = assembly?.mode === 'surface' && generated.parts2D.length === assembly.unitCount &&
     generated.parts2D[0]?.scoreLines.length > 0 && resolveOrigamiHingeMode(state.origami.hingeMode,state.material.thickness) === 'fingerJoint';
   const fabricationState: DesignState = compactSheets ? {...state,origami:{...state.origami,hingeMode:'scoreCrease'}} : state;
-  const stability = evaluateStability(generated.parts3D, fabricationState, selfLockJointFit, generated.kerfPhysics);
+  const stability = evaluateStability(generated.parts3D, fabricationState, selfLockJointFit, generated.kerfPhysics, generated.ribbonArchMetrics);
   if (assembly?.fabricationWarning) stability.craftWarnings.unshift(assembly.fabricationWarning);
   if (kerf?.warning) stability.craftWarnings.unshift(kerf.warning);
   if (compactSheets) stability.craftWarnings.unshift('此阵列的齿榫折板超过 240 件，已按每个单元一张压痕展开图排版。请先用适合刻痕折叠的材料试切一个单元。');
@@ -444,6 +460,7 @@ export function runDesignPipeline(state: DesignState): PipelineOutput {
     ...(kerf && {kerfAssembly:kerf}),
     ...(generated.kerfCuts3D && { kerfCuts3D: generated.kerfCuts3D }),
     ...(generated.kerfPhysics && { kerfPhysics: generated.kerfPhysics }),
+    ...(generated.ribbonArchMetrics && { ribbonArchMetrics: generated.ribbonArchMetrics }),
     ...(generated.interlockingGrid && { interlockingGrid: generated.interlockingGrid }),
     ...(selfLockJointFit && { selfLockJointFit }),
     parts3D: generated.parts3D,

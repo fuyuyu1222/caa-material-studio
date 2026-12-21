@@ -2,7 +2,7 @@ import { resolveOrigamiHingeMode, resolveSelfLockJoinMode } from '../types/desig
 import { Box3, Vector3 } from 'three';
 import { readModelMeshes, type ModelImportSettings } from './modelMeshes';
 import { applyDesignPatch } from '../ai/deepseek';
-import { DEFAULT_DESIGN_STATE, pullCutName, KERF_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
+import { DEFAULT_DESIGN_STATE, ribbonArchName, RIBBON_ARCH_FASTENER_PRESETS, RIBBON_FILM_FINISH, pullCutName, KERF_PATTERN_PRESETS, MATERIAL_PRESETS } from '../data/presets';
 import { runDesignPipeline } from '../engine/pipeline';
 import type {
   AssemblyStepInfo,
@@ -23,6 +23,12 @@ import type {
 const MM_TO_METERS = 0.001;
 
 function buildCraftHint(state: DesignState, part2D?: LaserPart2D, group?: XRPartItem['group']): string | undefined {
+  if (state.module === 'ribbonArch') {
+    const c = state.ribbonArch;
+    const name = RIBBON_ARCH_FASTENER_PRESETS.find(p => p.id === c.fastenerMode)!.nameZh;
+    return group === 'RIVET' ? name+' · 沿蓝色对位线固定接缝与层间接点' :
+      ribbonArchName(c)+' · 按编号顺序弯拱，沿端部刻线搭接 '+part2D?.id;
+  }
   if (state.module === 'pullCut' && state.pullCut.connectLayout === 'rimPair' && group === 'RIVET') {
     return `用 Ø${state.pullCut.rimThreadMm} mm 线逐对穿过上下片的孔，绕过外圈再穿下一组`;
   }
@@ -115,6 +121,7 @@ export function buildLiveXRAsset(state: DesignState, output: PipelineOutput): XR
     metalness: preset.metalness,
     roughness: preset.roughness,
     opacity: preset.opacity,
+    ...(state.module === 'ribbonArch' && state.ribbonArch.tint !== 'material' && RIBBON_FILM_FINISH),
     thicknessMm: state.material.thickness,
     laserNotes: preset.laserNotes,
   };

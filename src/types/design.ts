@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 
 export type SurfaceType = 'mobius' | 'torus' | 'saddle';
 
-export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami' | 'kerfBend' | 'pullCut' | 'unitModel';
+export type ModuleType = 'kirigami' | 'interlocking' | 'weaving' | 'selfLock' | 'origami' | 'kerfBend' | 'pullCut' | 'unitModel' | 'ribbonArch';
 
 export type UnitModelSourceMode = 'preset' | 'custom';
 export type UnitModelPreset = 'archedShell' | 'octaPod' | 'tetArch' | 'starBlock';
@@ -635,7 +635,45 @@ export interface KerfPhysicsMetrics {
   summaryZh: string;
 }
 
+export type RibbonArchPattern = 'helicalTunnel' | 'concentricRosette' | 'archedCanopy' | 'spiralRibbon';
+export type RibbonArchFastener = 'staple' | 'rivet' | 'cord';
+export type RibbonArchTint = 'material' | 'neonLime' | 'cyanGlass' | 'amberFilm' | 'magentaFilm';
+
+export interface RibbonArchConfig {
+  pattern: RibbonArchPattern;
+  layerCount: number;
+  stripWidth: number;
+  maxStripLength: number;
+  waveCount: number;
+  waveAmp: number;
+  layerSpacing: number;
+  innerRadius: number;
+  axialStep: number;
+  layerShiftY: number;
+  layerTwistDeg: number;
+  archSpanDeg: number;
+  profileSwell: number;
+  spliceOverlapMm: number;
+  fastenerMode: RibbonArchFastener;
+  fastenerSizeMm: number;
+  tint: RibbonArchTint;
+  showFasteners: boolean;
+}
+
+export interface RibbonArchMetrics {
+  layerCount: number;
+  stripCount: number;
+  jointCount: number;
+  spliceCount: number;
+  totalLengthMm: number;
+  minBendRadiusMm: number;
+  minLocalBendRadiusMm: number;
+  overlapWidthMm: number;
+  maxJointGapMm: number;
+}
+
 export interface DesignState {
+  ribbonArch: RibbonArchConfig;
   title: string;
   surface: SurfaceConfig;
   module: ModuleType;
@@ -791,6 +829,7 @@ export interface ModuleTierSummary {
 }
 
 export interface PipelineOutput {
+  ribbonArchMetrics?: RibbonArchMetrics;
   unitModelAssembly?: UnitModelAssemblyInfo;
   pullCutAssembly?: UnitModelAssemblyInfo;
   origamiAssembly?: OrigamiAssemblyInfo;
@@ -858,6 +897,8 @@ export interface ImportCheckReport {
 }
 
 export interface AgentMessage {
+  deferredPatch?: DeepPartial<DesignState>;
+  retryPrompt?: string;
   importReport?: ImportCheckReport;
   id: string;
   role: 'user' | 'assistant';

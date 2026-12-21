@@ -3,6 +3,7 @@ import { ArrowRight, Move3d, Plus, RotateCcw, Trash2, Upload } from 'lucide-reac
 import {
   ORIGAMI_SURFACE_NAMES, ORIGAMI_PATTERN_PRESETS, ORIGAMI_KNIFE_VARIANTS, ORIGAMI_HINGE_PRESETS,
   INTERLOCKING_PATTERN_PRESETS,
+  RIBBON_ARCH_PATTERN_PRESETS, RIBBON_ARCH_FASTENER_PRESETS, RIBBON_ARCH_TINT_PRESETS,
   KERF_PATTERN_PRESETS, PULLCUT_CONNECT_LAYOUTS, PULLCUT_PATTERN_PRESETS, PULLCUT_PROFILE_PRESETS,
   RIM_THREAD_COLORS, maxRimThreadMm,
   KERF_SHEET_SHAPE_PRESETS, KERF_HINGE_LAYOUT_PRESETS,
@@ -18,7 +19,7 @@ import { UnitModelStage, unitModeName, unitSurfaceNames } from './UnitModelStage
 import { Millimetres, PullCutSculptControls } from './PullCutSculptControls';
 import { SNAP_UNIT_LIMIT } from '../engine/unitModel';
 import { parseUnitModelFile, suggestDefaultUnitPorts } from '../engine/unitModelImport';
-import type { UnitModelConfig } from '../types/design';
+import type { RibbonArchConfig, UnitModelConfig } from '../types/design';
 import { KerfStage } from './KerfStage';
 import { defaultKerfConnectionPoints, pointInSheet, resolveKerfConnectionPoints2D } from '../engine/kerfHinge';
 import { createDefaultKerfZone, resolveKerfSheetOutline, resolveKerfZones } from '../engine/kerfBend';
@@ -48,6 +49,7 @@ const modules = [
   ['kerfBend', '切缝弯板', 'Kerf Bend'],
   ['pullCut', '拉花成型', 'Pull-Cut'],
   ['unitModel', '单元构成', 'STL · STEP'],
+  ['ribbonArch', '弯带叠拱', 'Ribbon Arch'],
 ] as const;
 
 const shortNames: Record<SurfaceType, string> = {
@@ -57,6 +59,12 @@ const shortNames: Record<SurfaceType, string> = {
 };
 
 const drawings: Record<SurfaceType | ModuleType, ReactNode> = {
+  ribbonArch: <>
+    {[2, 1, 0].map(i => <g key={i} transform={'translate('+(i*3)+' '+(-i*4)+')'}>
+      <path fill="var(--card-bg)" d="M3 29C4 12 10 12 15 16S23 20 27 14 38 11 41 25L38 28C35 14 32 13 28 18S20 24 14 20 8 18 6 31Z"/>
+      <path strokeWidth="2.1" d="m9 16 2-.2m10 3 2-1m9-6 1.8.6"/>
+    </g>)}
+  </>,
   unitModel: <>
     <path d="M7 10 21 3h9l13 7v13l-18 8-18-8ZM7 10l18 8 18-8M25 18v13M21 3l4 15 5-15"/>
     <g fill="currentColor"><circle cx="7" cy="10" r="1.8"/><circle cx="43" cy="10" r="1.8"/><circle cx="25" cy="18" r="2"/><circle cx="25" cy="31" r="1.8"/></g>
@@ -102,27 +110,53 @@ function Thumbnail({ kind }: { kind: keyof typeof drawings }) {
   return <svg aria-hidden="true" viewBox="0 0 50 34" className="mx-auto h-7 w-12" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinejoin="round" strokeLinecap="round">{drawings[kind]}</svg>;
 }
 
-function Section({ step, zh, en, children }: { step?: string; zh: string; en: string; children: ReactNode }) {
-  return <section className="border-b border-swiss-line px-3 py-3">
+function Section({ id, zh, en, children }: { id?: string; zh: string; en: string; children: ReactNode }) {
+  return <section id={id} className="border-b border-swiss-line px-3 py-3">
     <h2 className="mb-2 flex flex-wrap items-baseline gap-x-1.5 text-sm font-bold">
-      {step && <span className="inline-grid h-4 w-4 place-items-center rounded-full bg-swiss-cobalt font-mono text-[10px] text-white">{step}</span>}
-      <span>{zh}</span>
+        <span>{zh}</span>
       <span className="text-[9px] font-semibold tracking-wider text-swiss-muted">{en}</span>
     </h2>
     {children}
   </section>;
 }
 
-function Slider({ label, value, min, max, step, unit = '', change }: {
+function Slider({ label, value, min, max, step, unit = '', change, action }: {
+  action?: ReactNode;
   label: string; value: number; min: number; max: number; step: number; unit?: string; change: (value: number) => void;
 }) {
   const readout = Number(value.toFixed(3)) + unit;
-  return <label className="grid min-h-7 grid-cols-[6.6rem_1fr_3.2rem] items-center gap-2 text-[11px]">
-    <span>{label}</span>
+  const [draft, setDraft] = useState<string | null>(null);
+  function commit(raw: string) {
+    setDraft(null);
+    const input = Number(raw);
+    if (!raw.trim() || !Number.isFinite(input)) return;
+    const clamp = (n: number) => Math.min(max, Math.max(min, n));
+    const ticks = Math.round((clamp(input) - min) / step + 1e-9);
+    const next = clamp(Number((min + ticks * step).toFixed(10)));
+    if (next !== value) change(next);
+  }
+  return <div className="grid min-h-7 grid-cols-[6.6rem_1fr_3.2rem] items-center gap-2 text-[11px]">
+    <span>{label}{action}</span>
     <input type="range" className="swiss-slider focus-visible:ring-2 focus-visible:ring-swiss-cobalt" min={min} max={max} step={step} value={value}
       aria-label={label} aria-valuetext={readout} onChange={e => change(e.currentTarget.valueAsNumber)} />
-    <span className="text-right font-mono text-[10px] tabular-nums">{readout}</span>
-  </label>;
+    {draft === null ? (
+      <button type="button" title="点击输入精确数值" aria-label={label + '精确输入'}
+        className="text-right font-mono text-[10px] tabular-nums underline decoration-dashed decoration-swiss-line underline-offset-2 hover:text-swiss-cobalt"
+        onClick={() => setDraft(String(value))}>{readout}</button>
+    ) : (
+      <input autoFocus type="text" inputMode="decimal" aria-label={label + '数值'} value={draft}
+        className="w-full rounded border border-swiss-cobalt px-1 text-right font-mono text-[11px]"
+        onFocus={e => e.currentTarget.select()} onChange={e => setDraft(e.target.value)}
+        onBlur={e => commit(e.currentTarget.value)}
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing || !['Enter', 'Escape'].includes(e.key)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === 'Escape') e.currentTarget.value = '';
+          e.currentTarget.blur();
+        }} />
+    )}
+  </div>;
 }
 
 function Toggle({ label, value, change }: { label: string; value: boolean; change: (value: boolean) => void }) {
@@ -164,7 +198,7 @@ function Blueprint({ output, onOpenBlueprint }: Pick<LeftControlRackProps, 'outp
           <span key={t.tier} className="inline-flex items-center gap-1 rounded border border-swiss-line bg-white px-1.5 py-0.5 font-mono text-[9px]">
             <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
             <strong>{t.tier}</strong>
-            <span className="text-swiss-muted">Ø{t.diameterMm}×{t.count}</span>
+            <span className="text-swiss-muted">{output.ribbonArchMetrics ? t.widthMm+' mm' : 'Ø'+t.diameterMm}×{t.count}</span>
           </span>
         ))}
       </div>
@@ -207,6 +241,61 @@ function PresetSelector<T extends string>({ label, presets, value, change }: {
       ))}
     </div>
   </fieldset>;
+}
+
+function RibbonArchControls({ state, output, onPatchState }: LeftControlRackProps) {
+  const c = state.ribbonArch, m = output.ribbonArchMetrics!;
+  const patch = (ribbonArch: Partial<RibbonArchConfig>) => onPatchState({ ribbonArch });
+  const slider = slidersFor(c, patch);
+  const heading = (zh: string, en: string) => <h3 className="mb-1 mt-2 border-t border-swiss-line pt-2 text-xs font-semibold">
+    {zh} <span className="ml-1 text-[9px] tracking-wider text-swiss-muted">{en}</span>
+  </h3>;
+  const radius = output.parts3D[0]?.geometry.userData.ribbonRadius;
+  return <>
+    <PresetSelector label="构型 / PATTERN" presets={RIBBON_ARCH_PATTERN_PRESETS} value={c.pattern}
+      change={pattern => patch({ pattern, ...RIBBON_ARCH_PATTERN_PRESETS.find(p => p.id === pattern)?.defaults })}/>
+    <div className="space-y-1 rounded border border-swiss-line bg-white px-2 py-1.5 font-mono text-[11px] tabular-nums">
+      <div className="flex justify-between font-semibold text-swiss-cobalt">
+        <span>{m.stripCount} 条 · {(m.totalLengthMm/1000).toFixed(2)} m</span>
+        <span>{m.jointCount} 接点 · {m.spliceCount} 搭接</span>
+      </div>
+      <div className="flex justify-between"><span title="按 30 mm 弧长估算弯曲半径，工艺提醒另用 5 mm 弧长检查局部急弯">最小弯径 R{m.minBendRadiusMm.toFixed(1)} mm</span>
+        <span>重叠 {m.overlapWidthMm.toFixed(1)} mm</span></div>
+    </div>
+    {heading('条片尺寸','STRIP SIZE')}
+    {slider('stripWidth','条带宽',10,40,1,' mm')}
+    {slider('maxStripLength','单条限长',240,600,5,' mm')}
+    {slider('spliceOverlapMm','拼接搭接',10,32,1,' mm')}
+    {heading('波拱与层叠','WAVES & LAYERS')}
+    {slider('layerCount','叠层数量',2,14)}
+    {slider('waveCount','每层波数',4,16)}
+    {slider('waveAmp','波拱幅度',6,42,1,' mm')}
+    {slider('layerSpacing','层间距离',8,36,1,' mm')}
+    <Slider label="基准内径" min={44} max={220} step={2} unit=" mm" value={2*c.innerRadius}
+      change={mm => patch({ innerRadius: mm/2 })}/>
+    {radius > c.innerRadius && <p className="text-[10px] text-amber-800">为容纳搭接与钉位，实际基准内径已放大至 {(2*radius).toFixed(1)} mm。可减少波数或缩短搭接。</p>}
+    {heading('空间雕塑','SPATIAL FORM')}
+    {slider('axialStep','轴向错位步距',0,24,.5,' mm')}
+    {c.axialStep > c.stripWidth-m.overlapWidthMm+.01 && <p className="text-[10px] text-swiss-muted">预留钉合宽度后，实际最大错位 {(c.stripWidth-m.overlapWidthMm).toFixed(1)} mm。</p>}
+    {slider('layerShiftY','偏心平移',-24,24,1,' mm')}
+    {slider('layerTwistDeg','逐层旋转角',-45,45,1,'°')}
+    {slider('profileSwell','轮廓鼓腹 / 收口',-.45,.75,.01)}
+    {c.pattern === 'archedCanopy' && slider('archSpanDeg','拱壳跨角',120,300,1,'°')}
+    {heading('连接与外观','JOINTS & FINISH')}
+    <PresetSelector label="连接方式" presets={RIBBON_ARCH_FASTENER_PRESETS} value={c.fastenerMode}
+      change={fastenerMode => patch({ fastenerMode, fastenerSizeMm: RIBBON_ARCH_FASTENER_PRESETS.find(p => p.id === fastenerMode)!.size })}/>
+    {c.fastenerMode === 'staple' ? slider('fastenerSizeMm','订书钉冠长',6,12,.5,' mm')
+      : slider('fastenerSizeMm','连接孔径',1.6,4,.1,' mm')}
+    <Toggle label="显示连接件" value={c.showFasteners} change={showFasteners => patch({ showFasteners })}/>
+    <fieldset><legend className="mb-1 text-[11px] font-semibold text-swiss-muted">薄膜色调 / FILM TINT</legend>
+      <div className="grid grid-cols-5 gap-1">{RIBBON_ARCH_TINT_PRESETS.map(({id,color,nameZh,nameEn}) =>
+        <button type="button" key={id} title={nameEn} aria-pressed={c.tint === id}
+          onClick={() => patch({tint:id})} className={card + (c.tint === id ? selected : idle)}>
+          <span className="mb-1 block h-3 rounded-sm" style={{backgroundColor:color ?? MATERIAL_PRESETS[state.material.id].color}}/>
+          <span className="block whitespace-nowrap text-[10px]">{nameZh}</span>
+        </button>)}</div>
+    </fieldset>
+  </>;
 }
 
 function OrigamiHingeSelector({ value, change }: {
@@ -374,7 +463,7 @@ function OrigamiConnectionControls({ config, assembly, patch }: {
       <h3 className="text-xs font-semibold">连接设置</h3>
       <div className="flex gap-1">
         <button type="button" className={action} onClick={() => patch({ connectionPorts: [...other, ...suggestDefaultOrigamiPorts(candidates, kind)] })}>自动推荐</button>
-        <button type="button" className={action} onClick={() => patch({ connectionPorts: other })}>清空</button>
+        <button type="button" className={action} onClick={() => patch({ connectionPorts: other })}>清空连接位</button>
       </div>
     </div>
     <div className="grid grid-cols-2 gap-1">
@@ -438,7 +527,7 @@ function OrigamiSnapControls({ config, assembly, patch, origamiSnapOptions, onCh
       <button type="button" className={pill + 'border-swiss-cobalt bg-swiss-cobalt text-white disabled:opacity-40'}
         disabled={!next || assembly.unitCount >= 24} onClick={() => next && patch({ snappedUnits: [...units, { ...next, rollDeg, tiltDeg }] })}>+ 吸附一个模块</button>
       <button type="button" className={action} disabled={!units.length} onClick={() => patch({ snappedUnits: units.slice(0, -1) })}>撤销上一个</button>
-      <button type="button" className={action} disabled={!units.length} onClick={() => patch({ snappedUnits: [] })}>重置</button>
+      <button type="button" className={action} disabled={!units.length} onClick={() => patch({ snappedUnits: [] })}>清空吸附{units.length ? ` (${units.length}件)` : ''}</button>
     </div>
     {!!units.length && <ul className="max-h-28 overflow-y-auto divide-y divide-swiss-line">
       {units.map(u => <li key={u.id} className="flex items-center justify-between gap-2 py-0.5">
@@ -574,8 +663,7 @@ function OrigamiControls({ state, output, onPatchState, origamiSnapOptions, onCh
       {slider('sheetWidth', '板材宽度', 120, 560, 10, ' mm')}
       {slider('sheetHeight', '板材高度', 80, 380, 10, ' mm')}
       </>}
-      <Slider label="板材厚度" value={material.thickness} min={.3} max={5} step={.1} unit=" mm"
-        change={thickness => onPatchState({ material: { thickness } })}/>
+
       {activeHinge === 'fingerJoint' && <>
         {slider('fingerTeeth', '拼齿数量', 3, 7, 2)}
         {slider('kerfTolerance', '槽宽余量', -.1, .4, .02, ' mm')}
@@ -642,8 +730,14 @@ function PullCutControls(props: UnitControlProps) {
   const percent=(key:'bridgeRatio'|'innerHoleRatio'|'pullOffsetX'|'pullOffsetY'|'pullProgress',
     label:string,min:number,max:number) => <Slider label={label} min={min} max={max} step={1} unit="%"
       value={Math.round(c[key]*100)} change={v => patch({[key]:v/100})}/>;
+  const requestIdRef = useRef(0);
+  useEffect(() => {
+    setLoading(false);
+    return () => { requestIdRef.current++; };
+  }, [c.sourceMode]);
   const sampleName='标准拉花 110 mm.svg';
   async function load(source?: File, emitFeedback = true): Promise<void> {
+    const requestId = ++requestIdRef.current;
     const fileName = source?.name ?? sampleName;
     let rawInput: string | ArrayBuffer = '';
     let customPattern: ImportedPullCut2D | undefined;
@@ -652,15 +746,17 @@ function PullCutControls(props: UnitControlProps) {
     try {
       rawInput = source ? await source.arrayBuffer() : generatePullCutTemplateSVG();
       customPattern = await parsePullCutFile(fileName, rawInput);
+      if (requestId !== requestIdRef.current) return;
       const sheetDiameter=Math.round(Math.min(450,Math.max(100,customPattern.origWidth,customPattern.origHeight))*10)/10;
-      const next:PullCutConfig={...c,sourceMode:'custom',customPattern,sheetDiameter,pullOffsetX:0,pullOffsetY:0,controlPoints:[]};
-      preparePullCutImport(next);
+      const next:Partial<PullCutConfig>={sourceMode:'custom',customPattern,sheetDiameter,pullOffsetX:0,pullOffsetY:0,controlPoints:[]};
+      preparePullCutImport({...c,...next});
       patch(next);
       if (emitFeedback) emitImportReport(checkPullCutImport(fileName, rawInput, customPattern));
     } catch (e) {
+      if (requestId !== requestIdRef.current) return;
       setError(e instanceof Error ? e.message : '无法读取图纸，请核对文件格式。');
       if (emitFeedback) emitImportReport(checkPullCutImport(fileName, rawInput, customPattern, e));
-    } finally { setLoading(false); }
+    } finally { if (requestId === requestIdRef.current) setLoading(false); }
   }
   const style=(active:boolean) => pill+'!px-1 '+(active ? selected : idle);
   const preset=PULLCUT_PATTERN_PRESETS.find(p => p.id===c.pattern)!;
@@ -716,8 +812,8 @@ function PullCutControls(props: UnitControlProps) {
         aria-pressed={c.sourceMode===mode} className={'rounded py-1.5 text-[11px] font-semibold '+(c.sourceMode===mode?'bg-swiss-cobalt text-white':'hover:bg-swiss-subtle')}
         onClick={() => {
           setError('');
-          if (mode==='custom' && !drawing) void load(undefined, false);
-          else patch({sourceMode:mode});
+          // Source changes normally clear picked points. No drawing means the stock is unchanged.
+          patch({sourceMode:mode, ...(!drawing && {controlPoints:c.controlPoints})});
         }}>{mode==='preset'?'预设拉花':'导入图纸'}</button>)}
     </div>
     {error && <p role="alert" className="rounded bg-red-50 p-2 text-xs text-red-800">{error}</p>}
@@ -748,9 +844,9 @@ function PullCutControls(props: UnitControlProps) {
       }}/>
       <button type="button" disabled={loading} onClick={() => file.current?.click()}
         className="flex w-full items-center justify-center gap-2 rounded bg-swiss-cobalt py-2 text-xs font-semibold text-white hover:bg-swiss-cobaltHover">
-        <Upload size={14}/>{loading?'正在解析图纸…':'导入 PDF / SVG / DXF 图纸'}</button>
+        <Upload size={14}/>{loading?'正在解析图纸…':'选择 PDF/SVG/DXF 文件'}</button>
       <div className="grid grid-cols-2 gap-1">
-        <button type="button" className={pill+idle} disabled={loading} onClick={() => void load(undefined, true)}>载入示例拉花</button>
+        <button type="button" className={pill+idle} disabled={loading} onClick={() => void load(undefined, true)}>载入示例图纸</button>
         <button type="button" className={pill+idle} onClick={() => triggerDownload(generatePullCutTemplateSVG(),sampleName,'image/svg+xml')}>下载标准模板 (.svg)</button>
       </div>
       {drawing && <div className="rounded border border-swiss-line bg-white p-2 text-[10px]">
@@ -800,9 +896,8 @@ function PullCutControls(props: UnitControlProps) {
       {percent('pullOffsetX','提拉中心 X',-35,35)}
       {percent('pullOffsetY','提拉中心 Y',-35,35)}
       {(c.pullOffsetX!==0 || c.pullOffsetY!==0) && <button type="button" className={pill+idle}
-        onClick={() => patch({pullOffsetX:0,pullOffsetY:0})}>回中</button>}
-      <Slider label="板材厚度" value={state.material.thickness} min={.3} max={5} step={.1} unit=" mm"
-        change={thickness => onPatchState({material:{thickness}})}/>
+        onClick={() => patch({pullOffsetX:0,pullOffsetY:0})}>提拉中心复位</button>}
+
     </div>
     {!connected && <button className={unitAction} disabled={loading} onClick={() => t.stage(true)}>进入 ② 自由连接组合 →</button>}
   </div>;
@@ -815,6 +910,7 @@ function KerfAssemblyControls({state,output,kerfTools:t}:KerfControlProps) {
   const patch = t.update;
   const units = k.hingedUnits ?? [];
   const active = units.find(u=>u.id===t.selectedId) ?? units[units.length-1];
+  const descCount = active ? t.countDescendants(active.id) : 0;
   const sliderRef = useRef<HTMLDivElement>(null);
   useEffect(()=>{
     if (t.selectedId && a.layout==='customSnap') sliderRef.current?.scrollIntoView({block:'nearest'});
@@ -856,10 +952,10 @@ function KerfAssemblyControls({state,output,kerfTools:t}:KerfControlProps) {
       <p className="text-[10px] text-swiss-muted">使用前两个连接点。{a.layout==='ring' && '偶数片交替开合，奇数片绕两孔连线同步翻转。'}</p>
     </div> : <div className="space-y-1.5 rounded border border-swiss-line bg-white p-2">
       <p className="font-semibold">点击橙色点挂接，点击蓝环选中铰点 · {a.unitCount}/16</p>
-      <div className="grid grid-cols-[1.35fr_1.25fr_1fr] gap-1 disabled:opacity-40">
+      <div className="grid grid-cols-[1fr_1fr_1.35fr] gap-1 disabled:opacity-40">
         <button className={pill+selected+' disabled:opacity-40'} disabled={!t.canAttach} onClick={()=>t.attach()}>+ 挂接一片</button>
-        <button className={pill+idle+' disabled:opacity-40'} disabled={!units.length} onClick={()=>patch({hingedUnits:units.slice(0,-1)})}>撤销上一片</button>
-        <button className={pill+idle} onClick={()=>{patch({hingedUnits:[]}); t.select('')}}>重置</button>
+        <button className={pill+idle+' disabled:opacity-40'} disabled={!units.length} onClick={()=>t.removeUnit(units[units.length-1].id)}>撤销上一片</button>
+        <button className={pill+idle} onClick={()=>{patch({hingedUnits:[]}); t.select(null)}}>清空铰接{units.length ? ` (${units.length}件)` : ''}</button>
       </div>
       <label className="flex items-center justify-between">新件连接点
         <select className="rounded border border-swiss-line bg-white px-2 py-1" value={t.childPoint} onChange={e=>t.setChildPoint(e.target.value)}>
@@ -871,13 +967,16 @@ function KerfAssemblyControls({state,output,kerfTools:t}:KerfControlProps) {
       {active && <div ref={sliderRef} className="rounded bg-swiss-cobaltSoft px-1.5">
         <Slider label={active.id+' 独立转角'} value={active.pivotAngleDeg} min={-180} max={180} step={1} unit="°"
           change={pivotAngleDeg=>patch({hingedUnits:units.map(u=>u===active?{...u,pivotAngleDeg}:u)})}/>
+        <button className="py-1 hover:text-red-600" onClick={()=>t.removeUnit(active.id)}>
+          {descCount ? `移除该片及所挂 ${descCount} 片` : '移除该片'}
+        </button>
       </div>}
       {units.map(u=><div key={u.id} className="flex items-center gap-1">
         <button className={pill+'flex-1 text-left '+(active===u?selected:idle)} onClick={()=>t.select(u.id)}>
           {u.id} → {u.parentId} ({u.parentPointId} ↔ {u.childPointId}) · {u.pivotAngleDeg}°{u.flip?' · 翻转':''}
         </button>
         <button className="px-1.5 text-sm hover:text-red-600" title="移除该片及所挂子片" aria-label={'删除'+u.id+'及子片'}
-          onClick={()=>patch({hingedUnits:units.filter(v=>v!==u)})}>×</button>
+          onClick={()=>t.removeUnit(u.id)}>×</button>
       </div>)}
     </div>}
     <div className="rounded border border-amber-200 bg-amber-50/70 p-2 text-[10px] leading-relaxed text-amber-950">
@@ -911,6 +1010,9 @@ function KerfBendControls(props:KerfControlProps) {
   const [importError, setImportError] = useState<string | null>(null);
   const [pinMode,setPinMode] = useState(false);
   const [dragState, setDragState] = useState<{ idx: number; mode: 'move' | 'rotate' | 'pin' } | null>(null);
+  const requestIdRef = useRef(0);
+  useEffect(() => () => { requestIdRef.current++; }, [kerfBend.sheetShape, kerfBend.assemblyMode]);
+
   if (kerfBend.assemblyMode === 'hinge') return <KerfAssemblyControls {...props}/>;
 
   const sheet = resolveKerfSheetOutline(kerfBend);
@@ -978,10 +1080,12 @@ function KerfBendControls(props:KerfControlProps) {
 
   async function handleVectorUpload(file: File | null): Promise<void> {
     if (!file) return;
+    const requestId = ++requestIdRef.current;
     setImportError(null);
     let content = '';
     try {
       content = await file.text();
+      if (requestId !== requestIdRef.current) return;
       const vec = parseVectorFile(file.name, content);
       const clampedW = Math.max(120, Math.min(520, Math.round(vec.origWidth)));
       const aspect = vec.origHeight / Math.max(1e-3, vec.origWidth);
@@ -1000,6 +1104,7 @@ function KerfBendControls(props:KerfControlProps) {
       setSelectedIdx(0);
       emitImportReport(checkKerfVectorImport(file.name, content, vec));
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       emitImportReport(checkKerfVectorImport(file.name, content, undefined, err));
       setImportError(err instanceof Error ? err.message : '读取文件失败');
     }
@@ -1071,7 +1176,7 @@ function KerfBendControls(props:KerfControlProps) {
         {KERF_SHEET_SHAPE_PRESETS.map(p => (
           <button type="button" key={p.id} aria-pressed={kerfBend.sheetShape === p.id}
             className={pill + '!px-1 text-center ' + (kerfBend.sheetShape === p.id ? selected : idle)}
-            onClick={() => { setImportError(null); onPatchState({ kerfBend: { sheetShape: p.id } }); }}>
+            onClick={() => { requestIdRef.current++; setImportError(null); onPatchState({ kerfBend: { sheetShape: p.id } }); }}>
             <span className="block font-semibold">{p.nameZh}</span>
           </button>
         ))}
@@ -1353,7 +1458,7 @@ function KerfBendControls(props:KerfControlProps) {
               setPinMode(true);
               kerfTools.update({connectionPoints:defaultKerfConnectionPoints(type,sheet,kerfBend.edgeMarginMm,kerfBend.rivetHoleMm)});
             }}>{name}</button>)}
-          <button className={pill+'!px-1 '+idle} onClick={()=>kerfTools.update({connectionPoints:[]})}>清空</button>
+          <button className={pill+'!px-1 '+idle} onClick={()=>kerfTools.update({connectionPoints:[]})}>清空连接位</button>
         </div>
         {!!pins.length && <div className="flex flex-wrap gap-1">{pins.map((p,i)=><button key={p.id} aria-label={'删除连接点'+p.id}
           className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
@@ -1426,8 +1531,7 @@ function KerfBendControls(props:KerfControlProps) {
       <Slider label="切口长度" value={Math.round(kerfBend.slitRatio * 100)} min={48} max={88} step={1} unit="%"
         change={pct => onPatchState({ kerfBend: { slitRatio: pct / 100 } })}/>
       {slider('edgeMarginMm', '留边宽度', 1.5, 12, 0.5, ' mm')}
-      <Slider label="板材厚度" value={material.thickness} min={.3} max={5} step={.1} unit=" mm"
-        change={thickness => onPatchState({ material: { thickness } })}/>
+
       {hasOverflow && (
         <p className="mt-1.5 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] leading-snug text-amber-900">
           当前整板超出板幅（{material.bedWidth}×{material.bedHeight} mm），可调小板材宽度，或换 900×600 大幅面。
@@ -1465,7 +1569,7 @@ function UnitRotationControls({state,onPatchState}: Pick<UnitControlProps,'state
     <div className="flex items-center justify-between">
       <strong className="font-semibold">单元旋转角度</strong>
       <button type="button" className={pill + idle + ' disabled:opacity-40'} disabled={!x && !y && !z}
-        onClick={() => onPatchState({unitModel:zeroUnitRotation})}>重置 0°</button>
+        onClick={() => onPatchState({unitModel:zeroUnitRotation})}>旋转归零</button>
     </div>
     <Slider label="X 轴旋转（俯仰）" value={x} min={-180} max={180} step={1} unit="°" change={unitRotateX => onPatchState({unitModel:{ unitRotateX }})}/>
     <Slider label="Y 轴旋转（法向自转）" value={y} min={-180} max={180} step={1} unit="°" change={unitRotateY => onPatchState({unitModel:{ unitRotateY }})}/>
@@ -1495,7 +1599,7 @@ function UnitEditor(props: UnitControlProps) {
     t.setChildPort('');
     t.setSnapLinkMode('single');
     t.select('');
-    onPatchState({unitModel:{ ...patch, ...zeroUnitRotation, connectionPorts: [], snappedUnits: [] }});
+    onPatchState({unitModel:{ ...patch, connectionPorts: [], snappedUnits: [] }});
   }
   async function load(source: File): Promise<void> {
     let buffer = new ArrayBuffer(0);
@@ -1545,7 +1649,7 @@ function UnitEditor(props: UnitControlProps) {
       <div className="grid grid-cols-3 gap-1">
         {([['orig', '原始'], ['zToY', 'Z→Y 躺平'], ['xToY', 'X→Y 翻正']] as const).map(([orientation, label]) =>
           <button key={orientation} aria-pressed={orientation === u.orientation} className={pill + (orientation === u.orientation ? selected : idle)}
-            onClick={() => orientation === u.orientation ? onPatchState({unitModel:zeroUnitRotation}) : replaceSource({ orientation })}>{label}</button>)}
+            onClick={() => orientation !== u.orientation && replaceSource({ orientation })}>{label}</button>)}
       </div>
       {t.ports.length + u.snappedUnits.length > 0 && <p className="text-[10px] text-swiss-muted">更换模型或修正朝向会重置连接位与搭接。</p>}
       <UnitRotationControls {...props}/>
@@ -1594,9 +1698,10 @@ function UnitPortEditor({state,output,unitTools:t,loading=false}: UnitControlPro
       </div>
       <div className="grid grid-cols-[1fr_1.4fr_.8fr] gap-1">
         <button className={pill + idle} onClick={() => recommend(kind)}>自动推荐</button>
-        <button className={pill + (t.pickSurface ? portStyle : idle)} aria-pressed={t.pickSurface}
+        <button className={pill + (t.pickSurface ? portStyle : idle) + ' disabled:opacity-40'} aria-pressed={t.pickSurface}
+          disabled={full && !t.pickSurface} title={full && !t.pickSurface ? '已达 8 个连接位上限' : undefined}
           onClick={() => t.setPickSurface(!t.pickSurface)}>点击表面自选</button>
-        <button className={pill + idle} onClick={() => t.setPorts([], true)}>清空</button>
+        <button className={pill + idle} onClick={() => t.setPorts([], true)}>清空连接位</button>
       </div>
       {!!t.ports.length && <div className="flex flex-wrap gap-1">
         {t.ports.map(p => <button key={p.id} className={pill + portStyle} title="移除连接位及依赖它的搭接"
@@ -1657,11 +1762,11 @@ function UnitSnapControls({ state, unitTools: t, output }: UnitControlProps) {
     </div> : <p className="font-semibold">
       {twoPoint ? '依次点同件两个橙色点，点蓝轴调角' : '点击橙色端口挂接，点蓝环调角'} · {(output.pullCutAssembly ?? output.unitModelAssembly)?.unitCount}/{SNAP_UNIT_LIMIT}
     </p>}
-    <div className="grid grid-cols-[1.35fr_1.25fr_1fr] gap-1">
+    <div className="grid grid-cols-[1fr_1fr_1.35fr] gap-1">
       <button className={pill + selected + ' disabled:opacity-40'} disabled={!t.canAttach}
         onClick={() => t.attach()}>{twoPoint ? '+ 双点延伸' : '+ 挂接一个'}</button>
       <button className={pill + idle + ' disabled:opacity-40'} disabled={!units.length} onClick={() => t.setUnits(units.slice(0, -1))}>撤销上一个</button>
-      <button className={pill + idle} onClick={() => t.setUnits([])}>重置</button>
+      <button className={pill + idle} onClick={() => t.setUnits([])}>清空搭接{units.length ? ` (${units.length}件)` : ''}</button>
     </div>
     {twoPoint ? <div className="space-y-1.5 rounded border border-swiss-line bg-swiss-subtle p-2">
       <p className="font-semibold">整列复制</p>
@@ -1803,18 +1908,11 @@ function UnitModelControls(props: UnitControlProps) {
         </div>
       </fieldset>
       {surface ? <div className={unitBox}>
-        <div className="grid grid-cols-3 gap-1">
-          {SURFACE_PRESETS.map(p => <button key={p.type} aria-pressed={state.surface.type === p.type}
-            className={pill + (state.surface.type === p.type ? selected : idle)}
-            onClick={() => onPatchState(buildSurfaceSwitchPatch(state, p.type))}>
-            {unitSurfaceNames[p.type]}
-          </button>)}
-        </div>
         <Slider label="U 向排数" value={u.surfaceCols} min={3} max={12} step={1} change={surfaceCols => onPatchState({unitModel:{ surfaceCols }})}/>
         <Slider label="V 向排数" value={u.surfaceRows} min={2} max={8} step={1} change={surfaceRows => onPatchState({unitModel:{ surfaceRows }})}/>
         <Slider label="单元尺度" value={u.surfaceUnitScale} min={0.5} max={1.8} step={0.01} change={surfaceUnitScale => onPatchState({unitModel:{ surfaceUnitScale }})}/>
         <UnitRotationControls {...props}/>
-        <p className="text-[10px] leading-relaxed text-swiss-muted">以 90 mm 单元适配曲面间距，尺寸与尺度共同控制疏密。可在下方步骤 2 调形，或在 3D 视口拖动蓝色控制点。</p>
+        <p className="text-[10px] leading-relaxed text-swiss-muted">以 90 mm 单元适配曲面间距，尺寸与尺度共同控制疏密。可在下方「曲面调形」区选择曲面，或在 3D 视口拖动蓝色控制点。</p>
         {a?.warning && <p className="text-amber-800">{a.warning}</p>}
       </div> : <ConnectionControls {...props}/>}
       <div className="space-y-1 rounded border border-amber-200 bg-amber-50/70 p-2 text-[10px] leading-relaxed text-amber-950">
@@ -1829,7 +1927,9 @@ function UnitModelControls(props: UnitControlProps) {
 export function LeftControlRack(props: LeftControlRackProps) {
   const { state, viewport, onPatchState, onUpdateControlPoint, onResetControlPoints, onChangeViewport } = props;
   const { surface, module, kirigami, interlocking, weaving, selfLock, material } = state;
-  const [activeCpId, setActiveCpId] = useState<string>('P1');
+  const { selectedCpId, onSelectCp, output } = props;
+  const { sheetCount, overflowParts } = output.nestedLayout;
+  const defaultThickness = MATERIAL_PRESETS[material.id].defaultThickness;
 
   const surfaceSlider = slidersFor(surface, update =>
     onPatchState(module === 'selfLock' && selfLock.viewMode === 'unit'
@@ -1842,10 +1942,10 @@ export function LeftControlRack(props: LeftControlRackProps) {
   const weaveSlider = slidersFor(weaving, update => onPatchState({ weaving: update }));
   const selfLockSlider = slidersFor(selfLock, update => onPatchState({ selfLock: update }));
 
-  const activeCp = surface.controlPoints.find(cp => cp.id === activeCpId) ?? surface.controlPoints[0];
+  const activeCp = surface.controlPoints.find(cp => cp.id === selectedCpId) ?? surface.controlPoints[0];
   const hasDeformation = surface.controlPoints.some(cp => cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0);
   const showSurfaceControls = (module !== 'unitModel' || state.unitModel.assemblyMode === 'surface') &&
-    module !== 'pullCut' && module !== 'kerfBend' && (module !== 'origami' || state.origami.assemblyMode === 'surface');
+    module !== 'ribbonArch' && module !== 'pullCut' && module !== 'kerfBend' && (module !== 'origami' || state.origami.assemblyMode === 'surface');
   const isSelfLockUnit = module === 'selfLock' && selfLock.viewMode === 'unit';
   const allowedJoinModes = getAllowedSelfLockJoinModes(selfLock.pattern);
   const joinPresets = SELFLOCK_JOIN_PRESETS.filter(p => allowedJoinModes.includes(p.id));
@@ -1853,10 +1953,10 @@ export function LeftControlRack(props: LeftControlRackProps) {
   const kJoin = kirigami.joinMode ?? (kirigami.addTabs ? 'glueTab' : 'cord');
   const origami = isOrigamiPattern(selfLock.pattern);
 
-  return <aside aria-label="设计参数" className="h-full min-h-0 w-[320px] max-w-full shrink-0 overflow-y-auto overscroll-contain border-r border-swiss-line bg-swiss-paper text-swiss-ink">
-    {/* STEP 1: SHEET STRUCTURE MODULE FIRST */}
-    <Section step="1" zh="结构方式" en="STRUCTURE">
-      <div className="mb-2.5 grid grid-cols-4 gap-1">
+  return <aside aria-label="设计参数" className="h-full min-h-0 w-[320px] max-w-full shrink-0 flex flex-col border-r border-swiss-line bg-swiss-paper text-swiss-ink">
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <Section zh="结构工艺" en="STRUCTURE">
+      <div className="mb-2.5 grid grid-cols-3 gap-1">
         {modules.map(([type, zh, en]) => <button type="button" key={type} aria-pressed={module === type}
           onClick={() => onPatchState(type === 'selfLock' && module !== 'selfLock'
             ? { module: type, selfLock: { viewMode: 'unit' } }
@@ -1868,10 +1968,11 @@ export function LeftControlRack(props: LeftControlRackProps) {
         </button>)}
       </div>
 
+      {module === 'ribbonArch' && <RibbonArchControls {...props}/>}
       {module === 'unitModel' && <UnitModelControls {...props}/>}
       {module === 'origami' && <OrigamiControls {...props} />}
-      {module === 'pullCut' && <PullCutControls {...props}/>}
-      {module === 'kerfBend' && <KerfBendControls {...props}/>}
+      {module === 'pullCut' && <PullCutControls key={props.sourceVersion} {...props}/>}
+      {module === 'kerfBend' && <KerfBendControls key={props.sourceVersion} {...props}/>}
       {module === 'selfLock' && <>
         {/* 2-stage workflow toggle: Single Unit Sculpting -> Surface Interlocking Composition */}
         <div className="mb-2 grid grid-cols-2 gap-1 rounded-md border border-swiss-line bg-white p-1" role="group" aria-label="自锁工作阶段">
@@ -1899,7 +2000,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
           {selfLockSlider('archLift', origami ? '折叠深度' : '拱起高度', 0, 22, .5, origami ? '' : ' mm')}
           {joinMode === 'slot' && selfLockSlider('slitDepth', '卡槽深度', .16, .38, .01)}
           {selfLockSlider('apertureRatio', '中心开孔', 0, .42, .01)}
-          <Slider label="板材厚度" value={material.thickness} min={.3} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
+
           {joinMode === 'slot' ? <>
             {selfLockSlider('kerfTolerance', '槽宽余量', -.2, .6, .01, ' mm')}
             <div className="flex justify-between text-[10px] text-swiss-muted">
@@ -1918,7 +2019,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
         {isSelfLockUnit ? (
           <div className="rounded-md border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 p-2">
             <p className="mb-2 text-[10px] leading-relaxed text-swiss-ink">
-              当前仅显示<strong>单个拼片</strong>，调好形状和连接方式后，点下方按钮或步骤 2 的形状就能自动拼成曲面。
+              当前仅显示<strong>单个拼片</strong>，调好形状和连接方式后，点下方按钮或「曲面调形」区的形状就能自动拼成曲面。
             </p>
             <button type="button"
               onClick={() => onPatchState({ selfLock: { viewMode: 'surface' } })}
@@ -2036,8 +2137,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
       </>}
     </Section>
 
-    {/* STEP 2: SURFACE TOPOLOGY (3 TOPOLOGIES) & INTERACTIVE CONTROL POINTS */}
-    {showSurfaceControls && <Section step="2" zh="曲面形状与调形" en="SURFACE SHAPE">
+    {showSurfaceControls && <Section zh="曲面调形" en="SURFACE SHAPE">
       {isSelfLockUnit && (
         <div className="mb-2 rounded border border-swiss-cobalt/30 bg-swiss-cobaltSoft/60 px-2 py-1 text-[10px] text-swiss-cobalt">
           点选下方任一形状，自动用当前拼片拼成整体曲面。
@@ -2072,7 +2172,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
             <button type="button" disabled={!hasDeformation} onClick={onResetControlPoints}
               title="将所有调形点恢复为默认形状"
               className="inline-flex items-center gap-0.5 rounded border border-swiss-line px-1.5 py-0.5 text-[10px] hover:border-swiss-cobalt disabled:opacity-40">
-              <RotateCcw size={10} />重置
+              <RotateCcw size={10} />重置曲面变形
             </button>
           </div>
         </div>
@@ -2082,9 +2182,13 @@ export function LeftControlRack(props: LeftControlRackProps) {
         <div className="mb-2 grid grid-cols-3 gap-1">
           {surface.controlPoints.map(cp => {
             const moved = cp.dx !== 0 || cp.dy !== 0 || cp.dz !== 0;
-            const isSel = activeCp?.id === cp.id;
+            const isSel = selectedCpId === cp.id;
             return (
-              <button key={cp.id} type="button" onClick={() => setActiveCpId(cp.id)}
+              <button key={cp.id} type="button" aria-pressed={isSel} onClick={() => {
+                if (isSelfLockUnit) onPatchState({ selfLock: { viewMode: 'surface' } });
+                onChangeViewport({ showControlPoints: true, explodedFactor: 0, assemblyStep: 0 });
+                onSelectCp(cp.id);
+              }}
                 className={'flex items-center justify-between rounded border px-1.5 py-1 text-[10px] ' + (isSel ? selected : idle)}>
                 <span className="font-mono font-semibold">{cp.id}</span>
                 <span className="truncate text-[9px]">{cp.label}</span>
@@ -2115,8 +2219,7 @@ export function LeftControlRack(props: LeftControlRackProps) {
       {surfaceSlider('tiltX', '前后倾斜', -45, 45, 1, '°')}
     </Section>}
 
-    {/* STEP 3: MATERIAL & LASER BED */}
-    <Section step={showSurfaceControls ? '3' : '2'} zh="材料与板幅" en="MATERIAL & BED">
+    <Section id="material-section" zh="材料与板幅" en="MATERIAL & BED">
       <div className="mb-2 grid grid-cols-4 gap-1">
         {Object.values(MATERIAL_PRESETS).map(p => {
           const texture = p.category === 'metal' ? '105deg' : '7deg';
@@ -2124,13 +2227,16 @@ export function LeftControlRack(props: LeftControlRackProps) {
             : `repeating-linear-gradient(${texture}, transparent 0 3px, ${p.secondaryColor}66 4px, transparent 5px)`;
           return <button type="button" key={p.id} title={p.nameEn} aria-pressed={material.id === p.id}
             className={card + (material.id === p.id ? selected : idle)}
-            onClick={() => onPatchState({ material: { id: p.id, thickness: p.defaultThickness } })}>
+            onClick={() => material.id !== p.id && onPatchState({ material: { id: p.id, thickness: p.defaultThickness } })}>
             <span aria-hidden="true" className="mx-auto mb-1 block h-4 w-full rounded-sm" style={{ background: `${surfaceFinish}, linear-gradient(115deg, ${p.secondaryColor}, ${p.color} 45%, ${p.secondaryColor})` }}/>
             <span className="block text-[10px]">{p.nameZh}</span>
           </button>;
         })}
       </div>
-      <Slider label="板材厚度" value={material.thickness} min={.3} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
+      <Slider label="板材厚度" action={material.thickness !== defaultThickness &&
+        <button type="button" className="ml-1 text-[10px] text-swiss-cobalt hover:underline"
+          onClick={() => onPatchState({ material: { thickness: defaultThickness } })}>恢复默认</button>}
+        value={material.thickness} min={.3} max={5} step={.1} unit=" mm" change={thickness => onPatchState({ material: { thickness } })}/>
       <fieldset className="mt-2 flex gap-1"><legend className="mb-1 text-xs">切割板幅 (mm)</legend>
         {LASER_BED_PRESETS.map(bed => {
           const active = material.bedWidth === bed.width && material.bedHeight === bed.height;
@@ -2140,10 +2246,18 @@ export function LeftControlRack(props: LeftControlRackProps) {
       </fieldset>
     </Section>
 
-    {/* STEP 4: 2D BLUEPRINT */}
-    <Section step={showSurfaceControls ? '4' : '3'} zh={module === 'unitModel' ? '2D 单元占位图' : '2D 切割图纸'} en={module === 'unitModel' ? 'FOOTPRINTS' : '2D CUT SHEET'}>
+    <Section zh={module === 'unitModel' ? '2D 单元占位图' : '2D 切割图纸'} en={module === 'unitModel' ? 'FOOTPRINTS' : '2D CUT SHEET'}>
       {module === 'unitModel' && <p className="mb-2 text-[10px] text-swiss-muted">矩形标注各单元的占位尺寸，三维几何请导出 GLB。</p>}
       <Blueprint output={props.output} onOpenBlueprint={props.onOpenBlueprint}/>
     </Section>
+    </div>
+    <footer className="flex shrink-0 items-center justify-between border-t border-swiss-line bg-swiss-paper/95 px-3 py-2 text-xs">
+      <div>
+        <strong>{output.parts2D.length} 件 · {sheetCount} 板</strong>
+        {!!overflowParts.length && <span className="ml-2 font-bold text-red-600">超幅 {overflowParts.length}</span>}
+        <div className="font-mono text-[11px] text-swiss-muted">{output.stability.boundingBoxMm.map(Math.round).join('×')} mm</div>
+      </div>
+      <button type="button" className="rounded bg-swiss-cobalt px-3 py-1.5 font-semibold text-white" onClick={props.onOpenBlueprint}>看图纸</button>
+    </footer>
   </aside>;
 }
