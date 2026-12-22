@@ -98,6 +98,9 @@ async function checkAdb() {
     if (process.platform === 'win32') {
       console.log('  如需 USB 直连 PICO：请双击「一键配置环境_Windows.bat」自动下载 platform-tools，');
       console.log(`  或手动解压放入：${join(ROOT, 'tools', 'platform-tools')}`);
+    } else if (process.platform === 'darwin') {
+      console.log('  如需 USB 直连 PICO：请双击「一键配置环境_macOS.command」自动下载 platform-tools，');
+      console.log(`  或手动放入 ${join(ROOT, 'tools', 'platform-tools')}`);
     } else {
       console.log('  如需 USB 直连 PICO：请安装 Android platform-tools（例如 brew install android-platform-tools）');
       console.log(`  或放入 ${join(ROOT, 'tools', 'platform-tools')}`);

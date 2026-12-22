@@ -104,8 +104,12 @@ GLB 按「显示穿线」开关导出装配状态，隐藏线材仍保留上下�
 
 如需跳过源码更新，可运行 `powershell -ExecutionPolicy Bypass -File .\scripts\windows-bootstrap.ps1 -SkipUpdate`。
 
-### macOS 一键启动
-双击根目录的 **`启动工作台_macOS.command`**（首次若提示未验证开发者，右键点「打开」放行一次）。
+### macOS 一键自动配置并启动（推荐，免手动装 Node / ADB）
+- **新电脑**只需下载或接收一个 [在线一键安装_MaterialStudio_macOS.command](./在线一键安装_MaterialStudio_macOS.command)，放在希望安装的位置双击（如果位于微信/QQ 接收或不可写目录，会自动改安装到 `~/MaterialStudio`）。首次需联网，无需 Git 或拷贝整个项目。脚本会自动下载最新代码、按芯片架构（Apple Silicon / Intel）配置便携版 Node.js 22 LTS、Google ADB 与项目依赖，然后打开工作台。
+- **日常启动**双击 `启动工作台_macOS.command`，浏览器会打开 `http://localhost:5173/#phase=2`。仅预装环境可双击 `一键配置环境_macOS.command`，只更新代码与依赖可双击 `一键更新工作台_macOS.command`。支持离线启动与安全同步（规则与 Windows 一致）。
+- **首次放行提示**：若通过微信/浏览器下载的 `.command` 文件双击时提示「无法验证开发者」，右键点「打开」放行一次；若提示「没有访问权限」，在终端运行 `chmod +x <文件路径>` 后再双击即可。
+- 如需跳过源码更新，可运行 `bash ./scripts/macos-bootstrap.sh --skip-update`。
+
 
 ### 手动命令行启动
 ```bash

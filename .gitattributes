@@ -1,3 +1,7 @@
 # Keep CRLF bytes in GitHub ZIPs as well as local Windows checkouts.
 *.bat -text whitespace=cr-at-eol
 *.ps1 -text whitespace=cr-at-eol
+# Keep LF bytes for macOS scripts across platforms and GitHub ZIPs.
+*.sh text eol=lf
+*.command text eol=lf
+
