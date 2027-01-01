@@ -80,11 +80,14 @@ function checkScaleJoints(joints) {
   for (const joint of joints) {
     const mates = joints.filter(other => other.id !== joint.id && other.seat.distanceTo(joint.seat) < mmTolerance);
     assert.equal(mates.length, 1, joint.id + ' unmatched slot bottom');
-    if (joint.id < mates[0].id) angles.push(angle(joint.normal, mates[0].normal));
+    if (joint.id < mates[0].id) {
+      const deg = angle(joint.normal, mates[0].normal);
+      assert(Math.abs(deg - 90) < 0.2, `${joint.id} ↔ ${mates[0].id} non-orthogonal joint ${deg.toFixed(2)} deg`);
+      angles.push(deg);
+    }
   }
-  const average = mean(angles);
-  assert(average >= 12 && average <= 55, 'mean shingle dihedral ' + average);
-  return average;
+  assert(angles.length > 0, 'expected orthogonal skeleton & scale joints');
+  return mean(angles);
 }
 
 const doubleSided = new MeshBasicMaterial({ side: DoubleSide });
@@ -172,7 +175,9 @@ try {
     const { type } = state.surface;
     const tilts = [], joints = [];
     const spines = new Map(out.parts3D.filter(p => /^S\d+$/.test(p.id)).map(p => [p.id, p]));
-    if (!baffle) assert.equal(spines.size, columns);
+    const rails = new Map(out.parts3D.filter(p => /^R\d+$/.test(p.id)).map(p => [p.id, p]));
+    assert.equal(spines.size, columns);
+    if (baffle) assert(rails.size >= 1, 'staggeredBaffle missing orthogonal backbone rail');
     for (const [i, p] of out.parts2D.entries()) {
       const mesh = out.parts3D[i];
       assert.equal(p.id, mesh.id);
@@ -180,17 +185,23 @@ try {
       assert.equal(p.cutPolygons.length, 1, p.id);
       assert.deepEqual(p.engraveTexts.map(t => t.text), [p.id]);
       if (baffle) {
-        const match = /^SC(\d+)-(\d+)$/.exec(p.id);
-        assert(match, p.id);
-        const row = Number(match[1]) - 1, col = Number(match[2]) - 1;
-        assert.equal(p.group, row % 2 ? 'B' : 'A', p.id);
-        assert(p.scoreLines.length > 0, p.id);
-        const uIndex = col + 0.5 * (row % 2);
-        const u = type === 'mobius' ? uIndex / columns : 0.06 + 0.88 * uIndex / (columns - 1);
-        const v = type === 'torus' ? row / rows : 0.06 + 0.88 * row / (rows - 1);
         const sheet = readSheet(mesh.geometry);
-        tilts.push(angle(sheet.normal, surface.samplePoint(u, v).normal));
+        assert(p.scoreLines.length > 0, p.id);
         readScale(p, sheet, joints);
+        if (rails.has(p.id) || spines.has(p.id)) {
+          assert.equal(p.group, 'A', p.id);
+        } else {
+          const match = /^SC(\d+)-(\d+)$/.exec(p.id);
+          assert(match, p.id);
+          const row = Number(match[1]) - 1, col = Number(match[2]) - 1;
+          assert.equal(p.group, 'B', p.id);
+          assert.equal(p.scoreLines.length, 1, p.id + ' scale should have 1 central 90-deg slot');
+          const u = type === 'mobius' ? col / columns : (type === 'torus' ? 0.04 + 0.92 * col / (columns - 1) : 0.06 + 0.88 * col / (columns - 1));
+          const v = type === 'torus'
+            ? (row + (col % 2 === 0 ? 0.25 : 0.75)) / rows
+            : (col % 2 === 0 ? 0.08 + 0.84 * row / Math.max(1, rows - 1) : 0.08 + 0.84 * (row + 0.5) / Math.max(1, rows - 1));
+          tilts.push(angle(sheet.normal, surface.samplePoint(u, v).normal));
+        }
       } else if (spines.has(p.id)) {
         assert.equal(p.group, 'A', p.id);
       } else {
@@ -218,8 +229,8 @@ try {
     }
     assert.deepEqual(out.assemblySteps.map(s => s.partIds), ['A', 'B'].map(group =>
       out.parts2D.filter(p => p.group === group).map(p => p.id)));
-    assert(mean(tilts) < 50, 'mean surface tilt ' + mean(tilts));
-    if (baffle) console.log(type, 'mean scale tilt', mean(tilts).toFixed(1), 'deg, mean joint dihedral', checkScaleJoints(joints).toFixed(1), 'deg');
+    assert(mean(tilts) < 45, 'mean surface tilt ' + mean(tilts));
+    if (baffle) console.log(type, 'mean scale tilt', mean(tilts).toFixed(1), 'deg, mean joint dihedral', checkScaleJoints(joints).toFixed(2), 'deg');
   }
 
   async function checkExports(state, out) {

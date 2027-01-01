@@ -34,7 +34,7 @@ export function isDeepSeekConfigured(settings: DeepSeekSettings): boolean {
 }
 
 export const DEEPSEEK_PROMPT_CHIPS: Array<{ label: string; prompt: string }> = [
-  '十字切缝整板弯板', '三爪拼片圆环拱门', '鱼鳞斜插桦木拱门', '波浪穿插亚克力马鞍',
+  '十字切缝整板弯板', '三爪拼片圆环拱门', '龙骨鱼鳞桦木拱门', '波浪穿插亚克力马鞍',
   '莫比乌斯蜂巢切折', '对比3种结构方案',
 ].map(prompt => ({ label: prompt, prompt }));
 

@@ -297,10 +297,10 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
       if (pattern === 'staggeredBaffle') {
         return {
           step: index + 1, partIds,
-          title: isA ? '鳞片斜插 · 排布奇数排贴面鳞片（A 组）' : '鳞片斜插 · 小角度斜插偶排鳞片（B 组）',
+          title: isA ? '龙骨鱼鳞 · 90° 正交拼装锯齿骨架（R 主梁 + S 龙骨）' : '龙骨鱼鳞 · 正交插接错缝鱼鳞片（SC 组）',
           description: isA
-            ? '按 SC 编号依次排布奇数排菱形鳞片，让宽面贴合局部曲面。各片沿同一叠瓦方向略微倾斜，保持一致的小倾角。'
-            : '对准相邻两排的斜槽与蓝色对位刻线，沿两片在空间中的交线小角度斜插互锁。让上层鳞片的尖角穿出斜槽露头，四角留出细微透光缝隙。',
+            ? '先将主梁（R）与锯齿龙骨（S）沿 90° 半搭接直槽与蓝色对位刻线垂直对插到底，零打磨即可立稳成刚性承重骨架。'
+            : '按 SC 编号将鱼鳞片尾部中央直槽对准龙骨外缘的锯齿斜槽与蓝色对位刻线，沿 90° 方向直推卡紧；锯齿槽口自动锁定叠瓦倾角，免打磨不松散。',
         };
       }
       if (pattern === 'waveTenon') {

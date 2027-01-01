@@ -221,7 +221,7 @@ const pill = 'rounded border px-2 py-1 text-[10px] font-medium transition-colors
 const ribLabels = {
   waffle: ['横向板数', '纵向板数', '板条高度'],
   diagrid: ['横向板数', '纵向板数', '板条高度'],
-  staggeredBaffle: ['鱼鳞列数', '鱼鳞排数', '叠片深度'],
+  staggeredBaffle: ['龙骨列数', '鱼鳞排数', '龙骨深度'],
   waveTenon: ['竖向龙骨数', '波浪排数', '龙骨高度'],
 };
 
