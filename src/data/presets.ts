@@ -169,7 +169,7 @@ export const KIRIGAMI_CUTOUT_PRESETS: Array<{ id: KirigamiCutoutPattern; nameZh:
 export const INTERLOCKING_PATTERN_PRESETS: Array<{ id: InterlockingPattern; nameZh: string; nameEn: string }> = [
   { id: 'waffle', nameZh: '十字格栅', nameEn: 'Orthogonal Waffle' },
   { id: 'diagrid', nameZh: '斜交菱格', nameEn: 'Diagrid Waffle' },
-  { id: 'staggeredBaffle', nameZh: '龙骨鱼鳞', nameEn: 'Shingle Scales' },
+  { id: 'staggeredBaffle', nameZh: '鱼鳞铆接', nameEn: 'Shingle Scales' },
   { id: 'waveTenon', nameZh: '波浪穿插', nameEn: 'Wave Weave Tenon' },
 ];
 
@@ -572,7 +572,7 @@ export const WORKSHOP_RECIPES: DesignState[] = [
       { id: 'Z2', centerX: 0.7, centerY: 0.5, angleDeg: 0, zoneWidth: 0.25, bendAngleDeg: 95 },
     ],
   }),
-  recipe('龙骨鱼鳞 · 桦木拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'staggeredBaffle', lighteningHoles: false }),
+  recipe('鱼鳞铆接 · 桦木拱门', 'torus', 'interlocking', 'birch', { interlockingPattern: 'staggeredBaffle', lighteningHoles: false }),
   recipe('波浪穿插 · 亚克力马鞍', 'saddle', 'interlocking', 'acrylic', { interlockingPattern: 'waveTenon', lighteningHoles: false }),
   recipe('蜂巢切折 · 铝板莫比乌斯环', 'mobius', 'kirigami', 'aluminum', { kirigamiPattern: 'hexCell', kirigamiJoin: 'rivet' }),
   recipe('斜向编织 · 胡桃木马鞍', 'saddle', 'weaving', 'walnut'),

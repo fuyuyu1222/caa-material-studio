@@ -144,8 +144,12 @@ function craftWarnings(
     }
     if (preset.category === 'wood') warnings.push('切缝弯板靠细木桥扭转弯曲：切割时木纹尽量与切缝平行，先切一小条试弯，注意吹气防熏黑。');
   } else if (module === 'interlocking') {
-    const slot = (material.thickness + interlocking.kerfTolerance).toFixed(2);
-    warnings.push(`当前槽宽 ${slot} mm。先切一对十字试槽，检查槽根到外缘及减重孔之间的窄颈，必要时加深肋板或取消邻近减重孔。`);
+    if (interlocking.pattern === 'staggeredBaffle') {
+      warnings.push('鱼鳞铆接免斜槽零打磨：所有连接点均为同心 Ø2.6–3.0 mm 圆孔，可直接用 M3 子母螺钉（芝加哥螺丝）、Ø3 mm 尼龙按扣铆钉、空心铜铆钉或细绳穿孔拉结，角部已加双孔防旋转。');
+    } else {
+      const slot = (material.thickness + interlocking.kerfTolerance).toFixed(2);
+      warnings.push(`当前槽宽 ${slot} mm。先切一对十字试槽，检查槽根到外缘及减重孔之间的窄颈，必要时加深肋板或取消邻近减重孔。`);
+    }
   } else if (module === 'weaving') {
     warnings.push(`取一根 ${weaving.stripWidth} mm 宽的条带，按最急的交叉弧度试编。若孔边受拉或条带翘起，先降低编织起伏，再固定铆钉。`);
   } else {

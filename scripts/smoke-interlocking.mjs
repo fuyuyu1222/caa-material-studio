@@ -58,36 +58,69 @@ function matchRim(edges, closed, id) {
   assert.fail(id + ' missing matching 3D rim');
 }
 
-function readScale(part, sheet, joints) {
-  const flat = part.cutPolygons[0], rim = matchRim(sheet.edges, flat, part.id);
-  for (const { x1, y1 } of part.scoreLines) {
-    let seat;
-    for (let i = 0; i < rim.length; i++) {
-      const a = flat[i], dx = flat[i + 1].x - a.x, dy = flat[i + 1].y - a.y;
-      const t = ((x1 - a.x) * dx + (y1 - a.y) * dy) / (dx * dx + dy * dy);
-      if (t >= 0 && t <= 1 && Math.hypot(a.x + t * dx - x1, a.y + t * dy - y1) < mmTolerance) {
-        seat = rim[i].clone().lerp(rim[(i + 1) % rim.length], t);
-        break;
-      }
+function readScaleHoles(part, sheet, holes) {
+  const flat = part.cutPolygons[0];
+  matchRim(sheet.edges, flat, part.id);
+  // Extract every closed sidewall loop directly from the 3D sheet mesh.
+  const visited = new Set(), circles3D = [];
+  for (const [startKey, node] of sheet.edges.entries()) {
+    if (visited.has(startKey)) continue;
+    const loop = [];
+    let curKey = startKey, prevKey = null;
+    while (!visited.has(curKey)) {
+      visited.add(curKey);
+      const cur = sheet.edges.get(curKey);
+      loop.push(cur.point);
+      const next = cur.neighbors.find(n => n.toArray().join(',') !== prevKey);
+      if (!next) break;
+      prevKey = curKey;
+      curKey = next.toArray().join(',');
     }
-    assert(seat, part.id + ' alignment mark misses slot bottom');
-    joints.push({ id: part.id, seat, normal: sheet.normal });
+    if (loop.length !== 32) continue;
+    const center = loop.reduce((s, p) => s.add(p), new Vector3()).divideScalar(loop.length);
+    const radii = loop.map(p => p.distanceTo(center));
+    const r = mean(radii);
+    if (radii.every(rad => Math.abs(rad - r) < 0.01)) {
+      circles3D.push({ center, r });
+    }
+  }
+  assert.equal(circles3D.length, part.cutCircles.length, `${part.id} 3D hole count mismatch with 2D cutCircles`);
+  for (const { center, r } of circles3D) {
+    if (r > 1.55) continue;
+    holes.push({ id: part.id, center, normal: sheet.normal, r });
   }
 }
 
-function checkScaleJoints(joints) {
-  const angles = [];
-  for (const joint of joints) {
-    const mates = joints.filter(other => other.id !== joint.id && other.seat.distanceTo(joint.seat) < mmTolerance);
-    assert.equal(mates.length, 1, joint.id + ' unmatched slot bottom');
-    if (joint.id < mates[0].id) {
-      const deg = angle(joint.normal, mates[0].normal);
-      assert(Math.abs(deg - 90) < 0.2, `${joint.id} ↔ ${mates[0].id} non-orthogonal joint ${deg.toFixed(2)} deg`);
-      angles.push(deg);
+function checkRivetedHoles(holes, thickness) {
+  const gaps = [], used = new Set();
+  for (let i = 0; i < holes.length; i++) {
+    if (used.has(i)) continue;
+    const a = holes[i];
+    let bestJ = -1, bestLat = Infinity, bestGap = Infinity;
+    for (let j = i + 1; j < holes.length; j++) {
+      if (used.has(j) || holes[j].id === a.id) continue;
+      const b = holes[j];
+      const nB = b.normal.dot(a.normal) >= 0 ? b.normal : b.normal.clone().negate();
+      const axis = a.normal.clone().add(nB);
+      if (axis.lengthSq() < 1e-6) continue;
+      axis.normalize();
+      const diff = delta(b.center, a.center);
+      const axial = Math.abs(diff.dot(axis));
+      const lateral = diff.clone().addScaledVector(axis, -diff.dot(axis)).length();
+      if (lateral < 0.05 && axial < Math.max(thickness * 4.5, 16) && lateral < bestLat) {
+        bestLat = lateral;
+        bestGap = axial;
+        bestJ = j;
+      }
     }
+    assert(bestJ >= 0, `${a.id} unmatched rivet hole (non-concentric)`);
+    assert(Math.abs(a.r - holes[bestJ].r) < mmTolerance, `${a.id} ↔ ${holes[bestJ].id} hole radius mismatch`);
+    used.add(i);
+    used.add(bestJ);
+    gaps.push(bestGap);
   }
-  assert(angles.length > 0, 'expected orthogonal skeleton & scale joints');
-  return mean(angles);
+  assert(gaps.length > 0, 'expected concentric riveted fish-scale hole pairs');
+  return { count: gaps.length, meanGap: mean(gaps) };
 }
 
 const doubleSided = new MeshBasicMaterial({ side: DoubleSide });
@@ -173,11 +206,19 @@ try {
     const surface = createSurfaceEvaluator(state.surface);
     const { thickness } = state.material;
     const { type } = state.surface;
-    const tilts = [], joints = [];
+    const tilts = [], holes = [];
     const spines = new Map(out.parts3D.filter(p => /^S\d+$/.test(p.id)).map(p => [p.id, p]));
-    const rails = new Map(out.parts3D.filter(p => /^R\d+$/.test(p.id)).map(p => [p.id, p]));
-    assert.equal(spines.size, columns);
-    if (baffle) assert(rails.size >= 1, 'staggeredBaffle missing orthogonal backbone rail');
+    const rivets = out.parts3D.filter(p => p.group === 'RIVET');
+    if (baffle) {
+      assert.equal(rivets.length, 1, 'staggeredBaffle missing batched SC-RIVETS hardware mesh');
+      assert.equal(rivets[0].id, 'SC-RIVETS');
+    } else {
+      assert.equal(spines.size, columns);
+    }
+    const periodicU = type === 'mobius', periodicV = type === 'torus';
+    const uPad = periodicU ? 0 : 0.04, vPad = periodicV ? 0 : 0.05;
+    const du = periodicU ? 1 / columns : (1 - 2 * uPad) / (columns - 1);
+    const dv = periodicV ? 1 / rows : (1 - 2 * vPad) / (rows - 1);
     for (const [i, p] of out.parts2D.entries()) {
       const mesh = out.parts3D[i];
       assert.equal(p.id, mesh.id);
@@ -185,23 +226,19 @@ try {
       assert.equal(p.cutPolygons.length, 1, p.id);
       assert.deepEqual(p.engraveTexts.map(t => t.text), [p.id]);
       if (baffle) {
+        const match = /^SC(\d+)-(\d+)$/.exec(p.id);
+        assert(match, p.id);
+        const row = Number(match[1]) - 1, col = Number(match[2]) - 1;
+        assert.equal(p.group, row % 2 === 0 ? 'A' : 'B', p.id);
+        const rivetCircles = p.cutCircles.filter(c => c.r <= 1.55);
+        assert(rivetCircles.length >= 1, p.id + ' missing concentric rivet hole');
+        assert(rivetCircles.every(c => c.r >= 1.0 && c.r <= 1.55), p.id + ' unexpected rivet hole radius');
+        assert(p.scoreLines.length >= 1, p.id + ' missing alignment tick');
         const sheet = readSheet(mesh.geometry);
-        assert(p.scoreLines.length > 0, p.id);
-        readScale(p, sheet, joints);
-        if (rails.has(p.id) || spines.has(p.id)) {
-          assert.equal(p.group, 'A', p.id);
-        } else {
-          const match = /^SC(\d+)-(\d+)$/.exec(p.id);
-          assert(match, p.id);
-          const row = Number(match[1]) - 1, col = Number(match[2]) - 1;
-          assert.equal(p.group, 'B', p.id);
-          assert.equal(p.scoreLines.length, 1, p.id + ' scale should have 1 central 90-deg slot');
-          const u = type === 'mobius' ? col / columns : (type === 'torus' ? 0.04 + 0.92 * col / (columns - 1) : 0.06 + 0.88 * col / (columns - 1));
-          const v = type === 'torus'
-            ? (row + (col % 2 === 0 ? 0.25 : 0.75)) / rows
-            : (col % 2 === 0 ? 0.08 + 0.84 * row / Math.max(1, rows - 1) : 0.08 + 0.84 * (row + 0.5) / Math.max(1, rows - 1));
-          tilts.push(angle(sheet.normal, surface.samplePoint(u, v).normal));
-        }
+        readScaleHoles(p, sheet, holes);
+        const u = uPad + (col + 0.5 * (row % 2)) * du;
+        const v = vPad + row * dv;
+        tilts.push(angle(sheet.normal, surface.samplePoint(u, v).normal));
       } else if (spines.has(p.id)) {
         assert.equal(p.group, 'A', p.id);
       } else {
@@ -227,10 +264,14 @@ try {
         assert(Math.abs(sheetMoments(mesh.geometry).area - area) < Math.max(0.002, area * 1e-5), p.id);
       }
     }
-    assert.deepEqual(out.assemblySteps.map(s => s.partIds), ['A', 'B'].map(group =>
-      out.parts2D.filter(p => p.group === group).map(p => p.id)));
+    const expectedGroups = baffle ? ['A', 'B', 'RIVET'] : ['A', 'B'];
+    assert.deepEqual(out.assemblySteps.map(s => s.partIds), expectedGroups.map(group =>
+      out.parts3D.filter(p => p.group === group).map(p => p.id)));
     assert(mean(tilts) < 45, 'mean surface tilt ' + mean(tilts));
-    if (baffle) console.log(type, 'mean scale tilt', mean(tilts).toFixed(1), 'deg, mean joint dihedral', checkScaleJoints(joints).toFixed(2), 'deg');
+    if (baffle) {
+      const { count, meanGap } = checkRivetedHoles(holes, thickness);
+      console.log(type, 'mean scale tilt', mean(tilts).toFixed(1), 'deg,', count, 'concentric rivet pairs, mean stack gap', meanGap.toFixed(2), 'mm');
+    }
   }
 
   async function checkExports(state, out) {
@@ -257,7 +298,7 @@ try {
   const { askMaterialAgent, DEFAULT_DEEPSEEK_SETTINGS } = await vite.ssrLoadModule('/src/ai/deepseek.ts');
   const stability = runDesignPipeline(DEFAULT_DESIGN_STATE).stability;
   for (const [pattern, prompts] of [
-    ['staggeredBaffle', ['鳞片', '鱼鳞', '瓦片', '斜插', 'Shingle Scales', 'scale']],
+    ['staggeredBaffle', ['鳞片', '鱼鳞', '鱼鳞铆接', '瓦片', '斜插', 'Shingle Scales', 'scale']],
     ['waveTenon', ['波浪编织', '编织穿榫', '龙骨穿榫', 'Wave Weave Tenon', 'wave-weave']],
   ]) {
     for (const prompt of prompts) {
@@ -275,7 +316,7 @@ try {
     state.interlocking.pattern = pattern;
     const out = runDesignPipeline(state);
     checkOutput(out);
-    assert.equal(out.parts2D.length, out.parts3D.length);
+    assert.equal(out.parts2D.length, out.parts3D.filter(p => p.group !== 'RIVET').length);
     await checkExports(state, out);
     if (pattern === 'waveTenon' || pattern === 'staggeredBaffle') {
       checkNewParts(state, out);

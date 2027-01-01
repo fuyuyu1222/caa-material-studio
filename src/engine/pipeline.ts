@@ -295,12 +295,19 @@ function buildAssemblySteps(state: DesignState, parts3D: Part3DMeshData[], kerf?
       const isA = groupParts.every((p) => p.group === 'A');
       const pattern = state.interlocking.pattern;
       if (pattern === 'staggeredBaffle') {
+        const isRivet = groupParts.every((p) => p.group === 'RIVET');
         return {
           step: index + 1, partIds,
-          title: isA ? '龙骨鱼鳞 · 90° 正交拼装锯齿骨架（R 主梁 + S 龙骨）' : '龙骨鱼鳞 · 正交插接错缝鱼鳞片（SC 组）',
-          description: isA
-            ? '先将主梁（R）与锯齿龙骨（S）沿 90° 半搭接直槽与蓝色对位刻线垂直对插到底，零打磨即可立稳成刚性承重骨架。'
-            : '按 SC 编号将鱼鳞片尾部中央直槽对准龙骨外缘的锯齿斜槽与蓝色对位刻线，沿 90° 方向直推卡紧；锯齿槽口自动锁定叠瓦倾角，免打磨不松散。',
+          title: isRivet
+            ? '鱼鳞铆接 · 同心孔铆钉 / 穿线锁紧（SC-RIVETS）'
+            : isA
+              ? `鱼鳞铆接 · 奇数排鳞片定位（SC 奇数排，${partIds.length} 片）`
+              : `鱼鳞铆接 · 偶数排错缝叠压（SC 偶数排，${partIds.length} 片）`,
+          description: isRivet
+            ? '将上下排鳞片同心圆孔（Ø2.6–3.0 mm）一一对齐，穿入 M3 子母螺钉、Ø3 mm 尼龙按扣铆钉、铜铆钉或穿线拉紧；零斜面打磨即可自稳锁固。'
+            : isA
+              ? '按 SC 排-列编号摆出奇数排整片鱼鳞，每片保留完整轮廓与精确对位圆孔，蓝色短线标注相邻叠片边界。'
+              : '将偶数排鱼鳞片按错半格叠瓦方式压在奇数排外侧，使蓝色短线对齐且两片圆孔同心重合，准备锁紧铆钉。',
         };
       }
       if (pattern === 'waveTenon') {
